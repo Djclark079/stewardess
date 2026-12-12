@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createCipheriv, randomBytes, scryptSync } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir, userInfo, hostname, homedir } from "node:os";
 import { join } from "node:path";
@@ -87,11 +87,65 @@ it("restores both databases and evidence, rotates only the wrapping key and reje
     expect(run("migrate-linux", "source", "wrong-identity", "backup-key", "next").status).not.toBe(0);
     expect(existsSync(path("wrong-identity/archive"))).toBe(false);
     writeFileSync(path("source/vault.key"), legacy);
+    const inconsistent = new Database(path("source/steward_audit.db"));
+    inconsistent.exec("PRAGMA foreign_keys = OFF; CREATE TABLE parent(id PRIMARY KEY); CREATE TABLE child(id REFERENCES parent(id)); INSERT INTO child VALUES (42)");
+    inconsistent.close();
+    expect(run("migrate-linux", "source", "orphan", "backup-key", "next").status).not.toBe(0);
+    expect(existsSync(path("orphan/archive"))).toBe(false);
     writeFileSync(path("source/steward_audit.db"), "corrupt");
     expect(run("migrate-linux", "source", "bad-db", "backup-key", "next").status).not.toBe(0);
     expect(existsSync(path("bad-db/archive"))).toBe(false);
     writeFileSync(path("copy/archive/0"), "tampered");
     expect(restore("damaged", "current").status).not.toBe(0);
     expect(existsSync(path("damaged/state"))).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+it("recovers only a verified passphrase vault with a fresh data key and never modifies the source", () => {
+  const root = mkdtempSync(join(tmpdir(), "legacy-vault-"));
+  const path = (name: string) => join(root, name);
+  const run = (dest: string) => spawnSync(process.execPath, [
+    "tools/offline-state.mjs", "recover-vault", path("old"), path(dest), path("pass"), path("key"),
+  ], { encoding: "utf8" });
+  try {
+    mkdirSync(path("old"));
+    const pass = " synthetic secret with spaces ";
+    const salt = randomBytes(16);
+    const legacy = scryptSync(pass, salt, 32);
+    const key = randomBytes(32);
+    writeFileSync(path("key"), key.toString("hex"), { mode: 0o600 });
+    writeFileSync(path("old/vault.meta.json"), JSON.stringify({ salt: salt.toString("base64") }));
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", legacy, iv);
+    const payload = JSON.stringify({ version: 1, secrets: { test: "fixture-only" } });
+    const ciphertext = Buffer.concat([cipher.update(payload), cipher.final()]);
+    const original = JSON.stringify({
+      iv: iv.toString("base64"), ciphertext: ciphertext.toString("base64"), authTag: cipher.getAuthTag().toString("base64"),
+    });
+    writeFileSync(path("old/vault.enc.json"), original);
+    writeFileSync(path("pass"), pass.trim(), { mode: 0o600 });
+    expect(run("wrong").status).not.toBe(0);
+    expect(existsSync(path("wrong/vault-only"))).toBe(false);
+    writeFileSync(path("pass"), pass);
+    writeFileSync(path("old/vault.key"), "ambiguous");
+    expect(run("mixed").status).not.toBe(0);
+    rmSync(path("old/vault.key"));
+    const result = run("good");
+    expect(result.status).toBe(0);
+    expect(result.stdout + result.stderr).not.toMatch(/synthetic secret|fixture-only/);
+    expect(run("good").status).not.toBe(0);
+    expect(readFileSync(path("old/vault.enc.json"), "utf8")).toBe(original);
+    expect(existsSync(path("good/vault-only/vault.meta.json"))).toBe(false);
+    const blob = readFileSync(path("good/vault-only/vault.key"));
+    const header = Buffer.from("steward-kek-v1:");
+    const unwrap = createDecipheriv("aes-256-gcm", key, blob.subarray(header.length, header.length + 12));
+    unwrap.setAAD(header);
+    unwrap.setAuthTag(blob.subarray(-16));
+    const fresh = Buffer.concat([unwrap.update(blob.subarray(header.length + 12, -16)), unwrap.final()]);
+    expect(fresh).not.toEqual(legacy);
+    const copy = JSON.parse(readFileSync(path("good/vault-only/vault.enc.json"), "utf8"));
+    const decrypt = createDecipheriv("aes-256-gcm", fresh, Buffer.from(copy.iv, "base64"));
+    decrypt.setAuthTag(Buffer.from(copy.authTag, "base64"));
+    expect(Buffer.concat([decrypt.update(Buffer.from(copy.ciphertext, "base64")), decrypt.final()]).toString()).toBe(payload);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

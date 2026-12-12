@@ -188,3 +188,17 @@ Open the review card in device chat or go to Jobs > Pending. Check the target an
 Runtime settings control how long new chat screenshots remain available. The default is 30 days. Set zero to stop saving new images. Changing this setting leaves existing deadlines unchanged. Images saved before the feature have no deadline and remain until their chat is deleted. Legacy filesystem artifacts require separate review.
 
 Expired screenshots become inaccessible immediately. The coordinator and subsequent image saves remove expired rows in batches. Logical deletion does not erase database pages, WAL files or previous backups. Protect and retire those copies separately.
+
+### Recovering a passphrase-era vault
+
+Preserve an independent backup of the stopped installation and mount the original read-only. Use a private working directory. Supply the exact UTF-8 bytes of the known original passphrase in a protected regular file (mode 0600, no added newline) outside the volume. Keep the fresh wrapping key separate. Never put the passphrase on the command line.
+
+```sh
+umask 077
+(set -C && openssl rand -hex 32 > new-vault.key) || exit 1
+node tools/offline-state.mjs recover-vault /mnt/legacy recovered /run/secrets/old-passphrase new-vault.key
+```
+
+The tool authenticates the original, encrypts the contents under a fresh data key, and verifies the result before publishing the two files in `recovered/vault-only`. Mixed formats and incorrect passphrases stop recovery. The older `state.json` and `steward.db` layouts require separate migration. Keep the original installation offline and review credential references in an isolated copy before use. Never overlay these files on a running installation or another vault.
+
+Full backup and restore also check SQLite foreign keys. If either database contains orphaned references, preserve the complete source and investigate on a copy.

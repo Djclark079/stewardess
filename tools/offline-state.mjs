@@ -51,6 +51,11 @@ async function legacyKey(root) {
 }
 
 async function verifyPayload(root, dataKey) {
+  await readPayload(root, dataKey);
+  return dataKey;
+}
+
+async function readPayload(root, dataKey) {
   assert(dataKey.length === 32, "Unexpected key length");
   const envelope = JSON.parse(await readFile(join(root, "vault.enc.json"), "utf8"));
   const payload = JSON.parse(open(Buffer.concat(["iv", "ciphertext", "authTag"].map(
@@ -58,7 +63,45 @@ async function verifyPayload(root, dataKey) {
   )), dataKey, Buffer.alloc(0)).toString("utf8"));
   assert(payload.version === 1 && payload.secrets && typeof payload.secrets === "object"
     && !Array.isArray(payload.secrets) && Object.values(payload.secrets).every(v => typeof v === "string"), "Invalid vault");
-  return dataKey;
+  return payload;
+}
+
+// Passphrase-era releases stored either state.json or steward.db. Recover only
+// the vault and never present either historical database as current state.
+async function recoverVault(root, stage, passFile, vaultKey) {
+  const before = await inventory(root);
+  assert(before.has("vault.meta.json") && before.has("vault.enc.json")
+    && !before.has("vault.key") && !before.has("vault.key.next"), "Ambiguous vault");
+  const info = await lstat(passFile);
+  assert(info.isFile() && info.nlink === 1 && !(info.mode & 0o077) && info.size > 0, "Private file required");
+  const meta = JSON.parse(await readFile(join(root, "vault.meta.json"), "utf8"));
+  const salt = Buffer.from(meta.salt, "base64");
+  assert(salt.length === 16 && salt.toString("base64") === meta.salt, "Invalid legacy salt");
+  const pass = await readFile(passFile);
+  const dataKey = randomBytes(32);
+  let original;
+  try {
+    const legacy = scryptSync(pass, salt, 32);
+    try { original = await readPayload(root, legacy); }
+    finally { legacy.fill(0); }
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", dataKey, nonce);
+    const encrypted = Buffer.concat([cipher.update(JSON.stringify(original)), cipher.final()]);
+    await writeFile(join(stage, "vault.enc.json"), JSON.stringify({
+      iv: nonce.toString("base64"), ciphertext: encrypted.toString("base64"), authTag: cipher.getAuthTag().toString("base64"),
+    }), exclusive);
+    await writeFile(join(stage, "vault.key"), seal(dataKey, vaultKey, header), exclusive);
+    const restored = await verifyVault(stage, vaultKey);
+    try {
+      assert(JSON.stringify(await readPayload(stage, restored)) === JSON.stringify(original), "Recovery mismatch");
+    } finally { restored.fill(0); }
+    const after = await inventory(root);
+    assert(after.size === before.size && [...before].every(([name, stamp]) => after.get(name) === stamp),
+      "Source changed during recovery");
+  } finally {
+    dataKey.fill(0);
+    pass.fill(0);
+  }
 }
 
 async function* files(root, prefix = "") {
@@ -172,6 +215,7 @@ async function restore(root, dest, key, vaultKey, nextKey) {
     try {
       const rows = db.prepare("PRAGMA integrity_check").all();
       assert(rows.length === 1 && rows[0].integrity_check === "ok", "Database integrity check failed");
+      assert(!db.prepare("PRAGMA foreign_key_check").get(), "Database references are inconsistent");
     } finally { db.close(); }
   }
   const dataKey = await verifyVault(dest, vaultKey);
@@ -186,22 +230,27 @@ async function restore(root, dest, key, vaultKey, nextKey) {
 
 async function main() {
   const [mode, input, output, secret, wrapping, next, ...extra] = process.argv.slice(2);
-  assert(["backup", "migrate-linux", "restore"].includes(mode) && wrapping && !extra.length && (!next || mode === "restore"),
-    "Usage: offline-state.mjs backup|migrate-linux|restore SOURCE NEW_DIRECTORY BACKUP_KEY_FILE VAULT_KEY_FILE [NEW_VAULT_KEY_FILE]");
+  assert(["backup", "migrate-linux", "restore", "recover-vault"].includes(mode) && wrapping && !extra.length && (!next || mode === "restore"),
+    "Usage: offline-state.mjs backup|migrate-linux|restore SOURCE NEW_DIRECTORY BACKUP_KEY_FILE VAULT_KEY_FILE [NEW_VAULT_KEY_FILE] or recover-vault SOURCE NEW_DIRECTORY PASSPHRASE_FILE NEW_VAULT_KEY_FILE");
   const root = await realpath(input);
   const dest = join(await realpath(dirname(resolve(output))), resolve(output).split(sep).at(-1));
   assert(root !== dest && !dest.startsWith(root + sep), "Destination must be outside the source");
   for (const path of [secret, wrapping, next].filter(Boolean)) {
     assert(!(await realpath(path)).startsWith(root + sep), "Keep keys outside the source");
   }
-  const key = await readKey(secret);
+  assert(await realpath(secret) !== await realpath(wrapping), "Independent key files required");
+  const key = mode === "recover-vault" ? null : await readKey(secret);
   const vaultKey = await readKey(wrapping);
-  assert(!key.equals(vaultKey), "Use independent keys");
+  assert(!key?.equals(vaultKey), "Use independent keys");
   // Reserve the new path exclusively. Never merge with or replace an existing installation.
   await mkdir(dest, { mode: 0o700 });
   const stage = await mkdtemp(join(dest, ".staging-"));
   try {
-    if (mode === "restore") {
+    if (mode === "recover-vault") {
+      await recoverVault(root, stage, secret, vaultKey);
+      await rename(stage, join(dest, "vault-only"));
+      console.log("Verified vault only. State and audit data require separate migration.");
+    } else if (mode === "restore") {
       await restore(root, stage, key, vaultKey, next ? await readKey(next) : undefined);
       await rename(stage, join(dest, "state"));
       console.log("Verified restored state.");
