@@ -1,5 +1,6 @@
 "use client";
 
+import { defaultProfile, type RequestProfile } from "@/lib/llm/request-profile";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
@@ -185,6 +186,7 @@ function settingsSignature<T>(value: T): string {
 // ---------------------------------------------------------------------------
 
 interface ProviderDraft {
+  requestProfile?: RequestProfile;
   temperatureMode?: "auto" | "omit" | "send";
   apiStyle?: "chat" | "responses";
   enabled: boolean;
@@ -788,6 +790,7 @@ function ProvidersSection() {
     fetchModels(selectedId);
   }, [selectedId, fetchModels]);
 
+  const profileKey = JSON.stringify(selectedConfig?.requestProfile ?? defaultProfile);
   // Sync draft when provider selection or config changes
   useEffect(() => {
     const meta = PROVIDER_REGISTRY.find((p) => p.id === selectedId);
@@ -795,12 +798,13 @@ function ProvidersSection() {
       enabled: selectedConfig?.enabled ?? true,
       temperatureMode: selectedConfig?.temperatureMode ?? "auto",
       apiStyle: selectedConfig?.apiStyle ?? "chat",
+      requestProfile: JSON.parse(profileKey),
       model: selectedConfig?.model ?? "",
       apiKey: "",
       baseUrl: selectedConfig?.baseUrl ?? meta?.defaultBaseUrl ?? "",
     });
     setFeedback(null);
-  }, [selectedId, selectedConfig?.enabled, selectedConfig?.model, selectedConfig?.baseUrl, selectedConfig?.temperatureMode, selectedConfig?.apiStyle]);
+  }, [selectedId, selectedConfig?.enabled, selectedConfig?.model, selectedConfig?.baseUrl, selectedConfig?.temperatureMode, selectedConfig?.apiStyle, profileKey]);
 
   useEffect(() => {
     if (stateLoading) {
@@ -844,7 +848,7 @@ function ProvidersSection() {
         model: draft.model || undefined,
         apiKey: draft.apiKey || undefined,
         baseUrl: draft.baseUrl.trim() || undefined,
-        ...(selectedMeta?.openaiCompatible && { temperatureMode: draft.temperatureMode, apiStyle: draft.apiStyle }),
+        ...(selectedMeta?.openaiCompatible && { temperatureMode: draft.temperatureMode, apiStyle: draft.apiStyle, requestProfile: draft.requestProfile }),
       });
       setDraft((prev) => ({ ...prev, apiKey: "" }));
       await refreshCredentialStatus();
@@ -1193,10 +1197,49 @@ function ProvidersSection() {
                 <select className="mt-1 block w-full rounded border bg-background p-2" value={draft.temperatureMode ?? "auto"}
                   onChange={e => setDraft(prev => ({ ...prev, temperatureMode: e.target.value as ProviderDraft["temperatureMode"] }))}>
                   <option value="auto">{selectedId === "custom" ? "Automatic (omit)" : "Automatic"}</option>
-                  <option value="omit">Omit for reasoning models</option>
+                  <option value="omit">Always omit</option>
                   <option value="send">Send when requested</option>
                 </select>
               </label>
+              <label className="text-xs">Reasoning effort
+                <select className="mt-1 block w-full rounded border bg-background p-2" value={draft.requestProfile?.reasoning ?? "auto"}
+                  onChange={e => {
+                    const reasoning = e.target.value as RequestProfile["reasoning"];
+                    setDraft(prev => ({ ...prev, requestProfile: { ...defaultProfile, ...prev.requestProfile, reasoning } }));
+                  }}>
+                  <option value="auto">Provider default</option>
+                  <option value="omit">Omit reasoning options</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                </select>
+              </label>
+              <label className="text-xs">Output token field
+                <select className="mt-1 block w-full rounded border bg-background p-2" disabled={draft.apiStyle === "responses"}
+                  value={draft.apiStyle === "responses" ? "responses" : draft.requestProfile?.outputTokens ?? "auto"}
+                  onChange={e => {
+                    const outputTokens = e.target.value as RequestProfile["outputTokens"];
+                    setDraft(prev => ({ ...prev, requestProfile: { ...defaultProfile, ...prev.requestProfile, outputTokens } }));
+                  }}>
+                  {draft.apiStyle === "responses" && <option value="responses">max_output_tokens</option>}
+                  <option value="auto">SDK default</option>
+                  <option value="legacy">max_tokens</option>
+                  <option value="completion">max_completion_tokens</option>
+                </select>
+              </label>
+              <fieldset className="col-span-full space-y-2 text-xs">
+                <legend>Supported requests</legend>
+                {(["tools", "structured", "streaming"] as const).map(key => (
+                  <label key={key} className="mr-4 inline-flex items-center gap-1">
+                    <input type="checkbox" checked={draft.requestProfile?.[key] ?? true} onChange={e => {
+                      const allowed = e.target.checked;
+                      setDraft(prev => ({ ...prev, requestProfile: { ...defaultProfile, ...prev.requestProfile, [key]: allowed } }));
+                    }} />
+                    {{ tools: "Tools", structured: "Structured output", streaming: "Streaming" }[key]}
+                  </label>
+                ))}
+                <p className="text-muted-foreground">Requests that need a disabled feature stop before transmission. Chat needs streaming and may require tools. Reasoning effort suppresses automatic temperature.</p>
+              </fieldset>
             </div>
           )}
           {credentialStatus[selectedId] && !showOAuth && (

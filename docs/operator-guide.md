@@ -172,3 +172,9 @@ docker pull --platform linux/amd64 "$ref"
 ```
 
 In Arcane, retain the existing project, vault mount, loopback ports and volume. Replace the local image reference with that exact digest and omit the build block. Keep the previous digest and verified backup for rollback.
+
+### OpenAI-compatible provider profiles
+
+In Settings, select the API and reasoning effort supported by your provider. For a Chat Completions alias, choose the token field the server expects. Responses uses `max_output_tokens`. The profile preserves the requested limit. Automatic temperature is omitted for custom endpoints and for explicit reasoning effort. A forced temperature still depends on what the provider SDK emits.
+
+Checkboxes specify which kinds of requests the endpoint accepts. Uncheck unsupported features to stop incompatible requests locally. Chat requires streaming and often tools. Disabling structured output can prevent planning and classification. A successful model list only verifies model discovery. Run a synthetic chat before using a new profile. Settings apply to the compatible provider, including its other aliases.

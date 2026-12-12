@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { requestProfileSchema } from "@/lib/llm/request-profile";
 import { TokenConflict } from "@/lib/auth/token";
 import type Database from "better-sqlite3";
 import {
@@ -236,6 +237,7 @@ function providerConfigFromRow(row: Record<string, unknown>): ProviderConfig {
   if (row.oauthScopes) config.oauthScopes = JSON.parse(row.oauthScopes as string) as string[];
   if (row.baseUrl) config.baseUrl = row.baseUrl as string;
   if (row.temperatureMode === "omit" || row.temperatureMode === "send" || row.temperatureMode === "auto") config.temperatureMode = row.temperatureMode;
+  if (row.requestProfile) config.requestProfile = requestProfileSchema.parse(JSON.parse(String(row.requestProfile)));
   if (row.apiStyle === "chat" || row.apiStyle === "responses") config.apiStyle = row.apiStyle;
   if (row.extraHeaders) config.extraHeaders = JSON.parse(row.extraHeaders as string) as Record<string, string>;
   return config;
@@ -2083,8 +2085,8 @@ class StateStore {
       // Provider configs
       db.prepare("DELETE FROM provider_configs").run();
       const insertProvider = db.prepare(`
-        INSERT INTO provider_configs (provider, enabled, model, oauthTokenSecret, oauthAuthUrl, oauthTokenUrl, oauthScopes, baseUrl, extraHeaders, temperatureMode, apiStyle, updatedAt)
-        VALUES (@provider, @enabled, @model, @oauthTokenSecret, @oauthAuthUrl, @oauthTokenUrl, @oauthScopes, @baseUrl, @extraHeaders, @temperatureMode, @apiStyle, @updatedAt)
+        INSERT INTO provider_configs (provider, enabled, model, oauthTokenSecret, oauthAuthUrl, oauthTokenUrl, oauthScopes, baseUrl, extraHeaders, temperatureMode, apiStyle, requestProfile, updatedAt)
+        VALUES (@provider, @enabled, @model, @oauthTokenSecret, @oauthAuthUrl, @oauthTokenUrl, @oauthScopes, @baseUrl, @extraHeaders, @temperatureMode, @apiStyle, @requestProfile, @updatedAt)
       `);
       for (const p of state.providerConfigs) {
         insertProvider.run({
@@ -2093,7 +2095,7 @@ class StateStore {
           oauthAuthUrl: p.oauthAuthUrl ?? null, oauthTokenUrl: p.oauthTokenUrl ?? null,
           oauthScopes: p.oauthScopes ? JSON.stringify(p.oauthScopes) : null,
           baseUrl: p.baseUrl ?? null,
-          temperatureMode: p.temperatureMode ?? null, apiStyle: p.apiStyle ?? null,
+          temperatureMode: p.temperatureMode ?? null, apiStyle: p.apiStyle ?? null, requestProfile: p.requestProfile ? JSON.stringify(p.requestProfile) : null,
           extraHeaders: p.extraHeaders ? JSON.stringify(p.extraHeaders) : null,
           updatedAt: p.updatedAt ?? new Date().toISOString(),
         });
@@ -2644,15 +2646,15 @@ class StateStore {
   async setProviderConfig(config: ProviderConfig): Promise<void> {
     this.withDbRecovery("StateStore.setProviderConfig", (db) => {
       db.prepare(`
-        INSERT OR REPLACE INTO provider_configs (provider, enabled, model, oauthTokenSecret, oauthAuthUrl, oauthTokenUrl, oauthScopes, baseUrl, extraHeaders, temperatureMode, apiStyle, updatedAt)
-        VALUES (@provider, @enabled, @model, @oauthTokenSecret, @oauthAuthUrl, @oauthTokenUrl, @oauthScopes, @baseUrl, @extraHeaders, @temperatureMode, @apiStyle, @updatedAt)
+        INSERT OR REPLACE INTO provider_configs (provider, enabled, model, oauthTokenSecret, oauthAuthUrl, oauthTokenUrl, oauthScopes, baseUrl, extraHeaders, temperatureMode, apiStyle, requestProfile, updatedAt)
+        VALUES (@provider, @enabled, @model, @oauthTokenSecret, @oauthAuthUrl, @oauthTokenUrl, @oauthScopes, @baseUrl, @extraHeaders, @temperatureMode, @apiStyle, @requestProfile, @updatedAt)
       `).run({
         provider: config.provider, enabled: config.enabled ? 1 : 0, model: config.model,
         oauthTokenSecret: config.oauthTokenSecret ?? null,
         oauthAuthUrl: config.oauthAuthUrl ?? null, oauthTokenUrl: config.oauthTokenUrl ?? null,
         oauthScopes: config.oauthScopes ? JSON.stringify(config.oauthScopes) : null,
         baseUrl: config.baseUrl ?? null,
-        temperatureMode: config.temperatureMode ?? null, apiStyle: config.apiStyle ?? null,
+        temperatureMode: config.temperatureMode ?? null, apiStyle: config.apiStyle ?? null, requestProfile: config.requestProfile ? JSON.stringify(config.requestProfile) : null,
         extraHeaders: config.extraHeaders ? JSON.stringify(config.extraHeaders) : null,
         updatedAt: config.updatedAt ?? new Date().toISOString(),
       });

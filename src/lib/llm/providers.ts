@@ -19,6 +19,7 @@ import {
   loadAnthropicOAuthSession,
   refreshStoredAnthropicAccessToken,
 } from "@/lib/llm/anthropic-oauth";
+import { applyRequestProfile } from "@/lib/llm/request-profile";
 import { savedProviderKey } from "@/lib/llm/provider-key";
 import { getProviderConfig } from "@/lib/llm/config";
 import {
@@ -263,6 +264,11 @@ const buildOpenAICompatible = async (
     fetch: async (url, init) => {
       const headers = new Headers(init?.headers);
       if (!token) headers.delete("authorization");
+      if (config?.requestProfile) {
+        if (typeof init?.body !== "string") throw new Error("Unsupported provider request format.");
+        const body = applyRequestProfile(init.body, config.apiStyle ?? "chat", config.requestProfile, config.temperatureMode === "send");
+        return fetch(url, { ...init, body, headers, redirect: "error" });
+      }
       return fetch(url, { ...init, headers, redirect: "error" });
     },
   });

@@ -242,7 +242,7 @@ export interface StewardContextValue {
   dismissRecommendation: (id: string) => Promise<void>;
   saveProvider: (
     provider: LLMProvider,
-    data: { enabled?: boolean; model?: string; apiKey?: string; baseUrl?: string; temperatureMode?: ProviderConfig["temperatureMode"]; apiStyle?: ProviderConfig["apiStyle"] },
+    data: { enabled?: boolean; model?: string; apiKey?: string; baseUrl?: string; temperatureMode?: ProviderConfig["temperatureMode"]; apiStyle?: ProviderConfig["apiStyle"]; requestProfile?: ProviderConfig["requestProfile"] },
   ) => Promise<void>;
   sendChat: (
     input: string,
@@ -595,7 +595,7 @@ export function StewardProvider({ children }: { children: ReactNode }) {
   const saveProvider = useCallback(
     async (
       provider: LLMProvider,
-      data: { enabled?: boolean; model?: string; apiKey?: string; baseUrl?: string; temperatureMode?: ProviderConfig["temperatureMode"]; apiStyle?: ProviderConfig["apiStyle"] },
+      data: { enabled?: boolean; model?: string; apiKey?: string; baseUrl?: string; temperatureMode?: ProviderConfig["temperatureMode"]; apiStyle?: ProviderConfig["apiStyle"]; requestProfile?: ProviderConfig["requestProfile"] },
     ) => {
       await fetchJson("/api/providers", {
         method: "POST",

@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { requestProfileSchema } from "@/lib/llm/request-profile";
 import { z } from "zod";
 import { isAuthorized } from "@/lib/auth/guard";
 import { listProviderConfigs } from "@/lib/llm/config";
@@ -22,6 +23,7 @@ const providerSchema = draftSchema.extend({
   enabled: z.boolean().optional(),
   model: z.string().trim().min(1).optional(),
   temperatureMode: z.enum(["auto", "omit", "send"]).optional(),
+  requestProfile: requestProfileSchema.optional(),
   apiStyle: z.enum(["chat", "responses"]).optional(),
 });
 
@@ -76,7 +78,7 @@ async function saveProvider(request: NextRequest) {
   const normalizedModel = normalizeProviderModel(provider, data.model);
   const existingConfig = (await listProviderConfigs()).find((config) => config.provider === provider);
   const meta = getProviderMeta(provider);
-  if (!validEndpoint(provider, data.baseUrl) || ((data.temperatureMode || data.apiStyle) && !meta?.openaiCompatible)) {
+  if (!validEndpoint(provider, data.baseUrl) || ((data.requestProfile || data.temperatureMode || data.apiStyle) && !meta?.openaiCompatible)) {
     return NextResponse.json({ error: "This provider does not accept endpoint overrides." }, { status: 400 });
   }
   const secret = providerKeyRef(provider, data.baseUrl ?? existingConfig?.baseUrl);
@@ -145,6 +147,7 @@ async function saveProvider(request: NextRequest) {
 
       const nextConfig = {
         ...(existing ?? { provider, enabled: false, model: "" }),
+        ...(data.requestProfile && { requestProfile: data.requestProfile }),
         ...(data.apiStyle && { apiStyle: data.apiStyle }),
         ...(data.temperatureMode && { temperatureMode: data.temperatureMode }),
         ...(data.enabled !== undefined && { enabled: data.enabled }),

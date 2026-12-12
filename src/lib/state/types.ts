@@ -1373,6 +1373,7 @@ export interface ProviderConfig {
   extraHeaders?: Record<string, string>;
   temperatureMode?: "auto" | "omit" | "send";
   apiStyle?: "chat" | "responses";
+  requestProfile?: import("@/lib/llm/request-profile").RequestProfile;
   updatedAt?: string;
 }
 

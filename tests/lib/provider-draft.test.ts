@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyRequestProfile, defaultProfile, requestProfileSchema } from "@/lib/llm/request-profile";
 import { generateText } from "ai";
 import { permissionForApiRoute } from "@/lib/auth/rbac";
 import { draftSchema } from "@/lib/llm/provider-draft";
@@ -45,6 +46,33 @@ describe("provider connection test", () => {
     const failure = await listProviderModelsFromApi("custom", { draft: true }).catch(modelListFailure);
     expect(failure).toMatch(/authentication/);
     expect(failure).not.toContain("secret");
+  });
+  it.each(["chat", "responses"] as const)("maps %s alias options for both request modes", async apiStyle => {
+    mock.config.mockResolvedValue({ ...config, apiStyle, requestProfile: { ...defaultProfile, reasoning: "high", outputTokens: "completion" } });
+    fetchMock.mockImplementation(async () => new Response("fixture", { status: 400 }));
+    const model = await buildLanguageModel("custom");
+    if (typeof model === "string" || model.specificationVersion !== "v3") throw new Error("Expected v3");
+    const opts = { prompt: [] as [], maxOutputTokens: 41 };
+    await expect(model.doGenerate(opts)).rejects.toThrow();
+    await expect(model.doStream(opts)).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [index, [, init]] of fetchMock.mock.calls.entries()) {
+      const body = JSON.parse(init.body);
+      expect(Boolean(body.stream)).toBe(index === 1);
+      expect(body).toMatchObject(apiStyle === "responses"
+        ? { reasoning: { effort: "high" }, max_output_tokens: 41 }
+        : { reasoning_effort: "high", max_completion_tokens: 41 });
+      expect(body.max_tokens).toBeUndefined();
+    }
+  });
+  it("rejects unsupported features and preserves requested output limits", () => {
+    expect(requestProfileSchema.safeParse({ reasoning: "invalid" }).success).toBe(false);
+    const profile = { ...defaultProfile, tools: false, structured: false, streaming: false };
+    for (const body of [{ tools: [{}] }, { response_format: {} }, { text: { format: {} } }, { stream: true }]) {
+      expect(() => applyRequestProfile(JSON.stringify(body), "responses", profile)).toThrow();
+    }
+    expect(JSON.parse(applyRequestProfile('{"max_completion_tokens":20,"reasoning_effort":"low"}', "chat",
+      { ...profile, outputTokens: "legacy", reasoning: "omit" }))).toEqual({ max_tokens: 20 });
   });
   it.each([["auto", "chat", "/chat/completions"], ["omit", "responses", "/responses"], ["send", "chat", "/chat/completions"]])(
     "sends the configured temperature mode %s over %s", async (temperatureMode, apiStyle, suffix) => {

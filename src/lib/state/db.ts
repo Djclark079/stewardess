@@ -2343,6 +2343,7 @@ export function applyStateSchemaAndMigrations(database: Database.Database): void
   migrateProviderConfigSchema(database);
   ensureColumn(database, "provider_configs", "temperatureMode", "TEXT");
   ensureColumn(database, "provider_configs", "apiStyle", "TEXT");
+  ensureColumn(database, "provider_configs", "requestProfile", "TEXT");
   migrateReleaseStateSchema(database);
   migrateLegacyWorkloadArchitecture(database);
   migrateCompletedOnboardingDraftCleanup(database);
