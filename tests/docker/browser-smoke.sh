@@ -111,6 +111,15 @@ async function smoke() {
     assert.deepEqual(errors, []);
     console.log("Passed enrollment, provider draft, saved key and HTTP chat streaming");
 
+    // The old assistant response must not acknowledge a later failed turn.
+    const composer = page.getByPlaceholder("Ask Stewardess anything about your environment...");
+    await page.route("**/api/chat", route => route.fulfill({ status: 503, body: "unavailable" }), { times: 1 });
+    await composer.fill("Keep this draft");
+    await page.getByRole("button", { name: "Send message" }).click();
+    await page.getByText(/Delivery could not be confirmed/).waitFor();
+    assert.equal(await composer.inputValue(), "Keep this draft");
+    console.log("Passed failed-turn draft preservation");
+
     const token = crypto.randomUUID();
     await page.goto(base + "/settings");
     await page.getByRole("tab", { name: "System", exact: true }).click();

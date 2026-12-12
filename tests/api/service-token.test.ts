@@ -155,6 +155,12 @@ it("isolates private chats from other principals, including Owners, and preserve
   expect(result.status).toBe(201);
   const { id } = await result.json();
   const params = { params: Promise.resolve({ id }) };
+  const deliveryId = crypto.randomUUID();
+  stateStore.addChatMessage({ id: "recorded", sessionId: id, role: "user", content: "Recorded", createdAt: now,
+    error: false, metadata: { deliveryId } });
+  const replay = await send(call("POST", { sessionId: id, deliveryId, input: "Recorded", provider: "custom" }, key));
+  expect(replay.status).toBe(409);
+  expect(stateStore.getChatMessages(id)).toHaveLength(1);
   const controller = new AbortController();
   registerActiveChatStream(id, controller);
   try {

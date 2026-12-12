@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { generateObject, generateText, stepCountIs, streamText } from "ai";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
+import { hasDeliveryReceipt } from "@/lib/chat/delivery";
 import { chatAccess } from "@/lib/chat/access";
 import { getAuthContext } from "@/lib/auth/guard";
 import { artifactPrincipal, saveChatImage, type ArtifactScope } from "@/lib/chat/artifacts";
@@ -73,6 +74,7 @@ const schema = z.object({
   provider: z.string().min(1).optional(),
   model: z.string().optional(),
   sessionId: z.string().optional(),
+  deliveryId: z.string().uuid().optional(),
   stream: z.boolean().optional(),
   suppressUserMessage: z.boolean().optional(),
 });
@@ -1293,6 +1295,7 @@ function validateAttachedDeviceChatReadiness(deviceId: string): { ok: true } | {
 }
 
 function persistEarlySessionError(args: {
+  deliveryId?: string;
   sessionId?: string;
   provider: LLMProvider;
   input: string;
@@ -1310,6 +1313,7 @@ function persistEarlySessionError(args: {
       sessionId: args.sessionId,
       role: "user",
       content: args.input,
+      metadata: { deliveryId: args.deliveryId },
       error: false,
       createdAt,
     });
@@ -1420,11 +1424,16 @@ export async function POST(request: NextRequest) {
   const attachedDeviceId = session?.deviceId ?? missionScopedDeviceId;
   const attachedDevice = attachedDeviceId ? stateStore.getDeviceById(attachedDeviceId) : null;
   const onboardingSession = isOnboardingSession(session);
+  const deliveryId = payload.data.deliveryId;
+  if (sessionId && deliveryId && hasDeliveryReceipt(stateStore.getChatMessages(sessionId), deliveryId)) {
+    return NextResponse.json({ error: "Message already recorded" }, { status: 409 });
+  }
 
   if (attachedDeviceId && !onboardingSession) {
     const readiness = validateAttachedDeviceChatReadiness(attachedDeviceId);
     if (!readiness.ok) {
       persistEarlySessionError({
+        deliveryId: payload.data.deliveryId,
         sessionId,
         provider,
         input: payload.data.input,
@@ -1448,6 +1457,7 @@ export async function POST(request: NextRequest) {
       sessionId,
       role: "user",
       content: payload.data.input,
+      metadata: { deliveryId: payload.data.deliveryId },
       error: false,
       createdAt: new Date().toISOString(),
     });

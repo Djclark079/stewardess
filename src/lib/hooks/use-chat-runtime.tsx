@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { hasDeliveryReceipt } from "@/lib/chat/delivery";
 import { chatMessageId } from "@/lib/chat/client-id";
 import { withClientApiToken } from "@/lib/auth/client-token";
 import type {
@@ -499,6 +500,7 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
     async (
       payload: {
         input: string;
+        deliveryId?: string;
         provider: LLMProvider;
         sessionId: string;
         suppressUserMessage?: boolean;
@@ -514,8 +516,7 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
       }));
 
       if (!res.ok || !res.body) {
-        const message = await res.text();
-        throw new Error(message || `Request failed with ${res.status}`);
+        throw new Error(`Chat request failed with status ${res.status}.`);
       }
 
       const reader = res.body.getReader();
@@ -569,12 +570,13 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
     async (
       sessionId: string,
       attempts: number,
-      options?: { allowInterrupted?: boolean },
+      options?: { allowInterrupted?: boolean; deliveryId?: string },
     ): Promise<ChatMessageRecord[]> => {
       let syncedMessages: ChatMessageRecord[] = [];
       for (let attempt = 0; attempt < attempts; attempt += 1) {
         syncedMessages = await loadSessionMessages(sessionId, { silent: true });
-        if (isTerminalAssistantMessage(syncedMessages.at(-1), options)) {
+        if ((!options?.deliveryId || hasDeliveryReceipt(syncedMessages, options.deliveryId))
+          && isTerminalAssistantMessage(syncedMessages.at(-1), options)) {
           return syncedMessages;
         }
         if (attempt < attempts - 1) {
@@ -603,9 +605,13 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
 
     const now = new Date().toISOString();
     const assistantId = chatMessageId();
-    if (!options.suppressUserMessage) {
+    const deliveryId = options.suppressUserMessage ? undefined : chatMessageId();
+    const accepted = (messages: ChatMessageRecord[]) => deliveryId
+      ? hasDeliveryReceipt(messages, deliveryId)
+      : isTerminalAssistantMessage(messages.at(-1));
+    if (deliveryId) {
       const userMessage: ChatMessageRecord = {
-        id: chatMessageId(),
+        id: deliveryId,
         sessionId,
         role: "user",
         content: trimmed,
@@ -641,6 +647,7 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
       const streamResult = await streamChat(
         {
           input: trimmed,
+          deliveryId,
           provider: options.provider,
           sessionId,
           suppressUserMessage: options.suppressUserMessage,
@@ -748,9 +755,10 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
       const syncedMessages = await reconcileSessionMessages(
         sessionId,
         streamResult.sawTerminalEvent ? 2 : 5,
-        { allowInterrupted: manuallyStopped },
+        { allowInterrupted: manuallyStopped, deliveryId },
       );
 
+      if (!streamResult.sawTerminalEvent && !accepted(syncedMessages)) return { ok: false, sessionId };
       if (!streamResult.sawTerminalEvent && !isTerminalAssistantMessage(syncedMessages.at(-1), { allowInterrupted: manuallyStopped })) {
         setSessionMessages(sessionId, () => [
           ...syncedMessages,
@@ -758,7 +766,7 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
             id: assistantId,
             sessionId,
             role: "assistant",
-            content: "The live stream ended before Stewardess confirmed completion. The thread state has been reloaded; if the saved reply does not appear, retry the last message.",
+            content: "Your message was saved. The reply was interrupted. Check the thread and any pending actions before sending again.",
             provider: options.provider,
             error: true,
             createdAt: new Date().toISOString(),
@@ -795,8 +803,8 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
       if (isAbortError(error)) {
         const manuallyStopped = manuallyStoppedSessionIdsRef.current.delete(sessionId);
         if (!manuallyStopped) {
-          const syncedMessages = await reconcileSessionMessages(sessionId, 6);
-          if (isTerminalAssistantMessage(syncedMessages.at(-1))) {
+          const syncedMessages = await reconcileSessionMessages(sessionId, 6, { deliveryId });
+          if (accepted(syncedMessages)) {
             return { ok: true, sessionId };
           }
         }
@@ -819,8 +827,8 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
         return { ok: false, sessionId };
       }
 
-      const syncedMessages = await reconcileSessionMessages(sessionId, 6);
-      if (isTerminalAssistantMessage(syncedMessages.at(-1))) {
+      const syncedMessages = await reconcileSessionMessages(sessionId, 6, { deliveryId });
+      if (accepted(syncedMessages)) {
         return { ok: true, sessionId };
       }
 

@@ -1789,6 +1789,7 @@ export interface ChatMessagePlaybookRunLink {
 }
 
 export interface ChatMessageMetadata {
+  deliveryId?: string;
   toolEvents?: ChatToolEvent[];
   interrupted?: boolean;
   playbookRun?: ChatMessagePlaybookRunLink;

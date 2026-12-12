@@ -101,3 +101,7 @@ Chat routes require operate permission. Session creation takes its identity from
 Owners can use `/api/sites/{id}/grants` for an existing site. POST accepts `{"role":"ReadOnly","hours":24}` or the Auditor role, with a lifetime of 1 to 720 whole hours. The 201 response contains the generated token once. GET lists grant metadata. DELETE accepts `{"grantId":"<uuid>"}` and revokes it. Issuance and revocation create audit events. Use HTTPS and store the returned token in a credential manager.
 
 Send only the site token using the Authorization Bearer scheme to GET `/api/sites/{id}/inventory`. ReadOnly returns device ID, name, type, status and last contact. Auditor adds autonomy tier and last change time. The route returns 404 for invalid, expired, revoked and wrong-site tokens. Session-only authentication disables these tokens. Site grants do not create global accounts or permit mutations.
+
+## Chat delivery receipts
+
+A chat send can include a UUID `deliveryId`. When the user message is persisted, its metadata contains that ID. Reusing a recorded ID within the same conversation returns 409. After a connection loss, reload the conversation and check for that user receipt before resending. Receipt confirms storage only. Verify pending actions separately.
