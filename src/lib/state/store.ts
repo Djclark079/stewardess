@@ -3125,10 +3125,10 @@ class StateStore {
     });
   }
 
-  enqueueDurableJob(kind: string, payload: Record<string, unknown>, idempotencyKey: string, runAfter?: string): void {
-    this.withAuditDbRecovery("StateStore.enqueueDurableJob", (auditDb) => {
+  enqueueDurableJob(kind: string, payload: Record<string, unknown>, idempotencyKey: string, runAfter?: string): boolean {
+    return this.withAuditDbRecovery("StateStore.enqueueDurableJob", (auditDb) => {
       const now = new Date().toISOString();
-      auditDb.prepare(`
+      return auditDb.prepare(`
         INSERT OR IGNORE INTO durable_jobs (id, kind, payload, status, attempts, idempotencyKey, runAfter, createdAt, updatedAt, lastError)
         VALUES (@id, @kind, @payload, 'pending', 0, @idempotencyKey, @runAfter, @createdAt, @updatedAt, NULL)
       `).run({
@@ -3139,7 +3139,7 @@ class StateStore {
         runAfter: runAfter ?? now,
         createdAt: now,
         updatedAt: now,
-      });
+      }).changes === 1;
     });
   }
 
@@ -4343,12 +4343,16 @@ class StateStore {
   upsertNotificationChannel(channel: NotificationChannel): NotificationChannel {
     return this.withDbRecovery("StateStore.upsertNotificationChannel", (db) => {
       db.prepare(`
-        INSERT OR REPLACE INTO notification_channels (
+        INSERT INTO notification_channels (
           id, name, kind, enabled, target, eventKinds, minimumSeverity, vaultSecretRef, configJson, createdAt, updatedAt
         )
         VALUES (
           @id, @name, @kind, @enabled, @target, @eventKinds, @minimumSeverity, @vaultSecretRef, @configJson, @createdAt, @updatedAt
         )
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name, kind = excluded.kind, enabled = excluded.enabled,
+          target = excluded.target, eventKinds = excluded.eventKinds, minimumSeverity = excluded.minimumSeverity,
+          vaultSecretRef = excluded.vaultSecretRef, configJson = excluded.configJson, updatedAt = excluded.updatedAt
       `).run({
         id: channel.id,
         name: channel.name,
@@ -4391,10 +4395,10 @@ class StateStore {
     });
   }
 
-  upsertNotificationDelivery(delivery: NotificationDelivery): NotificationDelivery {
+  upsertNotificationDelivery(delivery: NotificationDelivery, insertOnly = false): NotificationDelivery {
     return this.withDbRecovery("StateStore.upsertNotificationDelivery", (db) => {
       db.prepare(`
-        INSERT OR REPLACE INTO notification_deliveries (
+        INSERT OR ${insertOnly ? "IGNORE" : "REPLACE"} INTO notification_deliveries (
           id, channelId, eventKind, eventRef, summary, payloadJson, status, attempts,
           lastError, deliveredAt, createdAt, updatedAt
         )
@@ -4966,12 +4970,16 @@ class StateStore {
   upsertDeviceFinding(finding: DeviceFinding): DeviceFinding {
     return this.withDbRecovery("StateStore.upsertDeviceFinding", (db) => {
       db.prepare(`
-        INSERT OR REPLACE INTO device_findings (
+        INSERT INTO device_findings (
           id, deviceId, dedupeKey, findingType, severity, title, summary, evidenceJson, status, firstSeenAt, lastSeenAt
         )
         VALUES (
           @id, @deviceId, @dedupeKey, @findingType, @severity, @title, @summary, @evidenceJson, @status, @firstSeenAt, @lastSeenAt
         )
+        ON CONFLICT(id) DO UPDATE SET
+          findingType = excluded.findingType, severity = excluded.severity,
+          title = excluded.title, summary = excluded.summary, evidenceJson = excluded.evidenceJson,
+          status = excluded.status, lastSeenAt = excluded.lastSeenAt
       `).run({
         id: finding.id,
         deviceId: finding.deviceId,
@@ -4997,15 +5005,9 @@ class StateStore {
     },
   ): DeviceFinding {
     return this.withDbRecovery("StateStore.upsertDeviceFindingByDedupe", (db) => {
-      const existing = db.prepare(`
-        SELECT * FROM device_findings
-        WHERE deviceId = ? AND dedupeKey = ?
-        LIMIT 1
-      `).get(finding.deviceId, finding.dedupeKey) as Record<string, unknown> | undefined;
-
       const now = new Date().toISOString();
       const next: DeviceFinding = {
-        id: existing?.id ? String(existing.id) : (finding.id ?? randomUUID()),
+        id: finding.id ?? randomUUID(),
         deviceId: finding.deviceId,
         dedupeKey: finding.dedupeKey,
         findingType: finding.findingType,
@@ -5014,18 +5016,23 @@ class StateStore {
         summary: finding.summary,
         evidenceJson: finding.evidenceJson,
         status: finding.status,
-        firstSeenAt: existing?.firstSeenAt ? String(existing.firstSeenAt) : (finding.firstSeenAt ?? now),
+        firstSeenAt: (finding.firstSeenAt ?? now),
         lastSeenAt: finding.lastSeenAt ?? now,
       };
 
-      db.prepare(`
-        INSERT OR REPLACE INTO device_findings (
+      const saved = db.prepare(`
+        INSERT INTO device_findings (
           id, deviceId, dedupeKey, findingType, severity, title, summary, evidenceJson, status, firstSeenAt, lastSeenAt
         )
         VALUES (
           @id, @deviceId, @dedupeKey, @findingType, @severity, @title, @summary, @evidenceJson, @status, @firstSeenAt, @lastSeenAt
         )
-      `).run({
+        ON CONFLICT(deviceId, dedupeKey) DO UPDATE SET
+          findingType = excluded.findingType, severity = excluded.severity,
+          title = excluded.title, summary = excluded.summary, evidenceJson = excluded.evidenceJson,
+          status = excluded.status, lastSeenAt = excluded.lastSeenAt
+        RETURNING *
+      `).get({
         id: next.id,
         deviceId: next.deviceId,
         dedupeKey: next.dedupeKey,
@@ -5039,7 +5046,7 @@ class StateStore {
         lastSeenAt: next.lastSeenAt,
       });
 
-      return next;
+      return deviceFindingFromRow(saved as Record<string, unknown>);
     });
   }
 

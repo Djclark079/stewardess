@@ -184,39 +184,48 @@ export function redactNotificationChannel(channel: NotificationChannel): Redacte
   };
 }
 
+function pendingDelivery(id: string, channelId: string, event: NotificationEventInput, createdAt: string): NotificationDelivery {
+  return {
+    id,
+    channelId,
+    eventKind: event.kind,
+    eventRef: event.eventRef,
+    summary: event.title,
+    payloadJson: {
+      title: event.title,
+      body: event.body,
+      severity: event.severity ?? null,
+      metadata: event.metadata ?? {},
+    },
+    status: "pending",
+    attempts: 0,
+    createdAt,
+    updatedAt: createdAt,
+  };
+}
+
 export async function enqueueNotificationEvent(event: NotificationEventInput): Promise<number> {
   const channels = stateStore.getNotificationChannels().filter((channel) => channelMatchesEvent(channel, event));
   let enqueued = 0;
 
   for (const channel of channels) {
-    const delivery: NotificationDelivery = {
-      id: randomUUID(),
-      channelId: channel.id,
-      eventKind: event.kind,
-      eventRef: event.eventRef,
-      summary: event.title,
-      payloadJson: {
-        title: event.title,
-        body: event.body,
-        severity: event.severity ?? null,
-        metadata: event.metadata ?? {},
-      },
-      status: "pending",
-      attempts: 0,
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    };
-    stateStore.upsertNotificationDelivery(delivery);
-    stateStore.enqueueDurableJob(
+    const delivery = pendingDelivery(randomUUID(), channel.id, event, nowIso());
+    // The durable job owns the idempotency key. Only the winning insert
+    // creates a delivery. A worker can rebuild it after a crash between DBs.
+    const queued = stateStore.enqueueDurableJob(
       NOTIFICATION_JOB_KIND,
       {
         deliveryId: delivery.id,
+        deliveryCreatedAt: delivery.createdAt,
         channelId: channel.id,
         event,
       },
       `${NOTIFICATION_JOB_KIND}:${channel.id}:${event.dedupeKey}`,
     );
-    enqueued += 1;
+    if (queued) {
+      stateStore.upsertNotificationDelivery(delivery, true);
+      enqueued += 1;
+    }
   }
 
   return enqueued;
@@ -233,15 +242,23 @@ export async function processNotificationJobs(limit = 25): Promise<NotificationW
     const channelId = typeof job.payload.channelId === "string" ? job.payload.channelId : "";
     const event = asRecord(job.payload.event) as unknown as NotificationEventInput;
 
-    const delivery = deliveryId ? stateStore.getNotificationDeliveryById(deliveryId) : null;
+    let delivery = deliveryId ? stateStore.getNotificationDeliveryById(deliveryId) : null;
     const channel = channelId ? stateStore.getNotificationChannelById(channelId) : null;
-    if (!delivery || !channel) {
+    if (!delivery && channel && deliveryId && typeof job.payload.deliveryCreatedAt === "string") {
+      stateStore.upsertNotificationDelivery(pendingDelivery(deliveryId, channelId, event, job.payload.deliveryCreatedAt), true);
+      delivery = stateStore.getNotificationDeliveryById(deliveryId);
+    }
+    if (delivery?.status === "delivered") {
+      stateStore.completeDurableJob(job);
+      continue;
+    }
+    if (!delivery || !channel || !channelMatchesEvent(channel, event)) {
       if (delivery) {
         stateStore.upsertNotificationDelivery({
           ...delivery,
           status: "failed",
           attempts: delivery.attempts + 1,
-          lastError: "Notification delivery target no longer exists",
+          lastError: "Notification target missing or no longer eligible",
           updatedAt: nowIso(),
         });
       }
