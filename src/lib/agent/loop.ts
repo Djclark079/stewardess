@@ -987,7 +987,7 @@ const discoverPhase = async (
   }
 
   let prunedDeviceIds: string[] = [];
-  await stateStore.updateState(async (current) => {
+  stateStore.reconcileInventory((current) => {
     const nowMs = Date.now();
     const nowIso = new Date().toISOString();
     const removedIds = new Set<string>();
@@ -1074,8 +1074,6 @@ const discoverPhase = async (
         removedNodeIds.has(nodeId) || isRemovedServiceNode(nodeId);
 
       current.devices = nextDevices;
-      current.baselines = current.baselines.filter((baseline) => !removedIds.has(baseline.deviceId));
-      current.playbookRuns = current.playbookRuns.filter((run) => !removedIds.has(run.deviceId));
       current.incidents = current.incidents
         .map((incident) => {
           const nextDeviceIds = incident.deviceIds.filter((id) => !removedIds.has(id));

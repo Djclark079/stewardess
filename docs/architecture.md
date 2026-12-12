@@ -100,3 +100,7 @@ Steward is designed for:
 - auditable actions and durable state transitions
 
 Product behavior must not depend on environment variables.
+
+### Independent SQLite updates
+
+Provider edits, incident changes, recommendation dismissals and inventory reconciliation use synchronous callbacks within immediate SQLite transactions. Provider edits write only changed provider rows. Inventory reconciliation updates device status and metadata and removes stale references. Playbook history is retained when a target is pruned. Unrelated edits no longer replace the policy, approval, lease or protocol message tables from a cached snapshot.

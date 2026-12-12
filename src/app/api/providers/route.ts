@@ -141,9 +141,9 @@ async function saveProvider(request: NextRequest) {
     }
   }
   try {
-    await stateStore.updateState((state) => {
-      const existingIndex = state.providerConfigs.findIndex((c) => c.provider === provider);
-      const existing = existingIndex >= 0 ? state.providerConfigs[existingIndex] : undefined;
+    stateStore.updateProviderConfigs((configs) => {
+      const existingIndex = configs.findIndex((c) => c.provider === provider);
+      const existing = existingIndex >= 0 ? configs[existingIndex] : undefined;
 
       const nextConfig = {
         ...(existing ?? { provider, enabled: false, model: "" }),
@@ -156,9 +156,9 @@ async function saveProvider(request: NextRequest) {
       };
 
       if (existingIndex >= 0) {
-        state.providerConfigs[existingIndex] = nextConfig;
+        configs[existingIndex] = nextConfig;
       } else {
-        state.providerConfigs.push(nextConfig);
+        configs.push(nextConfig);
       }
 
       const providerOrder = Array.from(
@@ -166,32 +166,32 @@ async function saveProvider(request: NextRequest) {
           provider,
           "openai",
           ...providerPriority,
-          ...state.providerConfigs.map((c) => c.provider),
+          ...configs.map((c) => c.provider),
         ]),
       );
 
       if (nextConfig.enabled) {
         activeProvider = provider;
       } else {
-        const currentlyEnabled = state.providerConfigs
+        const currentlyEnabled = configs
           .filter((c) => c.enabled)
           .map((c) => c.provider);
 
         const candidates = currentlyEnabled.length > 0
           ? currentlyEnabled
-          : state.providerConfigs.map((c) => c.provider);
+          : configs.map((c) => c.provider);
 
         activeProvider =
           providerOrder.find((candidate) => candidates.includes(candidate)) ??
           candidates[0];
       }
 
-      state.providerConfigs = state.providerConfigs.map((config) => ({
+      configs = configs.map((config) => ({
         ...config,
         enabled: config.provider === activeProvider,
       }));
 
-      return state;
+      return configs;
     });
   } catch {
     if (data.apiKey) {

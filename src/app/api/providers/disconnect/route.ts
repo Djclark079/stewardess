@@ -67,12 +67,12 @@ async function disconnect(request: NextRequest) {
   }
 
   // Disable the provider config
-  await stateStore.updateState((state) => {
-    const idx = state.providerConfigs.findIndex((c) => c.provider === provider);
+  stateStore.updateProviderConfigs((configs) => {
+    const idx = configs.findIndex((c) => c.provider === provider);
     if (idx >= 0) {
-      state.providerConfigs[idx].enabled = false;
+      configs[idx].enabled = false;
     }
-    return state;
+    return configs;
   });
 
   invalidateProviderModels(provider);

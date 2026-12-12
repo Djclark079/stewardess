@@ -29,8 +29,8 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
   }
 
-  await stateStore.updateState(async (state) => {
-    state.incidents = state.incidents.map((incident) => {
+  stateStore.updateIncidents((incidents) => {
+    return incidents.map((incident) => {
       if (incident.id !== payload.data.id) {
         return incident;
       }
@@ -48,8 +48,6 @@ export async function PATCH(request: NextRequest) {
         ].slice(0, 40),
       };
     });
-
-    return state;
   });
 
   await stateStore.addAction({
