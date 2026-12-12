@@ -11,6 +11,7 @@ The review branch has 183 passing tests across 51 files on Node 22.24, with Type
 | P0.2 and P0.6 | Scoped state transactions preserve playbooks and approvals. Restore rejects broken foreign keys. Known-passphrase vault recovery verifies fresh encryption offline. | Historical single-file databases and JSON state require separate migration. |
 | P1.2 | Disable the provider first, then remove its endpoint and OAuth secrets in one vault replacement. | A failed replacement leaves credentials intact. Retry Disconnect after correcting storage. This does not revoke upstream access. |
 | P3.3 | Finding updates retain evidence links. Each reopening gets a new notification identifier. A durable job can repair a missing delivery and skip a recorded success. | A crash after external delivery and before recording success may still send a duplicate. |
+| P4.3 | Site revocation queues an audit event in the same transaction. Tests cover audit outage, replay after a lost acknowledgment, session-only mode and denial of global operations. | Only inventory is delegated. See the [proposed boundaries](../architecture.md#shared-control-plane-and-site-delegation) for the isolation review. |
 
 ### Reproduce the monitoring replay
 
@@ -22,7 +23,7 @@ For a simulated day run `npx --no-install vitest run tests/lib/fleet-replay.test
 
 ### Isolated Ubuntu validation
 
-The test project upgraded from `2995d42e` through `648b2ea3` and `18083616` to `955d70d7` (source archive tags). The latter includes changes through `f191e54`, including notification recovery and queue delay reporting. The subsequent retention optimization was exercised locally. For these builds the staging Dockerfile reused Linux AMD64 dependency layers after confirming the lockfile and manifest matched apart from the project name. It restored the current manifests before compiling. Run normal CI from the repository Dockerfile for release validation.
+The test project upgraded from `2995d42e` through `648b2ea3` and `18083616` to `955d70d7` (source archive tags). The latter includes changes through `f191e54`, including notification recovery and queue delay reporting. The subsequent retention optimization and revocation retry were exercised locally. For these builds the staging Dockerfile reused Linux AMD64 dependency layers after confirming the lockfile and manifest matched apart from the project name. It restored the current manifests before compiling. Run normal CI from the repository Dockerfile for release validation.
 
 All three candidates passed worker startup, Chromium, token migration, isolated rollback, vault recovery and native module checks. All three pre-upgrade snapshot checksums passed. After replacement, all three services were healthy. Access and liveness returned HTTP 200. Anonymous state, vault and readiness returned 401. The relay remained loopback-only. The persistent instance had zero users, no enabled API token and required first enrollment.
 

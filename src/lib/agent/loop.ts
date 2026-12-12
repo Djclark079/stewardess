@@ -2637,6 +2637,7 @@ const runControlPlaneTick = async (): Promise<void> => {
     expireStale();
     pruneExpiredChatImages();
     stateStore.cleanupExpiredRuntimeLeases();
+    stateStore.flushSiteRevocations();
     stateStore.requeueStaleDurableJobs(scannerJobStaleMs(settings), {
       kinds: Array.from(SCANNER_JOB_KINDS),
     });

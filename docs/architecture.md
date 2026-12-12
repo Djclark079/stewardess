@@ -108,3 +108,24 @@ Provider edits, incident changes, recommendation dismissals and inventory reconc
 ### Worker handover
 
 The SQLite job queue increments the attempt number when claiming a pending job. Completion, retry and idempotency key release require the same attempt number and a processing job. A delayed worker cannot complete a replacement worker's attempt. This protects queue state. An external operation already in progress can still complete after lease loss, so uncertain playbook dispatches remain quarantined for review.
+
+## Shared control plane and site delegation
+
+### Available today
+
+A global Owner can issue expiring site credentials for ReadOnly or Auditor inventory access. The inventory handler checks the site and grant in the same SQLite read transaction as the device query. It returns an explicit field list. A grant supplies no global role. Installation accounts, workers, the credential vault and the audit store are still shared. Only use this deployment within one trust domain.
+
+The grant revocation and its pending audit event commit together in state SQLite. The audit writer uses the saved event ID across retries. After the audit transaction commits, the state writer removes that pending event. An interrupted acknowledgment can therefore be replayed. A separate record keeps revocation evidence available for retry even if the site is removed. The coordinator processes at most 32 pending records each cycle. The existing audit retention limit still applies.
+
+### Proposed boundaries for review before delegated operations
+
+| Boundary | Required behavior | Evidence required |
+| --- | --- | --- |
+| Identity | Derive the site from a verified grant on each request and stream renewal. Reject mixed site and global credentials. Owner-issued grants expire and can be revoked independently. | Two sites with identical IP ranges, concurrent sessions, revoked and expired tokens, and session-only mode. |
+| Storage | Use site and stable resource ID together in relations and repository queries. Reject ambiguous site membership during migration. Pin historical evidence to its original site. | Attempt cross-site joins and changes of device ownership. Restore old snapshots into an isolated copy and reconcile the grant list before reopening. |
+| Credentials | Keep distinct key material and credential references per site. Resolve references only inside authorized jobs. Restrict evidence and reports separately. | Demonstrate that a job for one site cannot read or decrypt another site's credential or retrieve its evidence. |
+| Operations | Include site, grant, policy revision, device and action identity in approval and queue records. Recheck at dispatch and resume. Block state-changing work on loss of authority. | Pause between approval and execution, revoke the grant and rejoin. Confirm that work stays blocked and the decision is recorded. |
+| Reporting | Build each allowed site's projection before aggregating for a global user. Remove revoked sites from cached views. | Compare counts, links, search results and stream events for each role using distinct synthetic records. |
+| Connectivity | Preserve local observation order during a partition. On rejoin, deduplicate by site and event ID, refresh authority and reconcile incomplete results before another action. | Replay duplicates and out-of-order events. Record outage duration, recovery time and the maximum age of visible data by site. |
+
+Until those checks pass, site credentials remain limited to inventory. Use the [delegation API](api.md#delegated-site-inventory) and review [operational limits](security.md#site-delegation-limits) before issuing a grant.

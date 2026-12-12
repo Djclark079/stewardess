@@ -225,6 +225,15 @@ function createSchema(database: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_site_grants_site ON site_grants(siteId, issuedAt);
 
+    -- Survive site deletion while the separate audit database is offline.
+    CREATE TABLE IF NOT EXISTS pending_site_revocations (
+      eventId TEXT PRIMARY KEY,
+      grantId TEXT UNIQUE NOT NULL,
+      siteId TEXT NOT NULL,
+      revokedAt TEXT NOT NULL,
+      revokedBy TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS metric_series (
       id            TEXT PRIMARY KEY,
       scopeType     TEXT NOT NULL,

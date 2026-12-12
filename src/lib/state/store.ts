@@ -1909,17 +1909,56 @@ class StateStore {
   }
 
   async addAction(log: Omit<ActionLog, "id" | "at">): Promise<void> {
-    this.withAuditDbRecovery("StateStore.addAction", (auditDb) => {
-      const entry: ActionLog = {
-        id: randomUUID(),
-        at: new Date().toISOString(),
-        ...log,
-      };
+    this.writeAction({ ...log, id: randomUUID(), at: new Date().toISOString() });
+  }
 
+  revokeSiteGrant(siteId: string, grantId: string, actor: string): boolean {
+    const db = getDb();
+    return db.transaction(() => {
+      const at = new Date().toISOString();
+      const result = db.prepare(`
+        UPDATE site_grants SET revokedAt = ?, revokedBy = ?
+        WHERE id = ? AND siteId = ? AND revokedAt IS NULL
+      `).run(at, actor, grantId, siteId);
+      if (!result.changes) {
+        return Boolean(db.prepare("SELECT 1 FROM pending_site_revocations WHERE siteId = ? AND grantId = ?").get(siteId, grantId));
+      }
+      db.prepare("INSERT INTO pending_site_revocations(eventId, grantId, siteId, revokedAt, revokedBy) VALUES (?, ?, ?, ?, ?)")
+        .run(randomUUID(), grantId, siteId, at, actor);
+      return true;
+    }).immediate();
+  }
+
+  flushSiteRevocations(grantId?: string): boolean {
+    const db = getDb();
+    const pending = db.prepare(`
+      SELECT eventId, grantId, siteId, revokedAt, revokedBy FROM pending_site_revocations
+      WHERE (? IS NULL OR grantId = ?) ORDER BY revokedAt LIMIT 32
+    `).all(grantId ?? null, grantId ?? null) as Array<{
+      eventId: string; grantId: string; siteId: string; revokedAt: string; revokedBy: string;
+    }>;
+    for (const item of pending) {
+      try {
+        this.writeAction({
+          id: item.eventId, at: item.revokedAt,
+          actor: "user", kind: "config", message: "Revoked site access", context: item,
+        });
+        db.prepare("DELETE FROM pending_site_revocations WHERE eventId = ?").run(item.eventId);
+      } catch {
+        console.error(JSON.stringify({ event: "site_revocation_audit_pending" }));
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private writeAction(entry: ActionLog): void {
+    this.withAuditDbRecovery("StateStore.addAction", (auditDb) => {
       const tx = auditDb.transaction(() => {
         auditDb.prepare(`
           INSERT INTO audit_events (id, at, actor, kind, message, context, idempotencyKey, createdAt)
           VALUES (@id, @at, @actor, @kind, @message, @context, @idempotencyKey, @createdAt)
+          ON CONFLICT(id) DO NOTHING
         `).run({
           id: entry.id, at: entry.at, actor: entry.actor, kind: entry.kind,
           message: entry.message,

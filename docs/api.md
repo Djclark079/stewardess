@@ -98,7 +98,7 @@ Chat routes require operate permission. Session creation takes its identity from
 
 ## Delegated site inventory
 
-Owners can use `/api/sites/{id}/grants` for an existing site. POST accepts `{"role":"ReadOnly","hours":24}` or the Auditor role, with a lifetime of 1 to 720 whole hours. The 201 response contains the generated token once. GET lists grant metadata. DELETE accepts `{"grantId":"<uuid>"}` and revokes it. Issuance and revocation create audit events. Use HTTPS and store the returned token in a credential manager.
+Owners can use `/api/sites/{id}/grants` for an existing site. POST accepts `{"role":"ReadOnly","hours":24}` or the Auditor role, with a lifetime of 1 to 720 whole hours. The 201 response contains the generated token once. GET lists grant metadata. DELETE accepts `{"grantId":"<uuid>"}` and revokes it. Issuance and revocation create audit events. A DELETE response of 202 with `revoked: true` and `auditPending: true` means access has already ended. The coordinator retries the pending audit entry. With idle workers, repeat the same DELETE after restoring audit storage. A completed retry returns 200. If another worker already recorded it, confirm revocation in GET and check the audit log. Use HTTPS and store the returned token in a credential manager.
 
 Send only the site token using the Authorization Bearer scheme to GET `/api/sites/{id}/inventory`. ReadOnly returns device ID, name, type, status and last contact. Auditor adds autonomy tier and last change time. The route returns 404 for invalid, expired, revoked and wrong-site tokens. Session-only authentication disables these tokens. Site grants do not create global accounts or permit mutations.
 

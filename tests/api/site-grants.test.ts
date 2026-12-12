@@ -1,6 +1,7 @@
 import { afterAll, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { getDb, getAuditDb, applyStateSchemaAndMigrations } from "@/lib/state/db";
+import { stateStore } from "@/lib/state/store";
 import { createAuthSession } from "@/lib/auth/identity";
 import { hashApiToken } from "@/lib/auth/token";
 import { getAuthContext } from "@/lib/auth/guard";
@@ -60,9 +61,46 @@ it("limits delegated inventory by site, role and lifetime even with a global Own
   expect((await DELETE(request("DELETE", { grantId: id }), context("a"))).status).toBe(200);
   expect((await read(token)).status).toBe(404);
   const auditor = await (await issue("Auditor")).json();
-  expect(await (await read(auditor.token)).json()).toMatchObject({ devices: [{ autonomyTier: 1, lastChangedAt: "change" }] });
-  db.prepare("UPDATE site_grants SET expiresAt = '2000-01-01' WHERE id = ?").run(auditor.id);
+  const both = request("GET", undefined, auditor.token, "sites/a/inventory");
+  both.headers.set("x-steward-token", auditor.token);
+  expect((await inventory(both, context("a"))).status).toBe(404);
+  const settings = stateStore.getAuthSettings();
+  stateStore.setAuthSettings({ ...settings, mode: "session" });
   expect((await read(auditor.token)).status).toBe(404);
+  expect((await issue("ReadOnly")).status).toBe(400);
+  stateStore.setAuthSettings(settings);
+  for (const path of ["state/stream", "devices/a", "devices/b", "providers", "approvals", "chat", "vault", "sites/a/grants"]) {
+    for (const method of ["GET", "POST", "PATCH", "DELETE"]) {
+      expect(getAuthContext(request(method, undefined, auditor.token, path)).authorized).toBe(false);
+    }
+  }
+  const audit = getAuditDb();
+  audit.exec("CREATE TRIGGER unavailable BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'unavailable'); END");
+  const before = db.prepare("SELECT COUNT(*) AS n FROM site_grants").get();
+  try {
+    await expect(issue("Auditor")).rejects.toThrow("unavailable");
+    expect(db.prepare("SELECT COUNT(*) AS n FROM site_grants").get()).toEqual(before);
+    const pending = await DELETE(request("DELETE", { grantId: auditor.id }), context("a"));
+    expect(pending.status).toBe(202);
+    expect(await pending.json()).toEqual({ revoked: true, auditPending: true });
+    expect((await read(auditor.token)).status).toBe(404);
+  } finally { audit.exec("DROP TRIGGER unavailable"); }
+  const saved = db.prepare("SELECT * FROM pending_site_revocations WHERE grantId = ?").get(auditor.id) as { eventId: string };
+  expect(saved).toMatchObject({ siteId: "a", revokedBy: "user:owner" });
+  applyStateSchemaAndMigrations(db);
+  expect((await DELETE(request("DELETE", { grantId: auditor.id }), context("b"))).status).toBe(404);
+  expect((await DELETE(request("DELETE", { grantId: auditor.id }), context("a"))).status).toBe(200);
+  // Simulate a crash after the audit commit and before acknowledging the pending row.
+  db.prepare("INSERT INTO pending_site_revocations VALUES (@eventId,@grantId,@siteId,@revokedAt,@revokedBy)").run(saved);
+  expect(stateStore.flushSiteRevocations()).toBe(true);
+  const records = audit.prepare("SELECT context FROM audit_events WHERE id = ?").all(saved.eventId) as { context: string }[];
+  expect(records).toHaveLength(1);
+  expect(JSON.parse(records[0].context)).toEqual(saved);
+  expect(db.prepare("SELECT 1 FROM pending_site_revocations").get()).toBeUndefined();
+  const active = await (await issue("Auditor")).json();
+  expect(await (await read(active.token)).json()).toMatchObject({ devices: [{ autonomyTier: 1, lastChangedAt: "change" }] });
+  db.prepare("UPDATE site_grants SET expiresAt = '2000-01-01' WHERE id = ?").run(active.id);
+  expect((await read(active.token)).status).toBe(404);
   db.exec("DELETE FROM sites WHERE id = 'a'");
   expect(db.prepare("SELECT count(*) AS n FROM site_grants").get()).toEqual({ n: 0 });
 });

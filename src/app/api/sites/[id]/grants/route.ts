@@ -70,12 +70,9 @@ export async function DELETE(request: NextRequest, context: Context) {
   const parsed = revoke.safeParse(await request.json().catch(() => null));
   if (!parsed.success || owner(request) !== actor) return missing();
   const { grantId } = parsed.data;
-  const result = getDb().prepare(`
-    UPDATE site_grants SET revokedAt = ?, revokedBy = ?
-    WHERE id = ? AND siteId = ? AND revokedAt IS NULL
-  `).run(new Date().toISOString(), actor, grantId, siteId);
-  if (!result.changes) return missing();
-  await stateStore.addAction({ actor: "user", kind: "config", message: "Revoked site access",
-    context: { siteId, grantId, revokedBy: actor } });
+  if (!stateStore.revokeSiteGrant(siteId, grantId, actor)) return missing();
+  if (!stateStore.flushSiteRevocations(grantId)) {
+    return NextResponse.json({ revoked: true, auditPending: true }, { status: 202 });
+  }
   return NextResponse.json({ ok: true });
 }
