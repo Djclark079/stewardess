@@ -1889,6 +1889,13 @@ let currentSessionSweepIntervalMs: number | undefined;
 let leadershipHandle: NodeJS.Timeout | undefined;
 let currentLeadershipRefreshMs: number | undefined;
 let leaderActive = false;
+let stopping = false;
+
+function holdsLeadership(): boolean {
+  if (!leaderActive || stopping) return false;
+  const lease = stateStore.getRuntimeLease(LOOP_LEASE_NAME);
+  return lease?.holder === PROCESS_HOLDER_ID && Date.parse(lease.expiresAt) > Date.now();
+}
 let leadershipRefreshRunning = false;
 let legacyInvestigationQueueCleanupScheduled = false;
 
@@ -2456,7 +2463,7 @@ const runAgentAssuranceJob = async (
 };
 
 const processScannerJobs = async (limit = 1): Promise<void> => {
-  if (scannerWorkerRunning) {
+  if (!holdsLeadership() || !stateStore.getRuntimeSettings().discoveryEnabled || scannerWorkerRunning) {
     return;
   }
 
@@ -2558,7 +2565,7 @@ const processDiscoveryEnrichmentJobs = async (limit = 4): Promise<void> => {
 };
 
 const processRuntimeJobs = async (limit = 4): Promise<void> => {
-  if (runtimeWorkerRunning) {
+  if (!holdsLeadership() || runtimeWorkerRunning) {
     return;
   }
 
@@ -2618,7 +2625,7 @@ const processMissionAutonomyJobsSafely = async (limit = 4): Promise<void> => {
 };
 
 const runControlPlaneTick = async (): Promise<void> => {
-  if (coordinatorRunning) {
+  if (!holdsLeadership() || coordinatorRunning) {
     return;
   }
 
@@ -2673,6 +2680,7 @@ const runControlPlaneTick = async (): Promise<void> => {
       });
     });
 
+    if (!holdsLeadership()) return;
     const latestPeriodicAgentWake = stateStore.getLatestAgentRunByWakeReason("periodic_review");
     const agentWakeQueueBusy = stateStore.hasDurableJobsInFlight([AGENT_WAKE_JOB_KIND]);
     if (latestAgentWakeIsStale(latestPeriodicAgentWake, settings) && !agentWakeQueueBusy) {
@@ -2718,6 +2726,7 @@ const startLeaderWorkers = (settings: RuntimeSettings, options?: { immediate?: b
     }
     currentSessionSweepIntervalMs = sessionSweepIntervalMs;
     sessionSweepHandle = setInterval(() => {
+      if (!leaderActive || stopping) return;
       void protocolSessionManager.sweep().catch((error) => {
         console.error("Protocol session sweep failed", error);
       });
@@ -2795,7 +2804,7 @@ const scheduleLegacyInvestigationQueueCleanup = (): void => {
 };
 
 const refreshLeadership = async (): Promise<void> => {
-  if (leadershipRefreshRunning) {
+  if (stopping || leadershipRefreshRunning) {
     return;
   }
 
@@ -3018,11 +3027,15 @@ export const requestScannerCycle = (trigger: "manual" | "interval" = "manual"): 
 
 export const requestRuntimeJobProcessing = (): void => {
   ensureStewardLoop();
-  queueApprovedPlaybookRuns();
-  launchBackgroundLane("runtime", () => processRuntimeJobs());
+  if (leaderActive) launchBackgroundLane("runtime", () => processRuntimeJobs());
 };
 
 export const ensureStewardLoop = (): void => {
+  if (stopping) return;
+  if (!leadershipHandle) {
+    process.once("SIGTERM", stopStewardLoop);
+    process.once("SIGINT", stopStewardLoop);
+  }
   const runtimeSettings = stateStore.getRuntimeSettings();
   const refreshMs = leaderRefreshIntervalMs(runtimeSettings);
   if (!leadershipHandle || currentLeadershipRefreshMs !== refreshMs) {
@@ -3045,6 +3058,10 @@ export const ensureStewardLoop = (): void => {
 };
 
 export const stopStewardLoop = (): void => {
+  if (stopping) return;
+  stopping = true;
+  process.off("SIGTERM", stopStewardLoop);
+  process.off("SIGINT", stopStewardLoop);
   if (leadershipHandle) {
     clearInterval(leadershipHandle);
     leadershipHandle = undefined;
@@ -3052,9 +3069,12 @@ export const stopStewardLoop = (): void => {
   }
   leaderActive = false;
   stopLeaderWorkers();
-  stateStore.releaseRuntimeLease(LOOP_LEASE_NAME, PROCESS_HOLDER_ID);
-  stateStore.releaseRuntimeLease(CYCLE_LEASE_NAME, PROCESS_HOLDER_ID);
-  stateStore.releaseRuntimeLease(AGENT_WAKE_LEASE_NAME, PROCESS_HOLDER_ID);
+  void protocolSessionManager.shutdown();
+  // Retain leases until expiry when a batch is still in flight.
+  if (!coordinatorRunning && !scannerCycleRunning && !scannerWorkerRunning && !runtimeWorkerRunning
+    && !discoveryEnrichmentWorkerRunning && !autonomyWorkerRunning) {
+    stateStore.releaseRuntimeLease(LOOP_LEASE_NAME, PROCESS_HOLDER_ID);
+  }
 };
 
 export const isStewardCycleRunning = (): boolean => {

@@ -1,9 +1,10 @@
 // Offline only. Mount the source read-only and use a separate, private destination.
 // No environment configuration and no key material on the command line.
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { open as openFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
+import { hostname, homedir, userInfo } from "node:os";
 import { pipeline } from "node:stream/promises";
 import { DatabaseSync } from "node:sqlite";
 
@@ -36,6 +37,21 @@ function open(data, key, aad) {
 
 async function verifyVault(root, key) {
   const dataKey = open(await readFile(join(root, "vault.key")), key, header);
+  return verifyPayload(root, dataKey);
+}
+
+// The caller must run under the original Linux service identity. Never try
+// alternative identities or accept key material from command-line arguments.
+async function legacyKey(root) {
+  const blob = await readFile(join(root, "vault.key"));
+  assert(blob.length === 32, "Expected a legacy Linux key");
+  const identity = `steward-vault:${userInfo().username}@${hostname()}:${homedir()}`;
+  const mask = scryptSync(identity, "steward-fallback-salt", 32);
+  return verifyPayload(root, blob.map((byte, i) => byte ^ mask[i]));
+}
+
+async function verifyPayload(root, dataKey) {
+  assert(dataKey.length === 32, "Unexpected key length");
   const envelope = JSON.parse(await readFile(join(root, "vault.enc.json"), "utf8"));
   const payload = JSON.parse(open(Buffer.concat(["iv", "ciphertext", "authTag"].map(
     name => Buffer.from(envelope[name], "base64"),
@@ -56,13 +72,28 @@ async function* files(root, prefix = "") {
   }
 }
 
-async function backup(root, dest, key, vaultKey) {
-  const entries = [];
+async function inventory(root) {
+  const result = new Map();
   for await (const name of files(root)) {
+    const stat = await lstat(join(root, name), { bigint: true });
+    assert(stat.isFile() && stat.nlink === 1n, "Expected regular files without hard links");
+    result.set(name, [stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs].join(":"));
+  }
+  return result;
+}
+
+async function backup(root, dest, key, vaultKey, migrate) {
+  const before = await inventory(root);
+  assert(!before.has("vault.meta.json"), "Passphrase vaults require separate recovery");
+  const replacement = migrate ? seal(await legacyKey(root), vaultKey, header) : null;
+  if (!migrate) await verifyVault(root, vaultKey);
+  const entries = [];
+  for (const name of before.keys()) {
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", key, iv);
     cipher.setAAD(Buffer.from(name));
-    await pipeline(createReadStream(join(root, name)), cipher,
+    const input = name === "vault.key" && replacement ? [replacement] : createReadStream(join(root, name));
+    await pipeline(input, cipher,
       createWriteStream(join(dest, String(entries.length)), { flags: "wx", mode: 0o600 }));
     entries.push({ name, iv: iv.toString("hex"), tag: cipher.getAuthTag().toString("hex") });
   }
@@ -70,15 +101,58 @@ async function backup(root, dest, key, vaultKey) {
   for (const file of ["steward_state.db", "steward_audit.db", "vault.key", "vault.enc.json"]) {
     assert(names.has(file), "Incomplete state. Both databases and an initialized mounted-key vault are required.");
   }
-  await verifyVault(root, vaultKey);
+  const after = await inventory(root);
+  assert(after.size === before.size && [...before].every(([file, stamp]) => after.get(file) === stamp),
+    "Source changed during backup");
   const manifest = JSON.stringify({ version: 1, at: new Date().toISOString(), entries });
   await writeFile(join(dest, "manifest"), seal(Buffer.from(manifest), key, format), exclusive);
 }
 
+// SQLite can silently ignore a partial WAL. Require a complete series of
+// committed frames. Let SQLite validate salts and checksums on the staged copy.
+async function checkWal(path) {
+  const wal = await openFile(path + "-wal", "r").catch(error => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!wal) return;
+  try {
+    const { size } = await wal.stat();
+    if (!size) return;
+    const header = Buffer.alloc(32);
+    assert((await wal.read(header, 0, 32, 0)).bytesRead === 32, "Truncated WAL");
+    const page = header.readUInt32BE(8);
+    const frames = (size - 32) / (page + 24);
+    assert(page >= 512 && page <= 65536 && (page & (page - 1)) === 0
+      && Number.isInteger(frames) && frames > 0, "Invalid WAL size");
+    const db = new DatabaseSync(path);
+    try {
+      const row = db.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
+      assert(row.busy === 0 && row.log > 0 && row.log <= frames && row.checkpointed === row.log, "Incomplete WAL");
+      // On restart SQLite reuses the file. An older generation can occupy
+      // the tail. Never ignore an unvalidated frame from the current cycle.
+      const generation = header.readUInt32BE(16);
+      const sequence = header.readUInt32BE(12);
+      const salts = Buffer.alloc(8);
+      let previousAge = 0;
+      for (let i = row.log; i < frames; i++) {
+        const offset = 32 + i * (page + 24) + 8;
+        assert((await wal.read(salts, 0, 8, offset)).bytesRead === 8, "Missing WAL salt");
+        const age = (generation - salts.readUInt32BE(0)) >>> 0;
+        assert(age > 0 && age >= previousAge && age <= sequence
+          && salts.readUInt32BE(4) !== header.readUInt32BE(20), "Unverified WAL tail");
+        previousAge = age;
+      }
+    } finally { db.close(); }
+  } finally { await wal.close(); }
+}
+
 async function restore(root, dest, key, vaultKey, nextKey) {
+  const archive = await inventory(root);
+  assert(archive.has("manifest"), "Missing manifest");
   const manifest = JSON.parse(open(await readFile(join(root, "manifest")), key, format).toString("utf8"));
   assert(manifest.version === 1 && Array.isArray(manifest.entries), "Unsupported backup");
   for (const [index, entry] of manifest.entries.entries()) {
+    assert(archive.has(String(index)), "Missing backup component");
     const target = resolve(dest, entry.name);
     assert(target.startsWith(dest + sep) && entry.tag.length === 32 && entry.iv.length === 24, "Invalid manifest");
     await mkdir(dirname(target), { recursive: true, mode: 0o700 });
@@ -91,6 +165,9 @@ async function restore(root, dest, key, vaultKey, nextKey) {
   for (const file of ["steward_state.db", "steward_audit.db"]) {
     const path = join(dest, file);
     assert((await lstat(path)).size > 0, "Empty database");
+    // Shared memory is an ephemeral WAL index. Rebuild it only in the new copy.
+    await rm(path + "-shm", { force: true });
+    await checkWal(path);
     const db = new DatabaseSync(path, { readOnly: true });
     try {
       const rows = db.prepare("PRAGMA integrity_check").all();
@@ -109,8 +186,8 @@ async function restore(root, dest, key, vaultKey, nextKey) {
 
 async function main() {
   const [mode, input, output, secret, wrapping, next, ...extra] = process.argv.slice(2);
-  assert(["backup", "restore"].includes(mode) && wrapping && !extra.length && (!next || mode === "restore"),
-    "Usage: offline-state.mjs backup|restore SOURCE NEW_DIRECTORY BACKUP_KEY_FILE VAULT_KEY_FILE [NEW_VAULT_KEY_FILE]");
+  assert(["backup", "migrate-linux", "restore"].includes(mode) && wrapping && !extra.length && (!next || mode === "restore"),
+    "Usage: offline-state.mjs backup|migrate-linux|restore SOURCE NEW_DIRECTORY BACKUP_KEY_FILE VAULT_KEY_FILE [NEW_VAULT_KEY_FILE]");
   const root = await realpath(input);
   const dest = join(await realpath(dirname(resolve(output))), resolve(output).split(sep).at(-1));
   assert(root !== dest && !dest.startsWith(root + sep), "Destination must be outside the source");
@@ -124,10 +201,21 @@ async function main() {
   await mkdir(dest, { mode: 0o700 });
   const stage = await mkdtemp(join(dest, ".staging-"));
   try {
-    if (mode === "backup") await backup(root, stage, key, vaultKey);
-    else await restore(root, stage, key, vaultKey, next ? await readKey(next) : undefined);
-    await rename(stage, join(dest, mode === "backup" ? "archive" : "state"));
-    console.log(mode === "backup" ? "Backup created. Verify by restoring to a new directory." : "Verified restored state.");
+    if (mode === "restore") {
+      await restore(root, stage, key, vaultKey, next ? await readKey(next) : undefined);
+      await rename(stage, join(dest, "state"));
+      console.log("Verified restored state.");
+    } else {
+      await backup(root, stage, key, vaultKey, mode === "migrate-linux");
+      const check = await mkdtemp(join(dest, ".verify-"));
+      try {
+        await restore(stage, check, key, vaultKey);
+      } finally {
+        await rm(check, { recursive: true, force: true });
+      }
+      await rename(stage, join(dest, "archive"));
+      console.log("Backup verified by restoring to temporary storage.");
+    }
   } catch (error) {
     await rm(stage, { recursive: true, force: true });
     throw error;

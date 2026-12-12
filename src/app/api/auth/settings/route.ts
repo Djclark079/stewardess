@@ -55,6 +55,16 @@ export async function POST(request: NextRequest) {
   const current = await getAuthSettingsWithSecretFlags();
   const input = payload.data;
 
+  if (input.mode === "token" && !stateStore.getApiTokenHash()) {
+    return NextResponse.json({ error: "Set an API token before choosing token-only mode." }, { status: 409 });
+  }
+  if ((current.oidc.clientSecretConfigured && (input.oidc.issuer !== current.oidc.issuer || input.oidc.clientId !== current.oidc.clientId)
+       && input.oidc.clientSecret === undefined)
+      || (current.ldap.bindPasswordConfigured && (input.ldap.url !== current.ldap.url || input.ldap.bindDn !== current.ldap.bindDn)
+       && input.ldap.bindPassword === undefined)) {
+    return NextResponse.json({ error: "Replace or clear saved credentials when changing their destination." }, { status: 409 });
+  }
+
   await setAuthSecrets({
     oidcClientSecret: input.oidc.clientSecret,
     ldapBindPassword: input.ldap.bindPassword,

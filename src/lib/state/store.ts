@@ -1183,6 +1183,7 @@ class StateStore {
         defaults.deepFingerprintTargets,
         asPositiveInt(raw.deepFingerprintTargets, defaults.deepFingerprintTargets),
       ),
+      startWorkersOnBoot: asBool(raw.startWorkersOnBoot, defaults.startWorkersOnBoot),
       discoveryEnabled: asBool(raw.discoveryEnabled, defaults.discoveryEnabled),
       enableMdnsDiscovery: asBool(raw.enableMdnsDiscovery, defaults.enableMdnsDiscovery),
       enableSsdpDiscovery: asBool(raw.enableSsdpDiscovery, defaults.enableSsdpDiscovery),
@@ -1529,6 +1530,7 @@ class StateStore {
       llmDiscoveryLimit: map.get("runtime.llmDiscoveryLimit"),
       incrementalFingerprintTargets: map.get("runtime.incrementalFingerprintTargets"),
       deepFingerprintTargets: map.get("runtime.deepFingerprintTargets"),
+      startWorkersOnBoot: map.get("runtime.startWorkersOnBoot"),
       discoveryEnabled: map.get("runtime.discoveryEnabled"),
       enableMdnsDiscovery: map.get("runtime.enableMdnsDiscovery"),
       enableSsdpDiscovery: map.get("runtime.enableSsdpDiscovery"),
@@ -1861,6 +1863,7 @@ class StateStore {
       db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.llmDiscoveryLimit', ?)").run(String(state.runtimeSettings.llmDiscoveryLimit));
       db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.incrementalFingerprintTargets', ?)").run(String(state.runtimeSettings.incrementalFingerprintTargets));
       db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.deepFingerprintTargets', ?)").run(String(state.runtimeSettings.deepFingerprintTargets));
+      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.startWorkersOnBoot', ?)").run(state.runtimeSettings.startWorkersOnBoot ? "true" : "false");
       db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.discoveryEnabled', ?)").run(state.runtimeSettings.discoveryEnabled ? "true" : "false");
       db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.enableMdnsDiscovery', ?)").run(state.runtimeSettings.enableMdnsDiscovery ? "true" : "false");
       db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.enableSsdpDiscovery', ?)").run(state.runtimeSettings.enableSsdpDiscovery ? "true" : "false");
@@ -3022,7 +3025,7 @@ class StateStore {
         lease = existing;
       });
 
-      tx();
+      tx.immediate();
       return { acquired, lease };
     });
   }
@@ -3169,6 +3172,7 @@ class StateStore {
         put.run("runtime.llmDiscoveryLimit", String(normalized.llmDiscoveryLimit));
         put.run("runtime.incrementalFingerprintTargets", String(normalized.incrementalFingerprintTargets));
         put.run("runtime.deepFingerprintTargets", String(normalized.deepFingerprintTargets));
+        put.run("runtime.startWorkersOnBoot", String(normalized.startWorkersOnBoot));
         put.run("runtime.discoveryEnabled", String(normalized.discoveryEnabled));
         put.run("runtime.enableMdnsDiscovery", String(normalized.enableMdnsDiscovery));
         put.run("runtime.enableSsdpDiscovery", String(normalized.enableSsdpDiscovery));
@@ -3265,6 +3269,7 @@ class StateStore {
   ): void {
     this.withDbRecovery("StateStore.setApiTokenHash", (db) => {
       const write = db.transaction(() => {
+        if (!hash && this.readAuthSettings(db).mode === "token") throw new Error("Token-only mode requires a token");
         if (hash) {
           db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.apiTokenHash', ?)").run(hash);
           db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.apiTokenEnabled', 'true')").run();
@@ -3296,6 +3301,9 @@ class StateStore {
     this.withDbRecovery("StateStore.setAuthSettings", (db) => {
       const write = db.transaction(() => {
         const normalized = this.coerceAuthSettings(settings);
+        normalized.apiTokenEnabled = Boolean(db.prepare("SELECT 1 FROM metadata WHERE key = 'auth.apiTokenHash' AND value <> ''").get());
+        if (normalized.mode === "token" && !normalized.apiTokenEnabled) throw new Error("Token-only mode requires a token");
+        if (normalized.mode === "token") db.prepare("DELETE FROM auth_sessions").run();
         const put = db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)");
         put.run("auth.apiTokenEnabled", String(normalized.apiTokenEnabled));
         put.run("auth.mode", normalized.mode);
@@ -3547,18 +3555,16 @@ class StateStore {
           LIMIT ?
         `).all(now, Math.max(1, Math.min(500, limit))) as Array<Record<string, unknown>>;
 
-      const tx = auditDb.transaction((jobIds: string[]) => {
-        for (const id of jobIds) {
-          auditDb.prepare(`
-            UPDATE durable_jobs
-            SET status = 'processing', attempts = attempts + 1, updatedAt = ?
-            WHERE id = ?
-          `).run(now, id);
-        }
-      });
-      tx(rows.map((row) => String(row.id)));
+      const claimed = auditDb.transaction(() => {
+        const take = auditDb.prepare(`
+          UPDATE durable_jobs
+          SET status = 'processing', attempts = attempts + 1, updatedAt = ?
+          WHERE id = ? AND status = 'pending' AND attempts = ? AND runAfter <= ?
+        `);
+        return rows.filter(row => take.run(now, row.id, row.attempts, now).changes === 1);
+      }).immediate();
 
-      return rows.map((row) => ({
+      return claimed.map((row) => ({
         id: String(row.id),
         kind: String(row.kind),
         payload: JSON.parse(String(row.payload ?? "{}")) as Record<string, unknown>,
@@ -3808,6 +3814,16 @@ class StateStore {
       const row = db.prepare("SELECT * FROM playbook_runs WHERE id = ?").get(id) as Record<string, unknown> | undefined;
       return row ? playbookRunFromRow(row) : undefined;
     });
+  }
+
+  transitionPlaybookExecution(previous: PlaybookRun, next: PlaybookRun): boolean {
+    return this.withDbRecovery("StateStore.transitionPlaybookExecution", db => db.transaction(() => {
+      const current = this.getPlaybookRunById(previous.id);
+      if (!current || current.id !== next.id || current.deviceId !== next.deviceId
+        || JSON.stringify(current) !== JSON.stringify(previous)) return false;
+      this.upsertPlaybookRun(next);
+      return true;
+    }).immediate());
   }
 
   transitionPendingApproval(previous: PlaybookRun, next: PlaybookRun): boolean {

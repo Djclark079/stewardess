@@ -1,10 +1,10 @@
+import { maskSecrets, redactPreview } from "@/lib/llm/prompt-firewall";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { generateObject, generateText, stepCountIs, streamText } from "ai";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { isAuthorized } from "@/lib/auth/guard";
+import { getAuthContext } from "@/lib/auth/guard";
+import { artifactPrincipal, saveChatImage, type ArtifactScope } from "@/lib/chat/artifacts";
 import {
   registerActiveChatStream,
   releaseActiveChatStream,
@@ -39,7 +39,6 @@ import { buildLanguageModel } from "@/lib/llm/providers";
 import { createToolCallRepair } from "@/lib/llm/tool-call-repair";
 import { missionRepository } from "@/lib/missions/repository";
 import { buildMissionPromptContext } from "@/lib/missions/service";
-import { getDataDir } from "@/lib/state/db";
 import { getDeviceAdoptionStatus } from "@/lib/state/device-adoption";
 import { stateStore } from "@/lib/state/store";
 import type {
@@ -60,9 +59,6 @@ const CHAT_MAX_AUTO_CONTINUATIONS = 3;
 const CHAT_AUTO_CONTINUE_FINISH_REASONS = new Set(["length", "tool-calls", "max-steps"]);
 const BROWSER_PREVIEW_MAX_CHARS = 16_000;
 const REMOTE_DESKTOP_PREVIEW_MAX_CHARS = 16_000;
-const CHAT_ARTIFACTS_DIR = path.join(getDataDir(), "artifacts");
-const CHAT_BROWSER_ARTIFACT_DIR = path.join(CHAT_ARTIFACTS_DIR, "browser-browse");
-const CHAT_REMOTE_DESKTOP_ARTIFACT_DIR = path.join(CHAT_ARTIFACTS_DIR, "remote-desktop");
 const CHAT_MAX_ACTIVE_TOOLS = 12;
 
 const ToolShortlistSchema = z.object({
@@ -292,7 +288,7 @@ function isPromptTooLongError(error: unknown): boolean {
 
 function previewValue(value: unknown, maxChars = 900): string | undefined {
   if (typeof value === "string") {
-    const trimmed = value.trim();
+    const trimmed = maskSecrets(value).trim();
     return trimmed ? clampText(trimmed, maxChars) : undefined;
   }
 
@@ -302,7 +298,7 @@ function previewValue(value: unknown, maxChars = 900): string | undefined {
 
   if (Array.isArray(value) || isRecord(value)) {
     try {
-      const json = JSON.stringify(value, null, 2);
+      const json = JSON.stringify(value, redactPreview, 2);
       return json ? clampText(json, maxChars) : undefined;
     } catch {
       return undefined;
@@ -582,7 +578,7 @@ function firstFailedGateMessage(output: Record<string, unknown>): string | undef
   return undefined;
 }
 
-function summarizeBrowserOutputPreview(output: Record<string, unknown>): string | undefined {
+function summarizeBrowserOutputPreview(output: Record<string, unknown>, scope?: ArtifactScope): string | undefined {
   const stepResults = Array.isArray(output.stepResults) ? output.stepResults : [];
   const normalizedSteps = stepResults
     .filter(isRecord)
@@ -594,16 +590,14 @@ function summarizeBrowserOutputPreview(output: Record<string, unknown>): string 
       const compact: Record<string, unknown> = { action, ok, ...(label ? { label } : {}) };
       if (typeof step.selector === "string") compact.selector = step.selector;
       if (typeof step.url === "string") compact.url = step.url;
-      if (typeof step.path === "string") compact.path = step.path;
       if (typeof step.text === "string") compact.text = clampText(step.text, 800);
       if (typeof step.result === "string") compact.result = clampText(step.result, 800);
       if (typeof step.screenshotBase64 === "string" && step.screenshotBase64.length > 0) {
-        const mimeType = typeof step.mimeType === "string" ? step.mimeType : "image/png";
-        const persistedPath = persistChatBrowserInlineScreenshot(step.screenshotBase64, mimeType);
+        const persistedPath = saveChatImage(scope, step.screenshotBase64);
         if (persistedPath) {
           compact.path = persistedPath;
         } else {
-          compact.screenshotBase64 = step.screenshotBase64;
+          compact.screenshotOmitted = true;
         }
       }
       if (typeof step.mimeType === "string") compact.mimeType = step.mimeType;
@@ -630,7 +624,7 @@ function summarizeBrowserOutputPreview(output: Record<string, unknown>): string 
 
   const stringifyPreview = (value: Record<string, unknown>): string | undefined => {
     try {
-      const serialized = JSON.stringify(value);
+      const serialized = JSON.stringify(value, redactPreview);
       return serialized.length <= BROWSER_PREVIEW_MAX_CHARS ? serialized : undefined;
     } catch {
       return undefined;
@@ -677,7 +671,7 @@ function summarizeBrowserOutputPreview(output: Record<string, unknown>): string 
   return previewValue(minimal, 8_000);
 }
 
-function summarizeRemoteDesktopOutputPreview(output: Record<string, unknown>): string | undefined {
+function summarizeRemoteDesktopOutputPreview(output: Record<string, unknown>, scope?: ArtifactScope): string | undefined {
   const stepResults = Array.isArray(output.stepResults) ? output.stepResults : [];
   const normalizedSteps = stepResults
     .filter(isRecord)
@@ -698,14 +692,12 @@ function summarizeRemoteDesktopOutputPreview(output: Record<string, unknown>): s
       if (typeof step.direction === "string") compact.direction = step.direction;
       if (typeof step.amount === "number") compact.amount = step.amount;
       if (typeof step.result === "string") compact.result = clampText(step.result, 800);
-      if (typeof step.path === "string") compact.path = step.path;
       if (typeof step.screenshotBase64 === "string" && step.screenshotBase64.length > 0) {
-        const mimeType = typeof step.mimeType === "string" ? step.mimeType : "image/png";
-        const persistedPath = persistChatRemoteDesktopInlineScreenshot(step.screenshotBase64, mimeType);
+        const persistedPath = saveChatImage(scope, step.screenshotBase64);
         if (persistedPath) {
           compact.path = persistedPath;
         } else {
-          compact.screenshotBase64 = step.screenshotBase64;
+          compact.screenshotOmitted = true;
         }
       }
       if (typeof step.mimeType === "string") compact.mimeType = step.mimeType;
@@ -715,10 +707,10 @@ function summarizeRemoteDesktopOutputPreview(output: Record<string, unknown>): s
   const latestFrame = typeof output.screenshotBase64 === "string" && output.screenshotBase64.length > 0
     ? (() => {
       const mimeType = typeof output.mimeType === "string" ? output.mimeType : "image/png";
-      const persistedPath = persistChatRemoteDesktopInlineScreenshot(output.screenshotBase64, mimeType);
+      const persistedPath = saveChatImage(scope, output.screenshotBase64);
       return persistedPath
         ? { latestFramePath: persistedPath, latestFrameMimeType: mimeType }
-        : { latestFrameBase64: output.screenshotBase64, latestFrameMimeType: mimeType };
+        : { screenshotOmitted: true };
     })()
     : undefined;
 
@@ -736,7 +728,7 @@ function summarizeRemoteDesktopOutputPreview(output: Record<string, unknown>): s
 
   const stringifyPreview = (value: Record<string, unknown>): string | undefined => {
     try {
-      const serialized = JSON.stringify(value);
+      const serialized = JSON.stringify(value, redactPreview);
       return serialized.length <= REMOTE_DESKTOP_PREVIEW_MAX_CHARS ? serialized : undefined;
     } catch {
       return undefined;
@@ -783,41 +775,6 @@ function summarizeRemoteDesktopOutputPreview(output: Record<string, unknown>): s
   return previewValue(minimal, 8_000);
 }
 
-function persistChatInlineScreenshot(
-  base64: string,
-  mimeType: string,
-  artifactDir: string,
-  relativePrefix: string,
-): string | undefined {
-  const normalizedMime = mimeType.toLowerCase();
-  const ext = normalizedMime.includes("jpeg") || normalizedMime.includes("jpg")
-    ? "jpg"
-    : normalizedMime.includes("webp")
-      ? "webp"
-      : "png";
-  try {
-    const bytes = Buffer.from(base64, "base64");
-    if (bytes.byteLength === 0) {
-      return undefined;
-    }
-    mkdirSync(artifactDir, { recursive: true });
-    const fileName = `${Date.now()}-${randomUUID()}.${ext}`;
-    const absolutePath = path.join(artifactDir, fileName);
-    writeFileSync(absolutePath, bytes);
-    return `${relativePrefix}/${fileName}`;
-  } catch {
-    return undefined;
-  }
-}
-
-function persistChatBrowserInlineScreenshot(base64: string, mimeType: string): string | undefined {
-  return persistChatInlineScreenshot(base64, mimeType, CHAT_BROWSER_ARTIFACT_DIR, "artifacts/browser-browse");
-}
-
-function persistChatRemoteDesktopInlineScreenshot(base64: string, mimeType: string): string | undefined {
-  return persistChatInlineScreenshot(base64, mimeType, CHAT_REMOTE_DESKTOP_ARTIFACT_DIR, "artifacts/remote-desktop");
-}
-
 function normalizeFinishReason(value: unknown): string | undefined {
   if (typeof value === "string" && value.trim().length > 0) {
     return value.trim().toLowerCase();
@@ -830,7 +787,7 @@ function shouldAutoContinueForFinishReason(value: unknown): boolean {
   return reason ? CHAT_AUTO_CONTINUE_FINISH_REASONS.has(reason) : false;
 }
 
-function summarizeToolExecution(output: unknown, toolName?: string): {
+function summarizeToolExecution(output: unknown, toolName?: string, scope?: ArtifactScope): {
   status: ChatToolEvent["status"];
   summary: string;
   outputPreview?: string;
@@ -867,13 +824,13 @@ function summarizeToolExecution(output: unknown, toolName?: string): {
     }
 
     if (toolName === "steward_browser_browse") {
-      const browserPreview = summarizeBrowserOutputPreview(output);
+      const browserPreview = summarizeBrowserOutputPreview(output, scope);
       const failedText = typeof output.error === "string" ? output.error.trim() : "";
       if (output.ok === false || failedText.length > 0) {
         return {
           status: "failed",
           summary: failedText || "Browser flow failed.",
-          outputPreview: browserPreview ?? previewValue(output, 1200),
+          outputPreview: browserPreview,
         };
       }
       const summaryParts: string[] = [];
@@ -886,18 +843,18 @@ function summarizeToolExecution(output: unknown, toolName?: string): {
       return {
         status: "completed",
         summary: summaryParts.join(" | ") || "Browser flow completed.",
-        outputPreview: browserPreview ?? previewValue(output, 1200),
+        outputPreview: browserPreview,
       };
     }
 
     if (toolName === "steward_remote_desktop") {
-      const remotePreview = summarizeRemoteDesktopOutputPreview(output);
+      const remotePreview = summarizeRemoteDesktopOutputPreview(output, scope);
       const failedText = typeof output.error === "string" ? output.error.trim() : "";
       if (output.ok === false || failedText.length > 0) {
         return {
           status: "failed",
           summary: failedText || "Remote desktop flow failed.",
-          outputPreview: remotePreview ?? previewValue(output, 1200),
+          outputPreview: remotePreview,
         };
       }
       const summaryParts: string[] = [];
@@ -913,7 +870,7 @@ function summarizeToolExecution(output: unknown, toolName?: string): {
       return {
         status: "completed",
         summary: summaryParts.join(" | ") || "Remote desktop flow completed.",
-        outputPreview: remotePreview ?? previewValue(output, 1200),
+        outputPreview: remotePreview,
       };
     }
 
@@ -1440,7 +1397,8 @@ async function autoContinueIfTruncated(args: {
 }
 
 export async function POST(request: NextRequest) {
-  if (!isAuthorized(request)) {
+  const auth = getAuthContext(request);
+  if (!auth.authorized) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -2001,7 +1959,7 @@ export async function POST(request: NextRequest) {
           }
 
           if (chunk.type === "tool-result") {
-            const execution = summarizeToolExecution(chunk.output, chunk.toolName);
+            const execution = summarizeToolExecution(chunk.output, chunk.toolName, { sessionId, principal: artifactPrincipal(auth) });
             const widgetMutation = isRecord(chunk.output)
               ? extractWidgetMutation(chunk.output, chunk.toolName)
               : undefined;

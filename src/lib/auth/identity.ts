@@ -164,11 +164,14 @@ export function updateAuthUser(
     updatedAt: new Date().toISOString(),
   };
 
-  db.prepare(`
-    UPDATE auth_users
-    SET displayName = ?, role = ?, disabled = ?, updatedAt = ?
-    WHERE id = ?
-  `).run(updated.displayName, updated.role, updated.disabled ? 1 : 0, updated.updatedAt, id);
+  db.transaction(() => {
+    db.prepare(`
+      UPDATE auth_users
+      SET displayName = ?, role = ?, disabled = ?, updatedAt = ?
+      WHERE id = ?
+    `).run(updated.displayName, updated.role, updated.disabled ? 1 : 0, updated.updatedAt, id);
+    if (existing.role !== updated.role || updated.disabled) deleteSessionsByUserId(id);
+  }).immediate();
 
   return updated;
 }

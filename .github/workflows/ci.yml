@@ -45,3 +45,6 @@ jobs:
 
       - name: Verify enrollment and HTTP chat in a network-isolated AMD64 container
         run: sh tests/docker/browser-smoke.sh stewardess-ci-steward
+
+      - name: Verify opt-in worker restart and locked vault behavior
+        run: sh tests/docker/worker-smoke.sh stewardess-ci-steward

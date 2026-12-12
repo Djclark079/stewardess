@@ -127,3 +127,24 @@ Test a copy in a fresh isolated volume with service ownership (normally UID 1001
 For a custom OpenAI-compatible server, enter the API root including any required version path and optionally a key. List models before saving. Choose the API style supported by the gateway and select Omit for endpoints that reject temperature. Disconnect attached credentials before changing the endpoint. Use TLS for remote connections. Plain HTTP exposes credentials and conversation content in transit even when the browser supports the chat ID fallback.
 
 Docker bridge networking limits broadcast visibility. The discovery switch cannot enforce per-subnet boundaries. Keep the test instance isolated. SSH command paths using strict host verification need independently verified host keys provisioned in the container, for example via a read-only system known-hosts file at `/etc/ssh/ssh_known_hosts`. A changed key requires investigation. Browser sessions using stored credentials require a trusted HTTPS target.
+
+Backup now runs a trial restore before publishing the archive. Allow room for both the archive and a plaintext working copy in a private directory. Inspect for sensitive staging files after a forced interruption. A changing source, linked file, corrupt database or unverified WAL can prevent backup. The tool accepts trailing frames from identifiable earlier WAL generations and rejects ambiguous tails. Preserve the complete original, including WAL files. Retry from a cleanly stopped, verified copy. Never discard a WAL to bypass validation.
+
+### Migrating a legacy Linux vault
+
+Only the original Linux fallback format with a 32-byte key file is supported by this migration. Preserve the original volume and runtime identity before replacing a container. Run offline under the original service username, hostname and home directory with read-only access to the stopped state. Use a separate backup key as above and a fresh wrapping key in private storage.
+
+```sh
+umask 077
+(set -C && openssl rand -hex 32 > new-vault.key) || exit 1
+node tools/offline-state.mjs migrate-linux /mnt/state migrated backup.key new-vault.key
+node tools/offline-state.mjs restore migrated/archive trial backup.key new-vault.key
+```
+
+Test `trial/state` in isolation with the new key mounted as the service wrapping key. Check credentials and record counts before switching. The source remains unchanged. Retain both key files separately from the archive. If identity verification fails or the vault uses a passphrase, preserve the original and stop migration.
+
+## Worker startup and interrupted playbooks
+
+After enrollment, review pending work and discovery settings before enabling **Start background workers on server restart** in Settings. Restart one instance. An active Owner and initialized, unlockable vault are required for automatic startup. Check the `worker_startup` log entry and authenticated readiness. The default is on demand. Turning off startup does not halt running work or prevent manual operations. Discovery has a separate switch.
+
+Allow the process time to stop. An in-flight lease may remain until expiry. If an interrupted playbook is quarantined, compare device state to the recorded intent and check the audit trail and rollback status. Do not assume the action failed. Only authorize a fresh run after confirming it is safe. Automatic reconciliation of external changes remains incomplete.

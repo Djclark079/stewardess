@@ -36,9 +36,6 @@ RUN apt-get update \
   && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends powershell \
   && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /app/public ./public
-COPY --from=builder /app/.next/standalone ./
-COPY --from=builder /app/.next/static ./.next/static
 COPY --from=deps /app/node_modules/playwright ./node_modules/playwright
 COPY --from=deps /app/node_modules/playwright-core ./node_modules/playwright-core
 COPY --from=deps /ms-playwright /ms-playwright
@@ -48,6 +45,11 @@ RUN DEBIAN_FRONTEND=noninteractive node node_modules/playwright/cli.js install-d
   && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /app/.steward && chown -R nextjs:nodejs /app/.steward /ms-playwright
+
+# Keep the browser and OS layers reusable across source-only rebuilds.
+COPY --from=builder /app/public ./public
+COPY --from=builder /app/.next/standalone ./
+COPY --from=builder /app/.next/static ./.next/static
 
 USER nextjs
 EXPOSE 3000 3001

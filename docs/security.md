@@ -10,6 +10,12 @@ Steward does not use environment variables for product behavior.
 - provider metadata is persisted in SQLite
 - secrets are stored in the encrypted vault
 
+## Sign-in and evidence
+
+SQLite limits validly shaped login requests to eight per normalized username across local and LDAP methods in a 60-second window. Owner enrollment has a separate eight-attempt window. Both share a 60-request ceiling per 60 seconds. Successful attempts count too. A shared limit can temporarily block legitimate users. No forwarded client address is trusted. Role changes and disabling an account invalidate existing sessions. Supply fresh secrets when moving a configured directory or identity provider to a different destination.
+
+New chat screenshots are stored as ordinary SQLite content, outside the encrypted credential vault. Each image is limited to 8 MiB and is deleted logically with its chat session. Protect the volume, WAL, snapshots and backups. Service token callers share one identity across rotations. Older files lack ownership metadata and are restricted to Owner authority. Earlier embedded images and existing transcripts are unchanged. Text preview masking covers common secrets but cannot detect everything, especially sensitive pixels. Use synthetic data during testing. Additional retention, access control and outbound filtering work remains.
+
 ## Secrets and vault
 
 Steward stores device credentials, OAuth tokens, and provider secrets in the vault.

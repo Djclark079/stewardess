@@ -4,6 +4,8 @@ import path from "node:path";
 import { NextRequest } from "next/server";
 import { afterAll, expect, it, vi } from "vitest";
 import { getDb } from "@/lib/state/db";
+import { reserveAuthAttempt } from "@/lib/auth/attempts";
+import { updateAuthUser } from "@/lib/auth/identity";
 import { hashApiToken } from "@/lib/auth/token";
 import { getAuthContext } from "@/lib/auth/guard";
 import { GET } from "@/app/api/auth/me/route";
@@ -51,6 +53,11 @@ it("requires local proof, creates only one Owner and authenticates the resulting
   const cookie = responses.find(response => response.ok)!.headers.get("set-cookie")!;
   const signedIn = new NextRequest(state.url, { headers: { cookie: cookie.split(";")[0] } });
   expect(getAuthContext(signedIn)).toMatchObject({ authorized: true, role: "Owner" });
+  const user = getAuthContext(signedIn).user!;
+  updateAuthUser(user.id, { role: "Admin" });
+  expect(getAuthContext(signedIn).authorized).toBe(false);
+  updateAuthUser(user.id, { role: "Owner" });
+  expect(getAuthContext(signedIn).authorized).toBe(false);
   fixture.mode = "open";
   expect(getAuthContext(state).authorized).toBe(false);
 });
@@ -74,4 +81,20 @@ it("accepts service credentials in headers only and rejects cross-site mutations
     fixture.mode = "hybrid";
     fixture.tokenHash = null;
   }
+});
+
+it("bounds authentication work across normalized accounts and expires reservations", () => {
+  const now = Date.now() + 120_000;
+  for (let i = 0; i < 8; i++) expect(reserveAuthAttempt("login:Test", now)).toBe(0);
+  expect(reserveAuthAttempt("login:test", now + 1000)).toBe(59);
+  for (let i = 0; i < 52; i++) expect(reserveAuthAttempt("login:" + i, now)).toBe(0);
+  expect(reserveAuthAttempt("login:another", now)).toBe(60);
+  expect(reserveAuthAttempt("login:test", now + 60_000)).toBe(0);
+  expect(getDb().prepare("SELECT COUNT(*) AS n FROM auth_attempts").get()).toEqual({ n: 2 });
+});
+
+it("rejects cross-site enrollment and malformed bodies without changing users", async () => {
+  const url = "https://example.test/api/auth/bootstrap";
+  expect((await POST(new NextRequest(url, { method: "POST", headers: { "sec-fetch-site": "cross-site" } }))).status).toBe(403);
+  expect((await POST(new NextRequest(url, { method: "POST", body: "{" }))).status).toBe(400);
 });

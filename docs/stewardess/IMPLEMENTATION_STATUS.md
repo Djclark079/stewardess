@@ -1,6 +1,34 @@
 # Stewardess implementation status
 
-December 11, 2026 · Isolated test milestone
+## December 12, 2026 · Recovery, access and worker lifecycle
+
+The prior milestone is recorded in local commit `a9e7834`. The following changes build on it.
+
+| Roadmap area | Added | Still open |
+| --- | --- | --- |
+| P0.1 | Shared SQLite login and bootstrap limits, cross-site request checks, Owner controls for auth settings, session revocation on role changes and identity-provider secret replacement checks | Scoped service identities, broader federated sign-in and session testing |
+| P0.2 and P0.6 | [Legacy Linux conversion](../operator-guide.md#migrating-a-legacy-linux-vault), trial restore before backup publication, source-change checks, WAL and link validation | Passphrase-era recovery, automatic scheduling, failure injection across every write boundary |
+| P0.4 | Chat images scoped to their creating identity, legacy file restrictions and common credential masking for tool previews | Transcript isolation, retention, outbound destination policy and end-to-end evidence testing |
+| P1.1 and P2.3 | Opt-in restart under an active Owner and unlocked vault, leader-aware readiness and shutdown handlers | Multi-process handover, complete in-flight draining and tracing |
+| P1.5 | Conditional job claims, persisted playbook intent and quarantine of uncertain dispatches on retry | Automatic device readback, full policy and interactive execution review |
+| P2.2 | Disposable upgrade and snapshot rollback test | Configured installations with real workloads, proxies and viewer connections |
+
+Local verification passed 137 tests across 42 files, TypeScript and lint. The worker test disables container health requests to exercise startup before any UI traffic. The rollback test uses a separate restored volume and an unenrolled database. Run both on AMD64 Linux with local image tags.
+
+```sh
+sh tests/docker/worker-smoke.sh stewardess-ci-steward
+sh tests/docker/rollback-smoke.sh previous-image:tag candidate-image:tag
+```
+
+### Ubuntu validation
+
+The isolated Compose project upgraded from `39a14ee2` to `stewardess-test:f9d3cf42` on the Steward agent. The tag comes from the source archive hash. The image reported Linux AMD64 and all three native Node bindings checked were x86-64 ELF. Browser enrollment, synthetic provider setup and HTTP chat streaming passed. Worker tests confirmed opt-in persistence, locked-vault refusal and startup without HTTP traffic. The disposable rollback rehearsal passed.
+
+The first recovery run could not read the bind-mounted script. After correcting its permissions, the first WAL check rejected a reused SQLite log containing 13 active frames in 1,004 slots. The corrected standalone tool (SHA-256 prefix `319ae34e`, tested separately from the app image) accepted identifiable prior generations. Forced and clean stops both passed the five-start fixture with missing and wrong keys, unchanged ciphertext, encrypted backup and restore. Use the current repository tool for recovery.
+
+The stopped pre-upgrade volume snapshot passed its checksum. All three services reported healthy, the app network remained internal and only loopback ports were published. The access page and liveness returned 200. Anonymous state, readiness and vault requests returned 401. The project still has zero users and starts on demand. No live discovery or real device credentials were used.
+
+## December 11, 2026 · Earlier isolated test milestone
 
 The six initial audit documents describe the upstream baseline. This page tracks the subsequent implementation. The [roadmap](DEVELOPMENT_ROADMAP.md) retains the broader acceptance criteria. Production release gates remain open.
 
@@ -54,4 +82,4 @@ The GitHub workflow includes this check. No hosted run was initiated.
 
 ## Remaining roadmap
 
-Prioritize P0 recovery and authorization gaps above, then P1 worker startup, graceful shutdown and crash reconciliation. P2 still needs signed release artifacts, proxy and viewer verification, rollback exercises, public branding and broader diagnostics. P3 adapter certification and sustained monitoring benchmarks and P4 extension isolation, IPv6 and multi-site tenancy remain future work. No release was published.
+Prioritize the remaining P0 authorization, recovery and evidence gaps, then P1 handover, crash reconciliation, provider capability profiles and interrupted chat delivery. P2 still needs signed release artifacts, proxy and viewer verification, rollback exercises, public branding and broader diagnostics. P3 adapter certification and sustained monitoring benchmarks and P4 extension isolation, IPv6 and multi-site tenancy remain future work. No release was published.

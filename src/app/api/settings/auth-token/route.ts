@@ -29,6 +29,9 @@ export async function POST(request: NextRequest) {
   }
 
   const token = parsed.data.token;
+  if (!token && stateStore.getAuthSettings().mode === "token") {
+    return NextResponse.json({ error: "Switch out of token-only mode before clearing the token." }, { status: 409 });
+  }
   const hash = token ? hashApiToken(token) : null;
   stateStore.setApiTokenHash(hash, { actor: "user" });
 

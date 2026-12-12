@@ -1448,6 +1448,7 @@ export interface RuntimeSettings {
   llmDiscoveryLimit: number;
   incrementalFingerprintTargets: number;
   deepFingerprintTargets: number;
+  startWorkersOnBoot: boolean;
   discoveryEnabled: boolean;
   enableMdnsDiscovery: boolean;
   enableSsdpDiscovery: boolean;

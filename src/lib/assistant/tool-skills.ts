@@ -1,3 +1,4 @@
+import { applyPromptFirewall } from "@/lib/llm/prompt-firewall";
 import { randomUUID } from "node:crypto";
 import { dynamicTool, jsonSchema } from "ai";
 import { adapterRegistry } from "@/lib/adapters/registry";
@@ -870,7 +871,7 @@ function compactToolTextForModel(value: string | undefined, maxChars = 1_600): s
   if (typeof value !== "string") {
     return undefined;
   }
-  const trimmed = value.trim();
+  const trimmed = applyPromptFirewall(value).sanitized;
   if (!trimmed) {
     return undefined;
   }

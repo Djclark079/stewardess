@@ -469,6 +469,14 @@ function createSchema(database: Database.Database): void {
       updatedAt TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS chat_images (
+      id TEXT PRIMARY KEY,
+      sessionId TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+      principal TEXT NOT NULL,
+      content BLOB NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_chat_images_session ON chat_images(sessionId);
+
     CREATE TABLE IF NOT EXISTS chat_messages (
       id        TEXT PRIMARY KEY,
       sessionId TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
@@ -1111,6 +1119,12 @@ function createSchema(database: Database.Database): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_users_provider_external
       ON auth_users(provider, externalId)
       WHERE externalId IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS auth_attempts (
+      bucket TEXT PRIMARY KEY,
+      attempts INTEGER NOT NULL,
+      expiresAt INTEGER NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS auth_sessions (
       id         TEXT PRIMARY KEY,

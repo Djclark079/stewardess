@@ -11,6 +11,7 @@ export const defaultRuntimeSettings = (): RuntimeSettings => ({
   llmDiscoveryLimit: 10,
   incrementalFingerprintTargets: 16,
   deepFingerprintTargets: 96,
+  startWorkersOnBoot: false,
   discoveryEnabled: false,
   enableMdnsDiscovery: true,
   enableSsdpDiscovery: true,

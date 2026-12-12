@@ -6,6 +6,7 @@ import { GET as ready } from "@/app/api/ready/route";
 import { POST as run } from "@/app/api/agent/run/route";
 
 const fixture = vi.hoisted(() => ({
+  boot: false, leases: [] as { name: string; expiresAt: string }[],
   authorized: false, unlocked: false, stalled: 0,
   start: vi.fn(), schedule: vi.fn(), query: vi.fn(),
 }));
@@ -22,8 +23,8 @@ vi.mock("@/lib/security/vault", () => ({
 }));
 vi.mock("@/lib/state/store", () => ({
   stateStore: {
-    getRuntimeSettings: () => ({ discoveryEnabled: false }),
-    getControlPlaneHealth: () => ({ summary: { longRunningProcessing: fixture.stalled }, leases: [] }),
+    getRuntimeSettings: () => ({ discoveryEnabled: false, startWorkersOnBoot: fixture.boot }),
+    getControlPlaneHealth: () => ({ summary: { longRunningProcessing: fixture.stalled }, leases: fixture.leases }),
   },
 }));
 vi.mock("@/lib/agent/loop", () => ({
@@ -77,4 +78,14 @@ it("rejects manual discovery before starting the worker when disabled", async ()
   expect((await run(new NextRequest("https://example.test/api/agent/run", { method: "POST" }))).status).toBe(403);
   expect(fixture.start).not.toHaveBeenCalled();
   expect(fixture.schedule).not.toHaveBeenCalled();
+});
+
+it("requires a current leader lease when boot workers are requested", async () => {
+  fixture.authorized = fixture.unlocked = fixture.boot = true;
+  const req = new NextRequest("https://example.test/api/ready");
+  const lease = { name: "control-plane.leader", expiresAt: new Date(0).toISOString() };
+  fixture.leases = [lease];
+  expect((await ready(req)).status).toBe(503);
+  lease.expiresAt = new Date(Date.now() + 60000).toISOString();
+  expect(await (await ready(req)).json()).toMatchObject({ ready: true, workers: "active" });
 });

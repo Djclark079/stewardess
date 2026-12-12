@@ -19,11 +19,14 @@ export async function GET(request: NextRequest) {
     const unlocked = initialized && await vault.ensureUnlocked();
     const health = stateStore.getControlPlaneHealth();
     const settings = stateStore.getRuntimeSettings();
-    const ready = unlocked && health.summary.longRunningProcessing === 0;
+    const leader = health.leases.find(lease => lease.name === "control-plane.leader" && Date.parse(lease.expiresAt) > Date.now());
+    const workers = leader ? "active" : settings.startWorkersOnBoot ? "unavailable" : "on-demand";
+    const ready = unlocked && workers !== "unavailable" && health.summary.longRunningProcessing === 0;
     return NextResponse.json({
       requestId, ready, database: "available", audit: "available",
       vault: !initialized ? "not-initialized" : unlocked ? "unlocked" : "locked",
       queue: health.summary, activeLeases: health.leases.length,
+      workers, startWorkersOnBoot: settings.startWorkersOnBoot, leaderUpdatedAt: leader?.updatedAt ?? null,
       discoveryEnabled: settings.discoveryEnabled,
       lastScan: health.lastSuccessfulScannerRun?.startedAt ?? null,
       lastWake: health.lastSuccessfulAgentWake?.startedAt ?? null,

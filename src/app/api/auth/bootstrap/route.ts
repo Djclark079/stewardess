@@ -7,6 +7,8 @@ import { hashPassword } from "@/lib/auth/password";
 import { createSessionToken, setSessionCookie } from "@/lib/auth/session";
 import { stateStore } from "@/lib/state/store";
 
+import { rejectCrossSite, limitAuthAttempts } from "@/lib/auth/attempts";
+
 export const runtime = "nodejs";
 
 const BootstrapSchema = z.object({
@@ -17,7 +19,9 @@ const BootstrapSchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
-  const payload = BootstrapSchema.safeParse(await request.json());
+  const denied = rejectCrossSite(request);
+  if (denied) return denied;
+  const payload = BootstrapSchema.safeParse(await request.json().catch(() => null));
   if (!payload.success) {
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
   }
@@ -26,6 +30,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Bootstrap already completed." }, { status: 409 });
   }
 
+  const limited = limitAuthAttempts("bootstrap");
+  if (limited) return limited;
   if (!verifyEnrollmentCode(payload.data.code)) {
     return NextResponse.json({ error: "Invalid setup code." }, { status: 403 });
   }

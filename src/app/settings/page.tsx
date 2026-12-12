@@ -1384,6 +1384,7 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
     systemSettings,
     saveSystemSettings,
     authSettings,
+    authStatus,
     setApiToken,
   } = useSteward();
   const [running, setRunning] = useState(false);
@@ -2102,6 +2103,15 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
 
               <div className="space-y-3 rounded-md border border-border/60 bg-muted/30 p-3">
                 <SettingsToggleRow
+                  label="Start background workers on server restart"
+                  checked={runtimeDraft.startWorkersOnBoot}
+                  onChange={(checked) => setRuntimeToggleField("startWorkersOnBoot", checked)}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Requires an enrolled Owner and an accessible vault. Review pending work, policies and schedules first.
+                  Changes take effect on restart. Manual actions can still start workers.
+                </p>
+                <SettingsToggleRow
                   label="Allow discovery on attached networks"
                   checked={runtimeDraft.discoveryEnabled}
                   onChange={(checked) => setRuntimeToggleField("discoveryEnabled", checked)}
@@ -2589,17 +2599,18 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
                 <div className="flex gap-2">
                   <Input
                     type="password"
+                    disabled={authStatus?.role !== "Owner"}
                     placeholder="Enter new token (min 16 chars)"
                     value={apiTokenDraft}
                     onChange={(e) => setApiTokenDraft(e.target.value)}
                   />
-                  <Button onClick={() => void handleSetToken()} disabled={savingToken}>
+                  <Button onClick={() => void handleSetToken()} disabled={savingToken || authStatus?.role !== "Owner"}>
                     {savingToken ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
                     {savingToken ? "Saving..." : "Set / Clear"}
                   </Button>
                 </div>
                 <p className="text-[10px] text-muted-foreground">
-                  Token values are never returned by the API. Send it as `Authorization: Bearer &lt;token&gt;` or `x-steward-token`.
+                  Only Owners may change this token. It grants Owner access. Send it as `Authorization: Bearer &lt;token&gt;` or `x-steward-token`.
                 </p>
               </div>
             </CardContent>

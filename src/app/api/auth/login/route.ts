@@ -12,6 +12,8 @@ import { createSessionToken, setSessionCookie } from "@/lib/auth/session";
 import { getAuthSettingsWithSecretFlags, getLdapBindPassword } from "@/lib/auth/settings";
 import { stateStore } from "@/lib/state/store";
 
+import { rejectCrossSite, limitAuthAttempts } from "@/lib/auth/attempts";
+
 export const runtime = "nodejs";
 
 const LoginSchema = z.object({
@@ -21,11 +23,15 @@ const LoginSchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
-  const payload = LoginSchema.safeParse(await request.json());
+  const denied = rejectCrossSite(request);
+  if (denied) return denied;
+  const payload = LoginSchema.safeParse(await request.json().catch(() => null));
   if (!payload.success) {
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
   }
 
+  const limited = limitAuthAttempts("login:" + payload.data.username);
+  if (limited) return limited;
   const authSettings = await getAuthSettingsWithSecretFlags();
   const { method, username, password } = payload.data;
 

@@ -36,13 +36,13 @@ export function permissionForApiRoute(pathname: string, method: string): RoutePe
     return verb === "GET" ? "admin" : "owner";
   }
   if (route.startsWith("/api/auth/settings")) {
-    return "admin";
+    return verb === "GET" ? "admin" : "owner";
   }
   if (route.startsWith("/api/auth/ldap/test")) {
     return "admin";
   }
   if (route.startsWith("/api/settings/auth-token")) {
-    return "admin";
+    return verb === "GET" ? "admin" : "owner";
   }
   if (route.startsWith("/api/settings/runtime")) {
     return "admin";

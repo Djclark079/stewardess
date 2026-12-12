@@ -14,10 +14,17 @@ Steward exposes JSON APIs for inventory, operations, settings, autonomy, and rem
 ### Health and state
 
 - `GET /api/health` returns public liveness only (`{"ok":true}`). Use authenticated `GET /api/vault` for vault status.
-- `GET /api/ready` requires Admin or Owner. It checks both SQLite connections, vault unlock and long-running work. A 503 indicates a failed check. Use the request ID for troubleshooting. Worker timestamps are informational.
+- `GET /api/ready` requires Admin or Owner. It checks both SQLite connections, vault unlock and long-running work. A 503 indicates a failed check. Use the request ID for troubleshooting. The `workers` field reports `active` for an unexpired leader lease, `on-demand` when idle with boot startup disabled, or `unavailable` when startup is configured but no lease is current. The last condition returns 503. Check `leaderUpdatedAt` and recent job outcomes separately.
 - `GET /api/state`
 - `GET /api/state/stream`
 - `POST /api/agent/run` returns 403 while `discoveryEnabled` is false (the default).
+
+### Sign-in and chat images
+
+- Login and Owner bootstrap return 429 with `Retry-After` in seconds when throttled. Cross-site browser submissions to login, logout and bootstrap return 403.
+- Updating authentication settings or the service token requires Owner authority. Configure a token before switching to token-only mode. The existing service token carries Owner authority.
+- `GET /api/chat/artifacts?path=<id>` returns the image only to the creating principal. Missing and inaccessible images return 404 to authorized callers. Legacy file paths require Owner authority.
+- Runtime settings include `startWorkersOnBoot` (default false). Changes govern the next process start.
 
 ### Devices and inventory
 

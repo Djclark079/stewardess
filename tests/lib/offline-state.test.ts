@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { createCipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, randomBytes, scryptSync } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo, hostname, homedir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { expect, it } from "vitest";
@@ -47,6 +47,49 @@ it("restores both databases and evidence, rotates only the wrapping key and reje
       expect(readFileSync(path("rotated/state/"+file))).toEqual(readFileSync(path("source/"+file)));
     }
     expect(readFileSync(path("rotated/state/vault.key"))).not.toEqual(readFileSync(path("source/vault.key")));
+    const db = new Database(path("source/steward_state.db"));
+    try {
+      db.pragma("journal_mode = WAL");
+      db.exec("INSERT INTO marker VALUES ('old'); INSERT INTO marker VALUES ('earlier')");
+      db.pragma("wal_checkpoint(RESTART)");
+      db.exec("INSERT INTO marker VALUES ('from wal')");
+      const log = readFileSync(path("source/steward_state.db-wal"));
+      const stride = log.readUInt32BE(8) + 24;
+      expect(log.readUInt32BE(40 + stride)).not.toBe(log.readUInt32BE(16));
+      expect(run("backup", "source", "wal", "backup-key", "current").status).toBe(0);
+      expect(run("restore", "wal/archive", "wal-copy", "backup-key", "current").status).toBe(0);
+      const copy = new Database(path("wal-copy/state/steward_state.db"), { readonly: true });
+      try {
+        expect(copy.prepare("SELECT value FROM marker").all()).toContainEqual({ value: "from wal" });
+      } finally { copy.close(); }
+      mkdirSync(path("damaged"));
+      for (const name of ["steward_state.db", "steward_audit.db", "vault.key", "vault.enc.json"]) {
+        writeFileSync(path("damaged/" + name), readFileSync(path("source/" + name)));
+      }
+      log.copy(log, 40 + stride, 16, 24);
+      writeFileSync(path("damaged/steward_state.db-wal"), log);
+      expect(run("backup", "damaged", "invalid-tail", "backup-key", "current").status).not.toBe(0);
+    } finally { db.close(); }
+    writeFileSync(path("source/steward_state.db-wal"), "truncated");
+    expect(run("backup", "source", "bad-wal", "backup-key", "current").status).not.toBe(0);
+    expect(existsSync(path("bad-wal/archive"))).toBe(false);
+    rmSync(path("source/steward_state.db-wal"));
+    const identity = `steward-vault:${userInfo().username}@${hostname()}:${homedir()}`;
+    const mask = scryptSync(identity, "steward-fallback-salt", 32);
+    const legacy = dataKey.map((byte, i) => byte ^ mask[i]);
+    writeFileSync(path("source/vault.key"), legacy);
+    expect(run("migrate-linux", "source", "migration", "backup-key", "next").status).toBe(0);
+    expect(run("restore", "migration/archive", "migrated", "backup-key", "next").status).toBe(0);
+    expect(readFileSync(path("source/vault.key"))).toEqual(legacy);
+    expect(readFileSync(path("migrated/state/vault.key")).subarray(0, header.length)).toEqual(header);
+    expect(readFileSync(path("migrated/state/vault.enc.json"))).toEqual(readFileSync(path("source/vault.enc.json")));
+    writeFileSync(path("source/vault.key"), randomBytes(32));
+    expect(run("migrate-linux", "source", "wrong-identity", "backup-key", "next").status).not.toBe(0);
+    expect(existsSync(path("wrong-identity/archive"))).toBe(false);
+    writeFileSync(path("source/vault.key"), legacy);
+    writeFileSync(path("source/steward_audit.db"), "corrupt");
+    expect(run("migrate-linux", "source", "bad-db", "backup-key", "next").status).not.toBe(0);
+    expect(existsSync(path("bad-db/archive"))).toBe(false);
     writeFileSync(path("copy/archive/0"), "tampered");
     expect(restore("damaged", "current").status).not.toBe(0);
     expect(existsSync(path("damaged/state"))).toBe(false);

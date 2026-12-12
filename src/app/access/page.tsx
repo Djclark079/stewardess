@@ -384,7 +384,7 @@ function AccessPageContent() {
         </Card>
       ) : null}
 
-      {me?.authenticated && isAdmin && authSettings ? (
+      {me?.authenticated && isOwner && authSettings ? (
         <Card>
           <CardHeader>
             <CardTitle>Auth Settings</CardTitle>
