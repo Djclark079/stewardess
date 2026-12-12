@@ -32,7 +32,7 @@ The current repo also includes a first-class autonomy layer:
 - `subagents` for domain-specific operational ownership
 - `investigations` for persistent follow-up instead of one-shot alerts
 - `packs` for installable operational knowledge
-- a Telegram-first `gateway` for briefings, approvals, and operator presence
+- a Telegram-first `gateway` for briefings and operator presence
 - mission-thread chat sessions that bind Telegram threads, chat history, and mission ownership together
 
 Current release highlights:
@@ -236,7 +236,7 @@ First-time flow:
 4. Review discovered devices.
 5. Add credentials only where Stewardess should actually manage a device.
 6. Tune runtime and system settings from the UI.
-7. Configure a Telegram gateway binding if you want chat-native briefings and approvals.
+7. Configure a Telegram gateway binding if you want chat-native briefings.
 
 ### Docker compose
 

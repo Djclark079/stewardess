@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { approveAction, denyAction } from "@/lib/approvals/queue";
 import { buildGlobalBriefing, buildOperatorStatusText } from "@/lib/autonomy/briefings";
 import { autonomyStore } from "@/lib/autonomy/store";
 import { appendGatewayConversationTurn, ensureThreadChatSession } from "@/lib/gateway/service";
@@ -101,8 +100,7 @@ function helpText(): string {
     "/subagents - subagent roster",
     "/investigations - open investigations",
     "/briefing - on-demand ops briefing",
-    "/approve <playbookRunId> - approve a pending action",
-    "/deny <playbookRunId> <reason> - deny a pending action",
+    "Review approvals in Stewardess under Jobs > Pending.",
     'You can also ask "what are you watching", "show open missions", or "why was <device> slow".',
   ].join("\n");
 }
@@ -209,8 +207,7 @@ async function handleTelegramCommand(text: string): Promise<string> {
     return helpText();
   }
 
-  const [command, ...rest] = trimmed.split(/\s+/);
-  const args = rest.join(" ").trim();
+  const [command] = trimmed.split(/\s+/);
 
   if (command === "/start" || command === "/help") {
     return helpText();
@@ -237,25 +234,8 @@ async function handleTelegramCommand(text: string): Promise<string> {
     return `${briefing.title}\n\n${briefing.body}`;
   }
 
-  if (command === "/approve") {
-    if (!args) {
-      return "Usage: /approve <playbookRunId>";
-    }
-    const approved = approveAction(args, "telegram");
-    return approved
-      ? `Approved ${approved.name}.`
-      : `Could not approve ${args}. It may already be processed or expired.`;
-  }
-
-  if (command === "/deny") {
-    const [id, ...reasonParts] = args.split(/\s+/);
-    if (!id) {
-      return "Usage: /deny <playbookRunId> <reason>";
-    }
-    const denied = denyAction(id, "telegram", reasonParts.join(" ").trim());
-    return denied
-      ? `Denied ${denied.name}.`
-      : `Could not deny ${id}. It may already be processed or expired.`;
+  if (command === "/approve" || command === "/deny") {
+    return "No decision was recorded. Sign in to Stewardess and open Jobs > Pending to review this request.";
   }
 
   return helpText();

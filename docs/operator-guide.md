@@ -178,3 +178,7 @@ In Arcane, retain the existing project, vault mount, loopback ports and volume. 
 In Settings, select the API and reasoning effort supported by your provider. For a Chat Completions alias, choose the token field the server expects. Responses uses `max_output_tokens`. The profile preserves the requested limit. Automatic temperature is omitted for custom endpoints and for explicit reasoning effort. A forced temperature still depends on what the provider SDK emits.
 
 Checkboxes specify which kinds of requests the endpoint accepts. Uncheck unsupported features to stop incompatible requests locally. Chat requires streaming and often tools. Disabling structured output can prevent planning and classification. A successful model list only verifies model discovery. Run a synthetic chat before using a new profile. Settings apply to the compatible provider, including its other aliases.
+
+### Confirming playbook decisions
+
+Open the review card in device chat or go to Jobs > Pending. Check the target and steps before choosing Approve or Deny. A natural-language response can display the review card. Telegram directs you back to the app. Neither channel records a decision from message text. Authenticated API clients with operate permission can still decide through the approvals endpoint.

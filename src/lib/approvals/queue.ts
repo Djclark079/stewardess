@@ -66,7 +66,7 @@ export function createApproval(run: PlaybookRun, device: Device): PlaybookRun {
 /**
  * Approve a pending playbook run.
  */
-export function approveAction(id: string, approvedBy: string = "user"): PlaybookRun | undefined {
+export function approveAction(id: string, approvedBy: string): PlaybookRun | undefined {
   const run = stateStore.getPlaybookRunById(id);
   if (!run || run.status !== "pending_approval") return undefined;
   if (isPlaybookApprovalExpired(run)) {
@@ -104,7 +104,7 @@ export function approveAction(id: string, approvedBy: string = "user"): Playbook
  */
 export function denyAction(
   id: string,
-  deniedBy: string = "user",
+  deniedBy: string,
   reason: string = "",
 ): PlaybookRun | undefined {
   const run = stateStore.getPlaybookRunById(id);
