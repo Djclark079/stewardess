@@ -1,3 +1,8 @@
+import { POST as send } from "@/app/api/chat/route";
+import { GET as list, POST as create } from "@/app/api/chat/sessions/route";
+import { GET as read, PATCH as rename, DELETE as remove } from "@/app/api/chat/sessions/[id]/route";
+import { POST as cancel } from "@/app/api/chat/cancel/route";
+import { registerActiveChatStream, releaseActiveChatStream } from "@/lib/assistant/chat-stream-registry";
 import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { applyStateSchemaAndMigrations, getDb, getAuditDb } from "@/lib/state/db";
@@ -136,4 +141,37 @@ it("records the deciding service identity and refuses a request revoked during b
   expect((await decide(denial(key + "-next"), { params })).status).toBe(200);
   expect(stateStore.getPlaybookRunById("review")?.deniedBy).toBe("service:" + stateStore.getApiTokenRecord()?.id);
   expect((await decide(denial(key + "-next"), { params })).status).toBe(409);
+});
+
+it("isolates private chats from other principals, including Owners, and preserves legacy access", async () => {
+  const call = (method: string, body?: object, token?: string) => new NextRequest("https://test.local/api/chat/sessions", {
+    method, headers: token ? { authorization: "Bearer " + token } : { cookie }, body: JSON.stringify(body),
+  });
+  const now = new Date().toISOString();
+  stateStore.createChatSession({ id: "legacy", title: "Old", createdAt: now, updatedAt: now }, null);
+  expect((await rotate(key, "Operator")).status).toBe(200);
+  expect((await create(call("POST", { gatewayThreadId: "thread" }, key))).status).toBe(403);
+  const result = await create(call("POST", { title: "Private", principal: "user:owner" }, key));
+  expect(result.status).toBe(201);
+  const { id } = await result.json();
+  const params = { params: Promise.resolve({ id }) };
+  const controller = new AbortController();
+  registerActiveChatStream(id, controller);
+  try {
+    expect(await (await list(call("GET"))).json()).toMatchObject([{ id: "legacy" }]);
+    expect(await (await list(call("GET", undefined, key))).json()).toMatchObject([{ id }]);
+    expect((await read(call("GET"), params)).status).toBe(404);
+    expect((await rename(call("PATCH", { title: "Changed" }), params)).status).toBe(404);
+    expect((await remove(call("DELETE"), params)).status).toBe(404);
+    expect((await cancel(call("POST", { sessionId: id }))).status).toBe(404);
+    expect((await send(call("POST", { sessionId: id, input: "Synthetic" }))).status).toBe(404);
+    expect(controller.signal.aborted).toBe(false);
+    expect(await (await read(call("GET", undefined, key), params)).json()).toMatchObject({ title: "Private" });
+    await cancel(call("POST", { sessionId: id }, key));
+    expect(controller.signal.aborted).toBe(true);
+    expect((await rotate(key + "2", "Operator")).status).toBe(200);
+    expect((await read(call("GET", undefined, key + "2"), params)).status).toBe(404);
+  } finally {
+    releaseActiveChatStream(id, controller);
+  }
 });

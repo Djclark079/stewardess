@@ -1,3 +1,4 @@
+import type { ChatAccess } from "@/lib/state/types";
 import { randomUUID } from "node:crypto";
 import { generateText } from "ai";
 import { buildHostnameResolutionSummary } from "@/lib/discovery/hostname-resolution";
@@ -215,13 +216,13 @@ export function isOnboardingSession(session: ChatSession | null | undefined): bo
   return session.title.startsWith(ONBOARDING_TITLE_PREFIX);
 }
 
-export function getOnboardingSession(deviceId: string): ChatSession | null {
-  const sessions = stateStore.getChatSessions();
+export function getOnboardingSession(deviceId: string, access: ChatAccess): ChatSession | null {
+  const sessions = stateStore.getChatSessions(access);
   return sessions.find((session) => session.deviceId === deviceId && isOnboardingSession(session)) ?? null;
 }
 
-export function ensureOnboardingSession(device: Device): ChatSession {
-  const existing = getOnboardingSession(device.id);
+export function ensureOnboardingSession(device: Device, access: ChatAccess): ChatSession {
+  const existing = getOnboardingSession(device.id, access);
   if (existing) return existing;
 
   const now = nowIso();
@@ -232,7 +233,7 @@ export function ensureOnboardingSession(device: Device): ChatSession {
     createdAt: now,
     updatedAt: now,
   };
-  stateStore.createChatSession(session);
+  stateStore.createChatSession(session, access.principal);
 
   return session;
 }

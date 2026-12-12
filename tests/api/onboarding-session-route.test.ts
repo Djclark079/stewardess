@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/auth/guard", () => ({
-  isAuthorized: mocks.isAuthorized,
+  getAuthContext: () => ({ authorized: mocks.isAuthorized(), role: "Operator", user: { id: "tester" } }),
 }));
 
 vi.mock("@/lib/adoption/conversation", () => ({

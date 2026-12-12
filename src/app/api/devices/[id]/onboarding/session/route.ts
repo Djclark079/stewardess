@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { isAuthorized } from "@/lib/auth/guard";
+import type { ChatAccess } from "@/lib/state/types";
+import { chatAccess } from "@/lib/chat/access";
 import {
   ensureOnboardingSession,
   getOnboardingSession,
@@ -24,25 +25,25 @@ function isBrokenSeedMessage(message: { content: string; error?: boolean }): boo
     || /^[a-z0-9_]+_error$/i.test(normalized);
 }
 
-async function buildPayload(deviceId: string, createIfMissing: boolean) {
+async function buildPayload(deviceId: string, createIfMissing: boolean, access: ChatAccess) {
   const device = stateStore.getDeviceById(deviceId);
   if (!device) {
     return { error: NextResponse.json({ error: "Device not found" }, { status: 404 }) };
   }
 
   let session = createIfMissing
-    ? ensureOnboardingSession(device)
-    : getOnboardingSession(device.id);
+    ? ensureOnboardingSession(device, access)
+    : getOnboardingSession(device.id, access);
 
   const existingMessages = session ? stateStore.getChatMessages(session.id) : [];
   const hasBrokenSeedSession = existingMessages.length === 1
     && existingMessages[0]?.role === "assistant"
     && isBrokenSeedMessage(existingMessages[0]);
-  if (session && hasBrokenSeedSession) {
+  if (createIfMissing && session && hasBrokenSeedSession) {
     stateStore.deleteChatSession(session.id);
     session = createIfMissing
-      ? ensureOnboardingSession(device)
-      : getOnboardingSession(device.id);
+      ? ensureOnboardingSession(device, access)
+      : getOnboardingSession(device.id, access);
   }
 
   const messages = session ? stateStore.getChatMessages(session.id) : [];
@@ -74,12 +75,13 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  if (!isAuthorized(request)) {
+  const access = chatAccess(request);
+  if (!access) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const { id } = await params;
-  const result = await buildPayload(id, false);
+  const result = await buildPayload(id, false, access);
   if ("error" in result) {
     return result.error;
   }
@@ -90,12 +92,13 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  if (!isAuthorized(request)) {
+  const access = chatAccess(request);
+  if (!access) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const { id } = await params;
-  const result = await buildPayload(id, true);
+  const result = await buildPayload(id, true, access);
   if ("error" in result) {
     return result.error;
   }

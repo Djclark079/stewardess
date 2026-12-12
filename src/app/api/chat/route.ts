@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { generateObject, generateText, stepCountIs, streamText } from "ai";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
+import { chatAccess } from "@/lib/chat/access";
 import { getAuthContext } from "@/lib/auth/guard";
 import { artifactPrincipal, saveChatImage, type ArtifactScope } from "@/lib/chat/artifacts";
 import {
@@ -1407,9 +1408,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
   }
 
-  const provider = (payload.data.provider ?? (await getDefaultProvider())) as LLMProvider;
+  const access = chatAccess(request);
+  if (!access || access.principal !== artifactPrincipal(auth)) {
+    return NextResponse.json({ error: "Authorization changed" }, { status: 403 });
+  }
   const sessionId = payload.data.sessionId;
-  const session = sessionId ? stateStore.getChatSessionById(sessionId) : null;
+  const session = sessionId ? stateStore.getChatSessionById(sessionId, access) : null;
+  if (sessionId && !session) return NextResponse.json({ error: "Session not found" }, { status: 404 });
+  const provider = (payload.data.provider ?? (await getDefaultProvider())) as LLMProvider;
   const missionScopedDeviceId = session?.missionId ? missionRepository.getPrimaryDeviceId(session.missionId) : undefined;
   const attachedDeviceId = session?.deviceId ?? missionScopedDeviceId;
   const attachedDevice = attachedDeviceId ? stateStore.getDeviceById(attachedDeviceId) : null;
@@ -1701,6 +1707,7 @@ export async function POST(request: NextRequest) {
     messages.push({ role: "user", content: payload.data.input });
 
     const allTools = await buildAdapterSkillTools({
+      chatAccess: access,
       attachedDeviceId: attachedDevice?.id,
       allowPreOnboardingExecution: onboardingSession,
       includeWidgetManagementTool: Boolean(attachedDevice),

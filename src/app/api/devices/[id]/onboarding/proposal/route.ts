@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { isAuthorized } from "@/lib/auth/guard";
+import { chatAccess } from "@/lib/chat/access";
 import {
   getOnboardingSession,
   synthesizeOnboardingModel,
@@ -47,7 +47,8 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  if (!isAuthorized(request)) {
+  const access = chatAccess(request);
+  if (!access) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -68,7 +69,7 @@ export async function GET(
     return NextResponse.json({ synthesis: null, source: "none" });
   }
 
-  const session = getOnboardingSession(device.id);
+  const session = getOnboardingSession(device.id, access);
   if (!session) {
     return NextResponse.json(
       { error: "Start onboarding conversation before generating recommendations." },
@@ -94,7 +95,8 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  if (!isAuthorized(request)) {
+  const access = chatAccess(request);
+  if (!access) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

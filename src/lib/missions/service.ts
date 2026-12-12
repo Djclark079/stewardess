@@ -185,6 +185,6 @@ export function createMissionThreadChatSession(input: {
     model: input.model,
     createdAt: now,
     updatedAt: now,
-  });
+  }, null);
   return id;
 }

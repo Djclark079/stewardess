@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { isAuthorized } from "@/lib/auth/guard";
+import { chatAccess } from "@/lib/chat/access";
 import { gatewayRepository } from "@/lib/gateway/repository";
 import { missionRepository } from "@/lib/missions/repository";
 import { stateStore } from "@/lib/state/store";
@@ -12,12 +12,13 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  if (!isAuthorized(request)) {
+  const access = chatAccess(request);
+  if (!access) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const { id } = await params;
-  const session = stateStore.getChatSessionById(id);
+  const session = stateStore.getChatSessionById(id, access);
 
   if (!session) {
     return NextResponse.json({ error: "Session not found" }, { status: 404 });
@@ -47,7 +48,8 @@ export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  if (!isAuthorized(request)) {
+  const access = chatAccess(request);
+  if (!access) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -57,7 +59,7 @@ export async function PATCH(
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
   }
 
-  const session = stateStore.getChatSessionById(id);
+  const session = stateStore.getChatSessionById(id, access);
   if (!session) {
     return NextResponse.json({ error: "Session not found" }, { status: 404 });
   }
@@ -71,6 +73,7 @@ export async function PATCH(
   if (payload.data.subagentId && !subagentRepository.getById(payload.data.subagentId)) {
     return NextResponse.json({ error: "Subagent not found" }, { status: 404 });
   }
+  if (payload.data.gatewayThreadId !== undefined && !access.includeUnattributed) return NextResponse.json({ error: "Owner required for gateway links" }, { status: 403 });
   if (payload.data.gatewayThreadId && !gatewayRepository.getThreadById(payload.data.gatewayThreadId)) {
     return NextResponse.json({ error: "Gateway thread not found" }, { status: 404 });
   }
@@ -109,18 +112,22 @@ export async function PATCH(
     });
   }
 
-  return NextResponse.json(stateStore.getChatSessionById(id));
+  return NextResponse.json(stateStore.getChatSessionById(id, access));
 }
 
 export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  if (!isAuthorized(request)) {
+  const access = chatAccess(request);
+  if (!access) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const { id } = await params;
+  if (!stateStore.getChatSessionById(id, access)) {
+    return NextResponse.json({ error: "Session not found" }, { status: 404 });
+  }
   stateStore.deleteChatSession(id);
   return NextResponse.json({ ok: true });
 }

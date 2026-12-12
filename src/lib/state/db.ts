@@ -1149,6 +1149,7 @@ function createSchema(database: Database.Database): void {
 
   // Migrate columns before creating indexes that reference them
   ensureColumn(database, "chat_sessions", "deviceId", "TEXT REFERENCES devices(id) ON DELETE SET NULL");
+  ensureColumn(database, "chat_sessions", "principal", "TEXT");
   ensureColumn(database, "chat_sessions", "missionId", "TEXT");
   ensureColumn(database, "chat_sessions", "subagentId", "TEXT");
   ensureColumn(database, "chat_sessions", "gatewayThreadId", "TEXT");
@@ -1208,6 +1209,7 @@ function createSchema(database: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_playbook_runs_createdAt ON playbook_runs(createdAt);
     CREATE INDEX IF NOT EXISTS idx_playbook_runs_updatedAt ON playbook_runs(updatedAt);
     CREATE INDEX IF NOT EXISTS idx_daily_digests_generatedAt ON daily_digests(generatedAt);
+    CREATE INDEX IF NOT EXISTS idx_chat_principal ON chat_sessions(principal, updatedAt DESC);
     CREATE INDEX IF NOT EXISTS idx_chat_sessions_updatedAt ON chat_sessions(updatedAt);
     CREATE INDEX IF NOT EXISTS idx_chat_sessions_deviceId ON chat_sessions(deviceId);
     CREATE INDEX IF NOT EXISTS idx_chat_sessions_missionId ON chat_sessions(missionId, updatedAt DESC);

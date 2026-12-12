@@ -366,7 +366,7 @@ export async function maybeUpdateOperatorNotes(args: {
     await stateStore.upsertDevice(updatedDevice);
 
     if (args.onboarding && args.sessionId && updatedDevice.name !== latestDevice.name) {
-      const session = stateStore.getChatSessionById(args.sessionId);
+      const session = stateStore.getChatSessionById(args.sessionId, "internal");
       if (session?.deviceId === latestDevice.id) {
         stateStore.updateChatSessionTitle(args.sessionId, `[Onboarding] ${updatedDevice.name}`);
       }

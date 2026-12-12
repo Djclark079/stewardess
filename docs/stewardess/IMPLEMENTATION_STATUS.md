@@ -1,5 +1,9 @@
 # Stewardess implementation status
 
+## December 12, 2026 · Chat access
+
+After the token milestone in `cfa18ac`, P0.4 now separates new transcripts by user or service identity. Onboarding uses the same scope. Legacy sessions stay unattributed and require Owner access. Shared device records and operator notes remain shared. The local regression suite exercises real SQLite, including denied reads, mutations, stream cancellation and rotation.
+
 ## December 12, 2026 · Service token roles and revocation
 
 The recovery and worker milestone below is committed locally as `31bdf11`. Subsequent work advances P0.1, P0.3 and P0.4.

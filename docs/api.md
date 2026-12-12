@@ -91,3 +91,7 @@ Steward does not guarantee long-term stable API versioning yet. The current API 
 Admin or Owner can POST JSON to `/api/providers/models` with `provider`, optional `baseUrl` and optional `apiKey`. This validates model listing without saving a draft. Supply the API root without embedded credentials, query or fragment. Save through `POST /api/providers` with the chosen model. Compatible providers accept `temperatureMode` (auto, omit, send) and `apiStyle` (chat, responses). A credential-bound endpoint change can return 409. Disconnect first.
 
 Use the session cookie or Authorization header for state streams. Query-string tokens are unsupported. Remote terminal and credential endpoints require Admin or Owner. Chat can list credential metadata. Use the device credential form to enter secrets.
+
+## Chat session access
+
+Chat routes require operate permission. Session creation takes its identity from authentication. Requests for inaccessible IDs return 404, including send and cancel. Only Owners can link gateway threads.

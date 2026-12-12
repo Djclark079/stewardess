@@ -35,6 +35,7 @@ import type {
   AgentRunRecord,
   AuthSettings,
   ChatMessage,
+  ChatAccess,
   ChatSession,
   ControlPlaneHealth,
   ControlPlaneLeaseRecord,
@@ -4280,9 +4281,13 @@ class StateStore {
 
   /* ---------- Chat Sessions & Messages ---------- */
 
-  getChatSessions(): ChatSession[] {
+  getChatSessions(access: ChatAccess | "internal"): ChatSession[] {
     return this.withDbRecovery("StateStore.getChatSessions", (db) => {
-      return (db.prepare("SELECT * FROM chat_sessions ORDER BY updatedAt DESC").all() as Record<string, unknown>[]).map(
+      const rows = access === "internal"
+        ? db.prepare("SELECT * FROM chat_sessions ORDER BY updatedAt DESC").all()
+        : db.prepare("SELECT * FROM chat_sessions WHERE principal = ? OR (principal IS NULL AND ? = 1) ORDER BY updatedAt DESC")
+          .all(access.principal, Number(access.includeUnattributed));
+      return (rows as Record<string, unknown>[]).map(
         (row) => ({
           id: row.id as string,
           title: row.title as string,
@@ -4299,9 +4304,11 @@ class StateStore {
     });
   }
 
-  getChatSessionById(id: string): ChatSession | null {
+  getChatSessionById(id: string, access: ChatAccess | "internal"): ChatSession | null {
     return this.withDbRecovery("StateStore.getChatSessionById", (db) => {
       const row = db.prepare("SELECT * FROM chat_sessions WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+      if (row && access !== "internal" && row.principal !== access.principal
+        && !(row.principal === null && access.includeUnattributed)) return null;
       if (!row) return null;
       return {
         id: row.id as string,
@@ -4358,16 +4365,17 @@ class StateStore {
     });
   }
 
-  createChatSession(session: ChatSession): void {
+  createChatSession(session: ChatSession, principal: string | null): void {
     this.withDbRecovery("StateStore.createChatSession", (db) => {
       db.prepare(`
         INSERT INTO chat_sessions (
-          id, title, deviceId, missionId, subagentId, gatewayThreadId, provider, model, createdAt, updatedAt
+          principal, id, title, deviceId, missionId, subagentId, gatewayThreadId, provider, model, createdAt, updatedAt
         )
         VALUES (
-          @id, @title, @deviceId, @missionId, @subagentId, @gatewayThreadId, @provider, @model, @createdAt, @updatedAt
+          @principal, @id, @title, @deviceId, @missionId, @subagentId, @gatewayThreadId, @provider, @model, @createdAt, @updatedAt
         )
       `).run({
+        principal,
         id: session.id,
         title: session.title,
         deviceId: session.deviceId ?? null,

@@ -91,3 +91,7 @@ Browser token sign-in uses session storage. The first tab to read a legacy local
 New manual playbook approvals bind device identity, address and operation details to the reviewed request. Review the operation again if a target changes. Older pending requests may need to be recreated. A failed or interrupted external action can have partial effects. Check the device and the audit record before retrying.
 
 The test instance starts with discovery disabled. Treat this setting as a scheduling control. Network isolation is still necessary for untrusted workloads, devices and provider endpoints. See [implementation status](stewardess/IMPLEMENTATION_STATUS.md) for remaining release risks.
+
+## Chat session access
+
+New conversations and onboarding transcripts belong to the signed-in user or issuing service identity. Replacing a service token removes direct access to its old conversations. Even Owners cannot open another identity’s attributed chats via the chat API. Legacy and system-created conversations without an identity are accessible to Owners. Device summaries, operator notes, gateway communications and audit evidence may be shared separately.

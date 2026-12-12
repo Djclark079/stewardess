@@ -1726,6 +1726,11 @@ export interface DailyDigest {
   };
 }
 
+export interface ChatAccess {
+  principal: string;
+  includeUnattributed: boolean;
+}
+
 export interface ChatSession {
   id: string;
   title: string;

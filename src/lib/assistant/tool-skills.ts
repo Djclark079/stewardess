@@ -1,3 +1,4 @@
+import type { ChatAccess } from "@/lib/state/types";
 import { applyPromptFirewall } from "@/lib/llm/prompt-firewall";
 import { randomUUID } from "node:crypto";
 import { dynamicTool, jsonSchema } from "ai";
@@ -2647,6 +2648,7 @@ function validateGenericToolOperation(
 export async function buildAdapterSkillTools(
   options?: {
     attachedDeviceId?: string;
+    chatAccess?: ChatAccess;
     allowPreOnboardingExecution?: boolean;
     includeWidgetManagementTool?: boolean;
     widgetVerificationMode?: "strict" | "warn-on-connectivity";
@@ -4165,7 +4167,7 @@ export async function buildAdapterSkillTools(
       };
       await stateStore.upsertDevice(updatedDevice);
       if (updatedDevice.name !== device.name) {
-        for (const session of stateStore.getChatSessions()) {
+        for (const session of stateStore.getChatSessions("internal")) {
           if (session.deviceId === device.id && session.title.startsWith("[Onboarding]")) {
             stateStore.updateChatSessionTitle(session.id, `[Onboarding] ${updatedDevice.name}`);
           }
@@ -4518,7 +4520,7 @@ export async function buildAdapterSkillTools(
       ) {
         proposalSeedSource = "existing";
       } else {
-        const session = getOnboardingSession(device.id);
+        const session = options?.chatAccess ? getOnboardingSession(device.id, options.chatAccess) : null;
         if (session) {
           try {
             const synthesis = await synthesizeOnboardingModel(device, session.id);

@@ -94,6 +94,7 @@ export function permissionForApiRoute(pathname: string, method: string): RoutePe
     return "operate";
   }
   if (/^\/api\/devices\/[^/]+\/(remote-terminal|credentials)(\/|$)/.test(route)) return "admin";
+  if (/^\/api\/devices\/[^/]+\/onboarding\/(session|proposal|reset)(\/|$)/.test(route)) return "operate";
   if (route.startsWith("/api/devices")) {
     if (verb === "GET") return "read";
     return "operate";
