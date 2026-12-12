@@ -1,0 +1,31 @@
+name: Remove accidental review image
+on:
+  push:
+    branches: [codex/stewardess-amd64-review]
+    paths: [.github/workflows/remove-review-image.yml]
+permissions:
+  packages: write
+jobs:
+  remove:
+    if: github.repository == 'Djclark079/stewardess' && github.event.before == '70ea1f8832a81face3e02395ac7420879cc0ed90'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check ownership and every version before removal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          path=users/Djclark079/packages/container/stewardess-amd64-review
+          gh api "$path" | jq -e '.visibility == "public" and .repository.full_name == "Djclark079/stewardess" and .name == "stewardess-amd64-review"'
+          gh api --paginate "$path/versions" | jq -s 'add' > "$RUNNER_TEMP/versions.json"
+          jq 'map({name,tags:.metadata.container.tags})' "$RUNNER_TEMP/versions.json"
+          jq -e '
+            any(.[]; .name == "sha256:61e17a463f101f2d4e7b3b3e80940a5eb7f373d74ac91e0d5c7dbb1698de47d9" and
+              .metadata.container.tags == ["sha-403aad7566c113cf171e20e7af4caf78ed037a39"]) and
+            all(.[]; .name == "sha256:61e17a463f101f2d4e7b3b3e80940a5eb7f373d74ac91e0d5c7dbb1698de47d9" or
+              ((.metadata.container.tags | length) == 0 and
+                (.name == "sha256:ac96481699ef4b71d09834c078d31ac81e0cb1f4765c571d761125bd1baba9e2" or
+                 .name == "sha256:266b487b2658f6e57c4f3c35fe877a8aa1af5cc3f6bf8b2352d345dd89346c26")))
+          ' "$RUNNER_TEMP/versions.json"
+          gh api --method DELETE "$path" --silent
