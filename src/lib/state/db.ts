@@ -1348,6 +1348,8 @@ function createSchema(database: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_device_findings_device_status ON device_findings(deviceId, status);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_device_findings_dedupe_key
       ON device_findings(deviceId, dedupeKey);
+    CREATE INDEX IF NOT EXISTS idx_finding_occurrences_retention
+      ON finding_occurrences(observedAt);
     CREATE INDEX IF NOT EXISTS idx_finding_occurrences_device_observed
       ON finding_occurrences(deviceId, observedAt DESC);
     CREATE INDEX IF NOT EXISTS idx_finding_occurrences_dedupe_observed

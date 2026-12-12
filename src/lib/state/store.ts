@@ -5083,7 +5083,7 @@ class StateStore {
   }
 
   appendFindingOccurrence(occurrence: FindingOccurrence): FindingOccurrence {
-    return this.withDbRecovery("StateStore.appendFindingOccurrence", (db) => {
+    return this.withDbRecovery("StateStore.appendFindingOccurrence", (db) => db.transaction(() => {
       db.prepare(`
         INSERT INTO finding_occurrences (
           id, findingId, deviceId, dedupeKey, findingType, severity, status, summary, evidenceJson, source, observedAt, metadataJson
@@ -5106,17 +5106,18 @@ class StateStore {
         metadataJson: JSON.stringify(occurrence.metadataJson ?? {}),
       });
 
+      // The timestamp index includes rowid, so ties evict the oldest insert.
+      // Count and trim inside the insert transaction to avoid a visible overflow.
       db.prepare(`
-        DELETE FROM finding_occurrences
-        WHERE id NOT IN (
-          SELECT id FROM finding_occurrences
-          ORDER BY observedAt DESC
-          LIMIT 5000
+        DELETE FROM finding_occurrences WHERE rowid IN (
+          SELECT rowid FROM finding_occurrences
+          ORDER BY observedAt, rowid
+          LIMIT (SELECT MAX(0, COUNT(*) - 5000) FROM finding_occurrences)
         )
       `).run();
 
       return occurrence;
-    });
+    }).immediate());
   }
 
   /* ---------- Dashboard Widget Pages ---------- */

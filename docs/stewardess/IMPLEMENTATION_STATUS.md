@@ -2,7 +2,7 @@
 
 ## December 12, 2026 · Authorization, recovery and monitoring
 
-The review branch has 180 passing tests across 51 files on Node 22.24, with TypeScript and lint clean. These checks use synthetic inputs.
+The review branch has 183 passing tests across 51 files on Node 22.24, with TypeScript and lint clean. These checks use synthetic inputs.
 
 | Work | Implemented and exercised | Remaining limits |
 | --- | --- | --- |
@@ -18,11 +18,13 @@ Run `npm test -- tests/lib/fleet-replay.test.ts --reporter=verbose --silent=fals
 
 One local Mac run measured 45.8 ms at the 95th percentile for routing and persisting a batch of 50 observations. The sample excludes device polling and notification delivery. It gives no production latency guarantee. A sustained real-time run, hardware adapters and a representative false-positive study remain open.
 
+For a simulated day run `npx --no-install vitest run tests/lib/fleet-replay.test.ts --config vitest.fleet.mts --reporter=verbose --silent=false`. On the same Mac, 200 devices across 1,440 rounds produced 288,000 observations and the expected 400 simulated alerts. The first attempt exposed a full history sort on every write. After indexing observation time and trimming in the write transaction, the replay finished in 47.8 seconds with a batch p95 of 42.4 ms and a maximum of 225.8 ms. The global 5,000-record limit retained the latest 25 rounds with intact links for all 200 devices. At this rate, longer investigations require separate evidence retention.
+
 ### Isolated Ubuntu validation
 
-The test project upgraded from `2995d42e` through `648b2ea3` to `18083616` (source archive tags). The latter includes changes through `8d58576`. The later monitoring changes in `d16fcef` were exercised locally. For these builds the staging Dockerfile reused Linux AMD64 dependency layers after confirming the lockfile and manifest matched apart from the project name. It restored the current manifests before compiling. Run normal CI from the repository Dockerfile for release validation.
+The test project upgraded from `2995d42e` through `648b2ea3` and `18083616` to `955d70d7` (source archive tags). The latter includes changes through `f191e54`, including notification recovery and queue delay reporting. The subsequent retention optimization was exercised locally. For these builds the staging Dockerfile reused Linux AMD64 dependency layers after confirming the lockfile and manifest matched apart from the project name. It restored the current manifests before compiling. Run normal CI from the repository Dockerfile for release validation.
 
-Both candidates passed worker startup, Chromium, token migration, isolated rollback, vault recovery and native module checks. Both pre-upgrade snapshot checksums passed. After replacement, all three services were healthy. Access and liveness returned HTTP 200. Anonymous state, vault and readiness returned 401. The relay remained loopback-only. The persistent instance had zero users, no enabled API token and required first enrollment.
+All three candidates passed worker startup, Chromium, token migration, isolated rollback, vault recovery and native module checks. All three pre-upgrade snapshot checksums passed. After replacement, all three services were healthy. Access and liveness returned HTTP 200. Anonymous state, vault and readiness returned 401. The relay remained loopback-only. The persistent instance had zero users, no enabled API token and required first enrollment.
 
 Private distribution remains pending. The validation workflow can run on the review branch. Publication requires a private repository, verified private package and an explicit release request.
 

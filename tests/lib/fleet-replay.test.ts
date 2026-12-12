@@ -2,11 +2,17 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { expect, it, vi } from "vitest";
+import { expect, inject, it, vi } from "vitest";
 import { applyStateSchemaAndMigrations, applyAuditSchemaAndMigrations } from "@/lib/state/db";
 import { stateStore } from "@/lib/state/store";
 import { routeFinding } from "@/lib/findings/router";
 import { enqueueNotificationEvent, processNotificationJobs } from "@/lib/notifications/manager";
+
+declare module "vitest" {
+  interface ProvidedContext {
+    extendedFleetReplay?: boolean;
+  }
+}
 
 let state: Database.Database;
 let audit: Database.Database;
@@ -17,6 +23,11 @@ vi.mock("@/lib/state/db", async original => ({
 vi.mock("@/lib/security/vault", () => ({ vault: {} }));
 
 it("keeps evidence and one alert per outage through repeated observations and a restart", async () => {
+  const extended = inject("extendedFleetReplay") === true;
+  const size = extended ? 200 : 50;
+  const cycle = extended ? 720 : 12;
+  const rounds = cycle * 2;
+  const alerts = size * 2;
   const dir = mkdtempSync(join(tmpdir(), "fleet-replay-"));
   const start = () => {
     state = new Database(join(dir, "state.db"));
@@ -30,7 +41,7 @@ it("keeps evidence and one alert per outage through repeated observations and a 
   try {
     state.exec(`INSERT INTO notification_channels(id,name,kind,target,eventKinds,createdAt,updatedAt)
       VALUES ('fixture','Fixture','webhook','https://fixture.invalid','["incident.opened"]','a','b')`);
-    const devices = Array.from({ length: 50 }, (_, n) => "fixture-" + n);
+    const devices = Array.from({ length: size }, (_, n) => "fixture-" + n);
     for (const id of devices) {
       state.prepare(`INSERT INTO devices(id,name,ip,type,status,autonomyTier,firstSeenAt,lastSeenAt,lastChangedAt)
         VALUES (?,?,?,'server','online',1,'a','b','c')`).run(id, id, "192.0.2." + (devices.indexOf(id) + 1));
@@ -38,15 +49,15 @@ it("keeps evidence and one alert per outage through repeated observations and a 
     const timings: number[] = [];
     vi.useFakeTimers({ toFake: ["Date"] });
     const epoch = Date.now();
-    for (let round = 0; round < 24; round++) {
-      if (round === 12) {
+    for (let round = 0; round < rounds; round++) {
+      if (round === cycle) {
         state.close(); audit.close(); start();
       }
-      vi.setSystemTime(epoch + (round === 13 ? 10 : round) * 60_000);
+      vi.setSystemTime(epoch + (round === cycle + 1 ? cycle - 2 : round) * 60_000);
       const then = performance.now();
       let incidents = stateStore.getIncidents();
       for (const deviceId of devices) {
-        const down = round < 6 || (round >= 12 && round < 18);
+        const down = round % cycle < 6;
         const result = await routeFinding({
           incidents, source: "fixture",
           finding: {
@@ -60,13 +71,21 @@ it("keeps evidence and one alert per outage through repeated observations and a 
       }
       await stateStore.setIncidents(incidents);
       timings.push(performance.now() - then);
-      expect(incidents).toHaveLength(50);
-      expect(incidents.filter(row => row.status === "open")).toHaveLength(round % 12 < 6 ? 50 : 0);
-      const result = await processNotificationJobs(100);
-      expect(result.delivered).toBe(round % 12 === 0 ? 50 : 0);
+      expect(incidents).toHaveLength(size);
+      expect(incidents.filter(row => row.status === "open")).toHaveLength(round % cycle < 6 ? size : 0);
+      const result = await processNotificationJobs(size);
+      expect(result.delivered).toBe(round % cycle === 0 ? size : 0);
     }
-    expect(send).toHaveBeenCalledTimes(100);
-    expect(state.prepare("SELECT COUNT(findingId) AS n FROM finding_occurrences").get()).toEqual({ n: 1200 });
+    expect(send).toHaveBeenCalledTimes(alerts);
+    const retained = Math.min(5000, size * rounds);
+    expect(state.prepare("SELECT COUNT(*) AS n FROM finding_occurrences").get()).toEqual({ n: retained });
+    expect(state.prepare(`SELECT COUNT(*) AS n, COUNT(DISTINCT o.deviceId) AS devices
+      FROM finding_occurrences o JOIN device_findings f ON f.id = o.findingId AND f.deviceId = o.deviceId`).get())
+      .toEqual({ n: retained, devices: size });
+    if (extended) {
+      expect(state.prepare(`SELECT MIN(json_extract(evidenceJson, '$.round')) AS firstRound FROM finding_occurrences`).get())
+        .toEqual({ firstRound: rounds - retained / size });
+    }
     const event = { kind: "incident.opened" as const, eventRef: "x", dedupeKey: "retry", title: "Test", body: "Test" };
     expect(await enqueueNotificationEvent(event)).toBe(1);
     expect(await enqueueNotificationEvent(event)).toBe(0);
@@ -75,18 +94,48 @@ it("keeps evidence and one alert per outage through repeated observations and a 
     expect((await processNotificationJobs()).delivered).toBe(1);
     audit.exec("UPDATE durable_jobs SET status='pending' WHERE idempotencyKey LIKE '%:retry'");
     expect((await processNotificationJobs()).delivered).toBe(0);
-    expect(send).toHaveBeenCalledTimes(101);
+    expect(send).toHaveBeenCalledTimes(alerts + 1);
     const channel = stateStore.getNotificationChannelById("fixture")!;
     expect(await enqueueNotificationEvent({ ...event, dedupeKey: "disabled" })).toBe(1);
     stateStore.upsertNotificationChannel({ ...channel, enabled: false });
     expect((await processNotificationJobs()).failed).toBe(1);
-    expect(send).toHaveBeenCalledTimes(101);
-    expect(state.prepare("SELECT COUNT(*) AS n FROM notification_deliveries WHERE status='delivered'").get()).toEqual({ n: 101 });
-    console.info("50-device routing and persistence p95 ms", timings.sort((a, b) => a - b)[22].toFixed(1));
+    expect(send).toHaveBeenCalledTimes(alerts + 1);
+    expect(state.prepare("SELECT COUNT(*) AS n FROM notification_deliveries WHERE status='delivered'").get()).toEqual({ n: alerts + 1 });
+    timings.sort((a, b) => a - b);
+    console.info("Fleet routing and persistence", {
+      size, rounds, alerts, p95Ms: timings[Math.ceil(rounds * 0.95) - 1].toFixed(1),
+      maxMs: timings[rounds - 1].toFixed(1),
+    });
   } finally {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     state.close(); audit.close();
     rmSync(dir, { recursive: true, force: true });
   }
-}, 30_000);
+}, 600_000);
+
+it("trims equal timestamps deterministically and rolls back if trimming fails", () => {
+  state = new Database(":memory:");
+  try {
+    applyStateSchemaAndMigrations(state);
+    state.exec(`
+      INSERT INTO devices(id,name,ip,type,status,autonomyTier,firstSeenAt,lastSeenAt,lastChangedAt)
+        VALUES ('d','One','192.0.2.1','server','online',1,'a','b','c');
+      WITH RECURSIVE sequence(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM sequence WHERE i < 5000)
+      INSERT INTO finding_occurrences(id,deviceId,dedupeKey,findingType,severity,status,summary,source,observedAt)
+        SELECT 'old-' || i,'d','k','availability','info','open','sample','fixture','2026-01-01T00:00:00Z' FROM sequence;
+      CREATE TRIGGER fail_trim BEFORE DELETE ON finding_occurrences BEGIN SELECT RAISE(ABORT, 'blocked'); END;
+    `);
+    const insert = () => stateStore.appendFindingOccurrence({
+      id: "latest", deviceId: "d", dedupeKey: "k", findingType: "availability", severity: "info",
+      status: "open", summary: "sample", source: "fixture", observedAt: "2026-01-01T00:00:00Z",
+      metadataJson: {}, evidenceJson: {},
+    });
+    expect(insert).toThrow("blocked");
+    expect(state.prepare("SELECT id FROM finding_occurrences WHERE id='latest'").get()).toBeUndefined();
+    state.exec("DROP TRIGGER fail_trim");
+    insert();
+    expect(state.prepare("SELECT COUNT(*) AS n FROM finding_occurrences").get()).toEqual({ n: 5000 });
+    expect(state.prepare("SELECT id FROM finding_occurrences WHERE id IN ('old-1','latest')").all()).toEqual([{ id: "latest" }]);
+  } finally { state.close(); }
+});
