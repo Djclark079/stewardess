@@ -1,5 +1,32 @@
 # Stewardess implementation status
 
+## December 12, 2026 · Authorization, recovery and monitoring
+
+The review branch has 180 passing tests across 51 files on Node 22.24, with TypeScript and lint clean. These checks use synthetic inputs.
+
+| Work | Implemented and exercised | Remaining limits |
+| --- | --- | --- |
+| P0.3 and P1.5 | Explicit authenticated decisions, fresh authority checks, expiring approvals, version 3 approval scope, and stale job owner rejection. Device environment and tier survive background updates. | Reissue prior approvals after upgrade. Verify uncertain external results before retrying. |
+| P0.4 | Settings control deadlines for new screenshot captures. | Old screenshots, exports and backups need separate retention review. |
+| P0.2 and P0.6 | Scoped state transactions preserve playbooks and approvals. Restore rejects broken foreign keys. Known-passphrase vault recovery verifies fresh encryption offline. | Historical single-file databases and JSON state require separate migration. |
+| P1.2 | Disable the provider first, then remove its endpoint and OAuth secrets in one vault replacement. | A failed replacement leaves credentials intact. Retry Disconnect after correcting storage. This does not revoke upstream access. |
+| P3.3 | Finding updates retain evidence links. Each reopening gets a new notification identifier. A durable job can repair a missing delivery and skip a recorded success. | A crash after external delivery and before recording success may still send a duplicate. |
+
+### Reproduce the monitoring replay
+
+Run `npm test -- tests/lib/fleet-replay.test.ts --reporter=verbose --silent=false`. The fixture routes 50 synthetic devices through 24 simulated one-minute rounds, two outages per device, a database reopen and a backward clock change. Both SQLite files are on disk. The webhook is mocked. All 1,200 observations retained finding references, 50 incidents resolved, and 100 outage notifications reached the mock. An additional retry case tests duplicate submission and lost delivery state.
+
+One local Mac run measured 45.8 ms at the 95th percentile for routing and persisting a batch of 50 observations. The sample excludes device polling and notification delivery. It gives no production latency guarantee. A sustained real-time run, hardware adapters and a representative false-positive study remain open.
+
+### Isolated Ubuntu validation
+
+The test project upgraded from `2995d42e` through `648b2ea3` to `18083616` (source archive tags). The latter includes changes through `8d58576`. The later monitoring changes in `d16fcef` were exercised locally. For these builds the staging Dockerfile reused Linux AMD64 dependency layers after confirming the lockfile and manifest matched apart from the project name. It restored the current manifests before compiling. Run normal CI from the repository Dockerfile for release validation.
+
+Both candidates passed worker startup, Chromium, token migration, isolated rollback, vault recovery and native module checks. Both pre-upgrade snapshot checksums passed. After replacement, all three services were healthy. Access and liveness returned HTTP 200. Anonymous state, vault and readiness returned 401. The relay remained loopback-only. The persistent instance had zero users, no enabled API token and required first enrollment.
+
+Private distribution remains pending. The validation workflow can run on the review branch. Publication requires a private repository, verified private package and an explicit release request.
+
+
 ## December 12, 2026 · Chat access
 
 After the token milestone in `cfa18ac`, P0.4 now separates new transcripts by user or service identity. Onboarding uses the same scope. Legacy sessions stay unattributed and require Owner access. Shared device records and operator notes remain shared. The local regression suite exercises real SQLite, including denied reads, mutations, stream cancellation and rotation.
