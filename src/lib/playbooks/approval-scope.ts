@@ -8,10 +8,10 @@ function canonical(_key: string, value: unknown): unknown {
   return Object.fromEntries(Object.keys(object).sort().map(key => [key, object[key]]));
 }
 
-export function approvalScope(run: PlaybookRun, device: Pick<Device, "id" | "ip" | "siteId" | "mac" | "autonomyTier">): string {
+export function approvalScope(run: PlaybookRun, device: Pick<Device, "id" | "ip" | "siteId" | "mac" | "autonomyTier" | "environmentLabel">): string {
   const operations = (steps: PlaybookStep[]) => steps.map(({ id, label, operation }) => ({ id, label, operation }));
   return createHash("sha256").update(JSON.stringify({
-    version: 2, id: run.id, playbook: run.playbookId, family: run.family, name: run.name,
+    version: 3, environment: device.environmentLabel ?? "prod", id: run.id, playbook: run.playbookId, family: run.family, name: run.name,
     target: run.deviceId, deviceId: device.id, address: device.ip, mac: device.mac,
     siteId: device.siteId ?? "site.local.default", tier: device.autonomyTier,
     actionClass: run.actionClass, decision: run.policyEvaluation.decision, inputs: run.policyEvaluation.inputs,

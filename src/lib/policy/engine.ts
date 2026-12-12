@@ -89,7 +89,7 @@ function scorePolicyRisk(
       break;
   }
 
-  const envLabel = device.environmentLabel ?? "lab";
+  const envLabel = device.environmentLabel ?? "prod";
   if (envLabel === "prod") add(0.16, "prod-environment");
   else if (envLabel === "staging") add(0.08, "staging-environment");
   else if (envLabel === "dev") add(0.03, "dev-environment");
@@ -144,7 +144,7 @@ function buildPolicyEvaluation(
     inputs: {
       actionClass,
       autonomyTier: device.autonomyTier,
-      environmentLabel: device.environmentLabel ?? "lab",
+      environmentLabel: device.environmentLabel ?? "prod",
       inMaintenanceWindow,
       deviceId: device.id,
       blastRadius: context.blastRadius,
@@ -167,7 +167,7 @@ function matchesRule(rule: PolicyRule, actionClass: ActionClass, device: Device)
     return false;
   }
 
-  const envLabel = device.environmentLabel ?? "lab";
+  const envLabel = device.environmentLabel ?? "prod";
   if (rule.environmentLabels && rule.environmentLabels.length > 0 && !rule.environmentLabels.includes(envLabel)) {
     return false;
   }
@@ -193,7 +193,7 @@ export function evaluatePolicy(
 ): PolicyEvaluation {
   const now = new Date();
   const inWindow = isDeviceInMaintenanceWindow(device.id, windows, now);
-  const envLabel: EnvironmentLabel = device.environmentLabel ?? "lab";
+  const envLabel: EnvironmentLabel = device.environmentLabel ?? "prod";
   const resolvedContext: Required<PolicyContext> = {
     blastRadius: context.blastRadius ?? "single-device",
     criticality: context.criticality ?? "medium",

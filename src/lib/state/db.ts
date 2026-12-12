@@ -2330,6 +2330,8 @@ export function applyStateSchemaAndMigrations(database: Database.Database): void
   database.pragma("journal_mode = WAL");
   database.pragma("foreign_keys = ON");
   createSchema(database);
+  ensureColumn(database, "devices", "environmentLabel",
+    "TEXT NOT NULL DEFAULT 'prod' CHECK (environmentLabel IN ('prod','staging','dev','lab'))");
   // Preserve existing automation access once. Never grant Owner on a missing
   // role after migration, including after a token has been cleared.
   database.transaction(() => {

@@ -86,7 +86,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Device not found" }, { status: 404 });
   }
 
-  if (!runtimeSettings.laneBAllowedEnvironments.includes(device.environmentLabel ?? "lab")) {
+  if (!runtimeSettings.laneBAllowedEnvironments.includes(device.environmentLabel ?? "prod")) {
     return NextResponse.json({ error: "Lane B disallowed for this environment" }, { status: 403 });
   }
 

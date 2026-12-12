@@ -6190,11 +6190,6 @@ export async function buildAdapterSkillTools(
           type: "boolean",
           description: "Infer a category from known identity signals when true.",
         },
-        autonomy_tier: {
-          type: "integer",
-          enum: [1, 2, 3],
-          description: "Optional autonomy tier update.",
-        },
         tags: {
           type: "array",
           items: { type: "string" },
@@ -6378,14 +6373,6 @@ export async function buildAdapterSkillTools(
       if (nextCategory && nextCategory !== device.type) {
         device.type = nextCategory;
         changedFields.push("category");
-      }
-
-      const autonomyTier = typeof args.autonomy_tier === "number"
-        ? clampInt(args.autonomy_tier, 1, 3, device.autonomyTier)
-        : undefined;
-      if (autonomyTier && autonomyTier !== device.autonomyTier) {
-        device.autonomyTier = autonomyTier as Device["autonomyTier"];
-        changedFields.push("autonomyTier");
       }
 
       if (Array.isArray(args.tags)) {

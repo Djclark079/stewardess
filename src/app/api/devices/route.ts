@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { isAuthorized } from "@/lib/auth/guard";
+import { roleHasPermission } from "@/lib/auth/rbac";
+import { getAuthContext, isAuthorized } from "@/lib/auth/guard";
 import { startDeviceAdoption } from "@/lib/adoption/orchestrator";
 import { getDeviceNameValidationError, normalizeDeviceName } from "@/lib/devices/naming";
 import { graphStore } from "@/lib/state/graph";
@@ -16,6 +17,7 @@ const createDeviceSchema = z.object({
   type: z
     .enum(DEVICE_TYPE_VALUES)
     .optional(),
+  environmentLabel: z.enum(["prod", "staging", "dev", "lab"]).optional(),
   autonomyTier: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
 });
 
@@ -50,12 +52,21 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const { autonomyTier, environmentLabel } = payload.data;
+  const auth = getAuthContext(request);
+  if ((autonomyTier !== undefined || environmentLabel !== undefined)
+    && (!auth.role || !roleHasPermission(auth.role, "admin"))) {
+    return NextResponse.json({ error: "Device policy requires administrator access" }, { status: 403 });
+  }
+
   const state = await stateStore.getState();
   const existing = state.devices.find((item) => item.ip === payload.data.ip);
   const now = new Date().toISOString();
 
   const device = {
     id: existing?.id ?? randomUUID(),
+    siteId: existing?.siteId,
+    environmentLabel: environmentLabel ?? existing?.environmentLabel ?? "prod",
     name: normalizedName,
     ip: payload.data.ip,
     type: payload.data.type ?? existing?.type ?? "unknown",
@@ -93,7 +104,7 @@ export async function POST(request: NextRequest) {
     role: existing?.role,
   };
 
-  await stateStore.upsertDevice(device);
+  Object.assign(device, await stateStore.upsertDevice(device, { autonomyTier, environmentLabel }));
   await graphStore.attachDevice(device);
   await stateStore.addAction({
     actor: "user",
@@ -101,6 +112,7 @@ export async function POST(request: NextRequest) {
     message: `Device added/updated: ${device.name} (${device.ip})`,
     context: {
       deviceId: device.id,
+      principal: auth.user?.id ?? auth.serviceId, autonomyTier, environmentLabel,
     },
   });
 

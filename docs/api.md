@@ -105,3 +105,7 @@ Send only the site token using the Authorization Bearer scheme to GET `/api/site
 ## Chat delivery receipts
 
 A chat send can include a UUID `deliveryId`. When the user message is persisted, its metadata contains that ID. Reusing a recorded ID within the same conversation returns 409. After a connection loss, reload the conversation and check for that user receipt before resending. Receipt confirms storage only. Verify pending actions separately.
+
+### Device policy
+
+Only an Admin or Owner can supply `environmentLabel` (prod, staging, dev, lab) or `autonomyTier` (1, 2, 3) on `POST /api/devices` or `PATCH /api/devices/{id}`. Omit both fields for ordinary inventory edits. Existing devices without a classification and newly discovered devices use production safeguards. Review these defaults before enabling automation. After upgrading, issue fresh approvals for pending work. A change to the device environment invalidates prior authorization.

@@ -543,7 +543,7 @@ export default function DeviceDetailPage() {
                 </Badge>
                 <Badge variant="secondary">
                   <Shield className="mr-1 size-3" />
-                  Tier {device.autonomyTier}
+                  Tier {device.autonomyTier} · {device.environmentLabel ?? "prod"}
                 </Badge>
                 <Badge variant={adoptionStatus === "adopted" ? "default" : adoptionStatus === "ignored" ? "outline" : "secondary"}>
                   {adoptionStatus === "adopted" ? "Adopted" : adoptionStatus === "ignored" ? "Ignored" : "Discovered"}

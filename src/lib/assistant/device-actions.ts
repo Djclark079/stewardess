@@ -306,7 +306,7 @@ function summarizeDeviceForIntent(device: Device | null): string {
     ip: device.ip,
     type: device.type,
     autonomyTier: device.autonomyTier,
-    environmentLabel: device.environmentLabel ?? "lab",
+    environmentLabel: device.environmentLabel ?? "prod",
     protocols: device.protocols,
     os: device.os ?? null,
     vendor: device.vendor ?? null,

@@ -136,6 +136,7 @@ function deviceFromRow(row: Record<string, unknown>): Device {
     role: (row.role as string) ?? undefined,
     type: row.type as Device["type"],
     status: row.status as Device["status"],
+    environmentLabel: row.environmentLabel as Device["environmentLabel"],
     autonomyTier: row.autonomyTier as Device["autonomyTier"],
     tags: JSON.parse(row.tags as string) as string[],
     protocols: JSON.parse(row.protocols as string) as string[],
@@ -1953,13 +1954,14 @@ class StateStore {
     });
   }
 
-  async upsertDevice(device: Device): Promise<Device> {
-    this.withDbRecovery("StateStore.upsertDevice", (db) => {
-      db.prepare(`
-        INSERT INTO devices (id, siteId, name, ip, secondaryIps, mac, hostname, vendor, os, role, type, status, autonomyTier, tags, protocols, services, firstSeenAt, lastSeenAt, lastChangedAt, metadata)
-        VALUES (@id, @siteId, @name, @ip, @secondaryIps, @mac, @hostname, @vendor, @os, @role, @type, @status, @autonomyTier, @tags, @protocols, @services, @firstSeenAt, @lastSeenAt, @lastChangedAt, @metadata)
+  async upsertDevice(device: Device, policy: Pick<Partial<Device>, "autonomyTier" | "environmentLabel"> = {}): Promise<Device> {
+    // Background observations may carry stale policy. Only explicit administrative
+    // changes can update these fields on an existing device.
+    return this.withDbRecovery("StateStore.upsertDevice", (db) => {
+      const saved = db.prepare(`
+        INSERT INTO devices (id, siteId, name, ip, secondaryIps, mac, hostname, vendor, os, role, type, status, autonomyTier, environmentLabel, tags, protocols, services, firstSeenAt, lastSeenAt, lastChangedAt, metadata)
+        VALUES (@id, @siteId, @name, @ip, @secondaryIps, @mac, @hostname, @vendor, @os, @role, @type, @status, @autonomyTier, @environmentLabel, @tags, @protocols, @services, @firstSeenAt, @lastSeenAt, @lastChangedAt, @metadata)
         ON CONFLICT(id) DO UPDATE SET
-          siteId = excluded.siteId,
           name = excluded.name,
           ip = excluded.ip,
           secondaryIps = excluded.secondaryIps,
@@ -1970,7 +1972,8 @@ class StateStore {
           role = excluded.role,
           type = excluded.type,
           status = excluded.status,
-          autonomyTier = excluded.autonomyTier,
+          autonomyTier = COALESCE(@newTier, devices.autonomyTier),
+          environmentLabel = COALESCE(@newEnvironment, devices.environmentLabel),
           tags = excluded.tags,
           protocols = excluded.protocols,
           services = excluded.services,
@@ -1978,20 +1981,22 @@ class StateStore {
           lastSeenAt = excluded.lastSeenAt,
           lastChangedAt = excluded.lastChangedAt,
           metadata = excluded.metadata
-      `).run({
+        RETURNING *
+      `).get({
+        newTier: policy.autonomyTier ?? null, newEnvironment: policy.environmentLabel ?? null,
+        environmentLabel: policy.environmentLabel ?? device.environmentLabel ?? "prod",
         id: device.id, siteId: device.siteId ?? "site.local.default", name: device.name, ip: device.ip,
         secondaryIps: JSON.stringify(device.secondaryIps ?? []),
         mac: device.mac ?? null, hostname: device.hostname ?? null,
         vendor: device.vendor ?? null, os: device.os ?? null, role: device.role ?? null,
-        type: device.type, status: device.status, autonomyTier: device.autonomyTier,
+        type: device.type, status: device.status, autonomyTier: policy.autonomyTier ?? device.autonomyTier,
         tags: JSON.stringify(device.tags), protocols: JSON.stringify(device.protocols),
         services: JSON.stringify(device.services), firstSeenAt: device.firstSeenAt,
         lastSeenAt: device.lastSeenAt, lastChangedAt: device.lastChangedAt,
         metadata: JSON.stringify(device.metadata),
       });
+      return deviceFromRow(saved as Record<string, unknown>);
     });
-
-    return device;
   }
 
   async setIncidents(incidents: Incident[]): Promise<void> {

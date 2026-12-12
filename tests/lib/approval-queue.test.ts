@@ -72,3 +72,16 @@ it("rejects edits to an issued request and expires a missing deadline", () => {
   expect(expireStale()).toBe(1);
   expect(stateStore.getPlaybookRunById(run.id)?.status).toBe("denied");
 });
+
+it("preserves device policy across stale observations and invalidates approvals on reclassification", async () => {
+  const { device, run } = fixture("policy-change");
+  expect(device.environmentLabel).toBe("prod");
+  const other = { ...device, id: "env", ip: "192.0.2.2", siteId: "west" };
+  const saved = await stateStore.upsertDevice(other, { environmentLabel: "dev", autonomyTier: 2 });
+  expect(saved.environmentLabel).toBe("dev");
+  const refreshed = await stateStore.upsertDevice({ ...other, siteId: undefined, name: "Observed" });
+  expect(refreshed).toMatchObject({ environmentLabel: "dev", autonomyTier: 2, siteId: "west", name: "Observed" });
+  expect(stateStore.getDeviceById(other.id)).toMatchObject({ environmentLabel: "dev", autonomyTier: 2 });
+  expect(approvalScope(run, device)).not.toBe(approvalScope(run, { ...device, environmentLabel: "dev" }));
+  expect(() => getDb().exec("UPDATE devices SET environmentLabel = 'oops' WHERE id = 'env'")).toThrow();
+});
