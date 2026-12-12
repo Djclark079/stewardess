@@ -45,3 +45,6 @@ next-env.d.ts
 # playwright
 .playwright-cli/
 output/playwright/
+
+# Keep the local security assessment off release branches.
+/docs/stewardess/SECURITY_AUDIT.md

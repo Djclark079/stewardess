@@ -110,4 +110,4 @@ Prioritize the remaining P0 authorization, recovery and evidence gaps, then P1 h
 
 P4.3 begins with [delegated site inventory](../api.md#delegated-site-inventory). Two SQLite sites with overlapping device addresses exercise role projections, global endpoint denial, token expiry, site deletion and revocation. No delegated writes, site-level vaults, partition recovery or cross-site worker isolation are claimed. Global identities retain installation-wide access.
 
-P2.4 updates the UI, package identity, local image and MIT attribution. The P2.1 private review job requires a marked push and verifies a Linux AMD64 digest. Local workflow syntax checks do not establish that the hosted job or registry verification succeeded.
+P2.4 updates the UI, package identity, local image and MIT attribution. The P2.1 private review job requires a private repository, a verified existing private package and a marked push and verifies a Linux AMD64 digest. Local workflow syntax checks do not establish that the hosted job or registry verification succeeded.
