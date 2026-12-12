@@ -149,13 +149,13 @@ async function unlock(): Promise<boolean> {
   }
 }
 
-function updateSecret(name: string, value?: string): Promise<void> {
+function updateSecrets(change: (secrets: Record<string, string>) => number): Promise<number> {
   return serialize(async () => {
     if (!await unlock() || !runtime.state) throw new Error("Vault is unavailable. Check recovery status.");
     const { key, payload } = runtime.state;
     const secrets = { ...payload.secrets };
-    if (value === undefined) delete secrets[name];
-    else Object.defineProperty(secrets, name, { value, enumerable: true, configurable: true });
+    const count = change(secrets);
+    if (!count) return 0;
 
     const next = { ...payload, secrets, updatedAt: new Date().toISOString() };
     const temporary = vaultDataFile + "." + randomBytes(16).toString("hex");
@@ -165,6 +165,7 @@ function updateSecret(name: string, value?: string): Promise<void> {
       });
       await rename(temporary, vaultDataFile);
       runtime.state.payload = next;
+      return count;
     } finally {
       await unlink(temporary).catch(() => {});
     }
@@ -184,8 +185,22 @@ export const vault = {
   ensureUnlocked(): Promise<boolean> {
     return serialize(unlock);
   },
-  setSecret: (key: string, value: string) => updateSecret(key, value),
-  deleteSecret: (key: string) => updateSecret(key),
+  async setSecret(key: string, value: string): Promise<void> {
+    await updateSecrets(secrets => {
+      Object.defineProperty(secrets, key, { value, enumerable: true, configurable: true });
+      return 1;
+    });
+  },
+  async deleteSecret(key: string): Promise<void> {
+    await this.deleteMatchingSecrets(name => name === key);
+  },
+  deleteMatchingSecrets(matches: (name: string) => boolean): Promise<number> {
+    return updateSecrets(secrets => {
+      const names = Object.keys(secrets).filter(matches);
+      for (const name of names) delete secrets[name];
+      return names.length;
+    });
+  },
   async getSecret(key: string): Promise<string | undefined> {
     if (!await this.ensureUnlocked()) return undefined;
     const secrets = runtime.state?.payload.secrets;

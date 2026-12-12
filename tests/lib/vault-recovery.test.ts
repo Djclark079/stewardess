@@ -48,6 +48,26 @@ afterEach(async () => {
 });
 
 describe("vault recovery", () => {
+  it("commits a batch deletion as one replacement and preserves all credentials on failure", async () => {
+    const vault = await freshVault("batch");
+    await vault.setSecret("a.access", "first");
+    await vault.setSecret("a.refresh", "second");
+    await vault.setSecret("b.access", "third");
+    const file = path.join(fixture.dir, "vault.enc.json");
+    const before = await readFile(file);
+    const remove = () => vault.deleteMatchingSecrets(name => name.startsWith("a."));
+    fixture.failWrite = true;
+    await expect(remove()).rejects.toThrow();
+    expect(await readFile(file)).toEqual(before);
+    expect(await vault.listSecretKeys()).toEqual(["a.access", "a.refresh", "b.access"]);
+    fixture.failWrite = false;
+    expect(await remove()).toBe(2);
+    expect(await remove()).toBe(0);
+    await cp(fixture.dir, path.join(root, "after"), { recursive: true });
+    const restored = await freshVault("after");
+    expect(await restored.listSecretKeys()).toEqual(["b.access"]);
+  });
+
   it("restores a copied vault with the independent key and serializes changes", async () => {
     const vault = await freshVault("first");
     await Promise.all([vault.setSecret("a", "alpha"), vault.setSecret("b", "beta")]);

@@ -1,8 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { isAuthorized } from "@/lib/auth/guard";
-import { providerKeyRef, serializeProviderWrite } from "@/lib/llm/provider-key";
-import { getProviderConfig } from "@/lib/llm/config";
+import { serializeProviderWrite } from "@/lib/llm/provider-key";
 import { invalidateProviderModels } from "@/lib/llm/models";
 import { getProviderMeta } from "@/lib/llm/registry";
 import { vault } from "@/lib/security/vault";
@@ -41,41 +40,32 @@ async function disconnect(request: NextRequest) {
   if (!getProviderMeta(provider)) return NextResponse.json({ error: "Unknown provider." }, { status: 400 });
   if (!await vault.ensureUnlocked()) return NextResponse.json({ error: "Vault locked." }, { status: 409 });
 
-  // Delete all known vault secrets for this provider
-  const secretPrefixes = [
-    providerKeyRef(provider, (await getProviderConfig(provider))?.baseUrl),
-    `llm.api.${provider}.key`,
-    `llm.oauth.${provider}.access_token`,
-    `llm.oauth.${provider}.refresh_token`,
-    `llm.oauth.${provider}.expires_at`,
-    `llm.oauth.${provider}.account_id`,
-    `llm.oauth.${provider}.client_id`,
-    `llm.oauth.${provider}.client_secret`,
-  ];
-
-  let deletedCount = 0;
-  for (const key of secretPrefixes) {
-    try {
-      const existing = await vault.getSecret(key);
-      if (existing) {
-        await vault.deleteSecret(key);
-        deletedCount++;
-      }
-    } catch {
-      return NextResponse.json({ error: "Could not remove all provider credentials." }, { status: 500 });
-    }
+  // Disable before the vault write. If deletion fails, retry against the
+  // disabled configuration without exposing a partially deleted token set.
+  try {
+    stateStore.updateProviderConfigs(configs => {
+      const config = configs.find(c => c.provider === provider);
+      if (config) config.enabled = false;
+      return configs;
+    });
+  } catch {
+    return NextResponse.json({ error: "Could not disable provider. Credentials unchanged." }, { status: 500 });
+  }
+  invalidateProviderModels(provider);
+  const api = `llm.api.${provider}.key`;
+  const oauth = `llm.oauth.${provider}.`;
+  let deletedCount: number;
+  try {
+    deletedCount = await vault.deleteMatchingSecrets(name =>
+      name === api || name.startsWith(api + ".") || name.startsWith(oauth));
+  } catch {
+    await stateStore.addAction({
+      actor: "user", kind: "auth", message: `Disabled provider ${provider}. Credential removal pending.`,
+      context: { provider, cleanupPending: true },
+    });
+    return NextResponse.json({ error: "Provider disabled. Credentials retained. Retry Disconnect." }, { status: 500 });
   }
 
-  // Disable the provider config
-  stateStore.updateProviderConfigs((configs) => {
-    const idx = configs.findIndex((c) => c.provider === provider);
-    if (idx >= 0) {
-      configs[idx].enabled = false;
-    }
-    return configs;
-  });
-
-  invalidateProviderModels(provider);
   await stateStore.addAction({
     actor: "user",
     kind: "auth",
