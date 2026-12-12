@@ -141,8 +141,8 @@ export const defaultPolicyRules = (): PolicyRule[] => {
     },
     {
       id: "default:prod-deny-high",
-      name: "Production – Deny high risk outside windows",
-      description: "Production devices deny Class D actions unless during a maintenance window.",
+      name: "Production – Deny high risk",
+      description: "Production devices deny Class D actions even during maintenance windows.",
       actionClasses: ["D"],
       environmentLabels: ["prod"],
       decision: "DENY",
@@ -373,6 +373,7 @@ export function ensureDefaults(db: Database.Database): void {
     ensureMeta.run("runtime.llmDiscoveryLimit", String(runtimeDefaults.llmDiscoveryLimit));
     ensureMeta.run("runtime.incrementalFingerprintTargets", String(runtimeDefaults.incrementalFingerprintTargets));
     ensureMeta.run("runtime.deepFingerprintTargets", String(runtimeDefaults.deepFingerprintTargets));
+    ensureMeta.run("runtime.discoveryEnabled", String(runtimeDefaults.discoveryEnabled));
     ensureMeta.run("runtime.enableMdnsDiscovery", String(runtimeDefaults.enableMdnsDiscovery));
     ensureMeta.run("runtime.enableSsdpDiscovery", String(runtimeDefaults.enableSsdpDiscovery));
     ensureMeta.run("runtime.enableSnmpProbe", String(runtimeDefaults.enableSnmpProbe));

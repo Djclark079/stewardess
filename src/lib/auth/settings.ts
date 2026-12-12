@@ -14,6 +14,7 @@ export async function getAuthSettingsWithSecretFlags(): Promise<AuthSettings> {
 
   return {
     ...settings,
+    mode: settings.mode === "open" ? "hybrid" : settings.mode,
     oidc: {
       ...settings.oidc,
       clientSecretConfigured: Boolean(oidcSecret),

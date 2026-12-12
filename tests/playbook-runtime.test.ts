@@ -16,11 +16,14 @@ vi.mock("@/lib/state/store", () => ({
       quarantineThresholdWindowMs: 60_000,
       quarantineThresholdCount: 3,
     })),
+    getPolicyRules: vi.fn(() => []),
+    getMaintenanceWindows: vi.fn(() => []),
     getPlaybookRuns: vi.fn(() => []),
   },
 }));
 
 import { executeOperationWithGates } from "@/lib/adapters/execution-kernel";
+import { approvalScope } from "@/lib/playbooks/approval-scope";
 import { executePlaybook } from "@/lib/playbooks/runtime";
 
 const now = "2026-03-18T19:00:00.000Z";
@@ -111,6 +114,22 @@ describe("executePlaybook wait checkpoints", () => {
     vi.mocked(executeOperationWithGates).mockReset();
   });
 
+  it("blocks stale auto-approval, changed operations, target changes and explicit denies before dispatch", async () => {
+    const run = buildRun();
+    expect((await executePlaybook(run, device)).status).toBe("denied");
+    run.policyEvaluation.decision = "REQUIRE_APPROVAL";
+    run.approvedAt = now;
+    run.approvedBy = "fixture-owner";
+    run.evidence.preSnapshot = { approvalScope: approvalScope(run, device) };
+    expect((await executePlaybook(run, { ...device, ip: "192.0.2.4" })).status).toBe("denied");
+    run.steps[0].operation.timeoutMs = 10;
+    expect((await executePlaybook(run, device)).status).toBe("denied");
+    run.policyEvaluation.decision = "DENY";
+    run.evidence.preSnapshot = { approvalScope: approvalScope(run, device) };
+    expect((await executePlaybook(run, device)).status).toBe("denied");
+    expect(executeOperationWithGates).not.toHaveBeenCalled();
+  });
+
   it("persists a waiting state and resumes to completion", async () => {
     vi.mocked(executeOperationWithGates)
       .mockResolvedValueOnce({
@@ -140,7 +159,12 @@ describe("executePlaybook wait checkpoints", () => {
         completedAt: now,
       });
 
-    const waitingRun = await executePlaybook(buildRun(), device);
+    const approved = buildRun();
+    approved.policyEvaluation.decision = "REQUIRE_APPROVAL";
+    approved.approvedAt = now;
+    approved.approvedBy = "fixture-owner";
+    approved.evidence.preSnapshot = { approvalScope: approvalScope(approved, device) };
+    const waitingRun = await executePlaybook(approved, device);
     expect(waitingRun.status).toBe("waiting");
     expect(waitingRun.evidence.waiting?.label).toBe("Wait for GitLab background migrations");
     expect(waitingRun.steps[0]?.status).toBe("waiting");

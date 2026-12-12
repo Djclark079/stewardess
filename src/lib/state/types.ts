@@ -1371,6 +1371,8 @@ export interface ProviderConfig {
   oauthScopes?: string[];
   baseUrl?: string;
   extraHeaders?: Record<string, string>;
+  temperatureMode?: "auto" | "omit" | "send";
+  apiStyle?: "chat" | "responses";
   updatedAt?: string;
 }
 
@@ -1446,6 +1448,7 @@ export interface RuntimeSettings {
   llmDiscoveryLimit: number;
   incrementalFingerprintTargets: number;
   deepFingerprintTargets: number;
+  discoveryEnabled: boolean;
   enableMdnsDiscovery: boolean;
   enableSsdpDiscovery: boolean;
   enableSnmpProbe: boolean;

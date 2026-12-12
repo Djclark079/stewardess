@@ -1,4 +1,6 @@
 FROM node:22-bookworm-slim AS deps
+# Fail before installing native modules if a direct build uses the Mac host platform.
+RUN test "$(dpkg --print-architecture)" = amd64 || { echo "Build with --platform linux/amd64" >&2; exit 1; }
 WORKDIR /app
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 COPY package*.json ./
@@ -13,7 +15,8 @@ FROM node:22-bookworm-slim AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-RUN npm run build
+ARG BUILD_HEAP_MB=4096
+RUN NODE_OPTIONS="--max-old-space-size=${BUILD_HEAP_MB}" npm run build
 
 FROM node:22-bookworm-slim AS runner
 WORKDIR /app

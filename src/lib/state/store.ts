@@ -233,6 +233,8 @@ function providerConfigFromRow(row: Record<string, unknown>): ProviderConfig {
   if (row.oauthTokenUrl) config.oauthTokenUrl = row.oauthTokenUrl as string;
   if (row.oauthScopes) config.oauthScopes = JSON.parse(row.oauthScopes as string) as string[];
   if (row.baseUrl) config.baseUrl = row.baseUrl as string;
+  if (row.temperatureMode === "omit" || row.temperatureMode === "send" || row.temperatureMode === "auto") config.temperatureMode = row.temperatureMode;
+  if (row.apiStyle === "chat" || row.apiStyle === "responses") config.apiStyle = row.apiStyle;
   if (row.extraHeaders) config.extraHeaders = JSON.parse(row.extraHeaders as string) as Record<string, string>;
   return config;
 }
@@ -1181,6 +1183,7 @@ class StateStore {
         defaults.deepFingerprintTargets,
         asPositiveInt(raw.deepFingerprintTargets, defaults.deepFingerprintTargets),
       ),
+      discoveryEnabled: asBool(raw.discoveryEnabled, defaults.discoveryEnabled),
       enableMdnsDiscovery: asBool(raw.enableMdnsDiscovery, defaults.enableMdnsDiscovery),
       enableSsdpDiscovery: asBool(raw.enableSsdpDiscovery, defaults.enableSsdpDiscovery),
       enableSnmpProbe: asBool(raw.enableSnmpProbe, defaults.enableSnmpProbe),
@@ -1526,6 +1529,7 @@ class StateStore {
       llmDiscoveryLimit: map.get("runtime.llmDiscoveryLimit"),
       incrementalFingerprintTargets: map.get("runtime.incrementalFingerprintTargets"),
       deepFingerprintTargets: map.get("runtime.deepFingerprintTargets"),
+      discoveryEnabled: map.get("runtime.discoveryEnabled"),
       enableMdnsDiscovery: map.get("runtime.enableMdnsDiscovery"),
       enableSsdpDiscovery: map.get("runtime.enableSsdpDiscovery"),
       enableSnmpProbe: map.get("runtime.enableSnmpProbe"),
@@ -1857,6 +1861,7 @@ class StateStore {
       db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.llmDiscoveryLimit', ?)").run(String(state.runtimeSettings.llmDiscoveryLimit));
       db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.incrementalFingerprintTargets', ?)").run(String(state.runtimeSettings.incrementalFingerprintTargets));
       db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.deepFingerprintTargets', ?)").run(String(state.runtimeSettings.deepFingerprintTargets));
+      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.discoveryEnabled', ?)").run(state.runtimeSettings.discoveryEnabled ? "true" : "false");
       db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.enableMdnsDiscovery', ?)").run(state.runtimeSettings.enableMdnsDiscovery ? "true" : "false");
       db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.enableSsdpDiscovery', ?)").run(state.runtimeSettings.enableSsdpDiscovery ? "true" : "false");
       db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.enableSnmpProbe', ?)").run(state.runtimeSettings.enableSnmpProbe ? "true" : "false");
@@ -2061,8 +2066,8 @@ class StateStore {
       // Provider configs
       db.prepare("DELETE FROM provider_configs").run();
       const insertProvider = db.prepare(`
-        INSERT INTO provider_configs (provider, enabled, model, oauthTokenSecret, oauthAuthUrl, oauthTokenUrl, oauthScopes, baseUrl, extraHeaders, updatedAt)
-        VALUES (@provider, @enabled, @model, @oauthTokenSecret, @oauthAuthUrl, @oauthTokenUrl, @oauthScopes, @baseUrl, @extraHeaders, @updatedAt)
+        INSERT INTO provider_configs (provider, enabled, model, oauthTokenSecret, oauthAuthUrl, oauthTokenUrl, oauthScopes, baseUrl, extraHeaders, temperatureMode, apiStyle, updatedAt)
+        VALUES (@provider, @enabled, @model, @oauthTokenSecret, @oauthAuthUrl, @oauthTokenUrl, @oauthScopes, @baseUrl, @extraHeaders, @temperatureMode, @apiStyle, @updatedAt)
       `);
       for (const p of state.providerConfigs) {
         insertProvider.run({
@@ -2071,6 +2076,7 @@ class StateStore {
           oauthAuthUrl: p.oauthAuthUrl ?? null, oauthTokenUrl: p.oauthTokenUrl ?? null,
           oauthScopes: p.oauthScopes ? JSON.stringify(p.oauthScopes) : null,
           baseUrl: p.baseUrl ?? null,
+          temperatureMode: p.temperatureMode ?? null, apiStyle: p.apiStyle ?? null,
           extraHeaders: p.extraHeaders ? JSON.stringify(p.extraHeaders) : null,
           updatedAt: p.updatedAt ?? new Date().toISOString(),
         });
@@ -2621,14 +2627,15 @@ class StateStore {
   async setProviderConfig(config: ProviderConfig): Promise<void> {
     this.withDbRecovery("StateStore.setProviderConfig", (db) => {
       db.prepare(`
-        INSERT OR REPLACE INTO provider_configs (provider, enabled, model, oauthTokenSecret, oauthAuthUrl, oauthTokenUrl, oauthScopes, baseUrl, extraHeaders, updatedAt)
-        VALUES (@provider, @enabled, @model, @oauthTokenSecret, @oauthAuthUrl, @oauthTokenUrl, @oauthScopes, @baseUrl, @extraHeaders, @updatedAt)
+        INSERT OR REPLACE INTO provider_configs (provider, enabled, model, oauthTokenSecret, oauthAuthUrl, oauthTokenUrl, oauthScopes, baseUrl, extraHeaders, temperatureMode, apiStyle, updatedAt)
+        VALUES (@provider, @enabled, @model, @oauthTokenSecret, @oauthAuthUrl, @oauthTokenUrl, @oauthScopes, @baseUrl, @extraHeaders, @temperatureMode, @apiStyle, @updatedAt)
       `).run({
         provider: config.provider, enabled: config.enabled ? 1 : 0, model: config.model,
         oauthTokenSecret: config.oauthTokenSecret ?? null,
         oauthAuthUrl: config.oauthAuthUrl ?? null, oauthTokenUrl: config.oauthTokenUrl ?? null,
         oauthScopes: config.oauthScopes ? JSON.stringify(config.oauthScopes) : null,
         baseUrl: config.baseUrl ?? null,
+        temperatureMode: config.temperatureMode ?? null, apiStyle: config.apiStyle ?? null,
         extraHeaders: config.extraHeaders ? JSON.stringify(config.extraHeaders) : null,
         updatedAt: config.updatedAt ?? new Date().toISOString(),
       });
@@ -3162,6 +3169,7 @@ class StateStore {
         put.run("runtime.llmDiscoveryLimit", String(normalized.llmDiscoveryLimit));
         put.run("runtime.incrementalFingerprintTargets", String(normalized.incrementalFingerprintTargets));
         put.run("runtime.deepFingerprintTargets", String(normalized.deepFingerprintTargets));
+        put.run("runtime.discoveryEnabled", String(normalized.discoveryEnabled));
         put.run("runtime.enableMdnsDiscovery", String(normalized.enableMdnsDiscovery));
         put.run("runtime.enableSsdpDiscovery", String(normalized.enableSsdpDiscovery));
         put.run("runtime.enableSnmpProbe", String(normalized.enableSnmpProbe));
@@ -3800,6 +3808,17 @@ class StateStore {
       const row = db.prepare("SELECT * FROM playbook_runs WHERE id = ?").get(id) as Record<string, unknown> | undefined;
       return row ? playbookRunFromRow(row) : undefined;
     });
+  }
+
+  transitionPendingApproval(previous: PlaybookRun, next: PlaybookRun): boolean {
+    return this.withDbRecovery("StateStore.transitionPendingApproval", db => db.transaction(() => {
+      const current = this.getPlaybookRunById(previous.id);
+      if (!current || current.status !== "pending_approval" || next.id !== previous.id
+        || JSON.stringify(current) !== JSON.stringify(previous)) return false;
+      if (next.status === "approved" && (!current.expiresAt || !(Date.parse(current.expiresAt) > Date.now()))) return false;
+      this.upsertPlaybookRun(next);
+      return true;
+    }).immediate());
   }
 
   upsertPlaybookRun(run: PlaybookRun): void {

@@ -708,7 +708,7 @@ async function renderPageWithPlaywright(url: string, timeoutMs: number): Promise
   try {
     browser = await playwright.chromium.launch({ headless: true });
     const context = await browser.newContext({
-      ignoreHTTPSErrors: true,
+      ignoreHTTPSErrors: false,
       userAgent: DEFAULT_USER_AGENT,
     });
     const page = await context.newPage();

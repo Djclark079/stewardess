@@ -1,3 +1,5 @@
+import { approvalScope } from "@/lib/playbooks/approval-scope";
+import { evaluatePolicy } from "@/lib/policy/engine";
 import { computeDeviceStateHash, executeOperationWithGates } from "@/lib/adapters/execution-kernel";
 import { getMissingCredentialProtocolsForPlaybook } from "@/lib/adoption/playbook-credentials";
 import { stateStore } from "@/lib/state/store";
@@ -328,6 +330,18 @@ export async function executePlaybook(
   device: Device,
   params: Record<string, string> = {},
 ): Promise<PlaybookRun> {
+  const decision = evaluatePolicy(run.actionClass, device, stateStore.getPolicyRules(),
+    stateStore.getMaintenanceWindows(), run.policyEvaluation.inputs);
+  const manual = decision.decision === "REQUIRE_APPROVAL" || run.policyEvaluation.decision === "REQUIRE_APPROVAL";
+  const scoped = run.evidence.preSnapshot?.approvalScope;
+  if (device.id !== run.deviceId || run.policyEvaluation.decision === "DENY" || decision.decision === "DENY"
+    || ((manual || scoped !== undefined) && (!run.approvedAt || !run.approvedBy
+      || scoped !== approvalScope(run, device) || Object.keys(params).length > 0))) {
+    return {
+      ...run, status: "denied", deniedAt: new Date().toISOString(), deniedBy: "system",
+      denialReason: "Policy or approved operation scope changed. Request a new evaluation.",
+    };
+  }
   const requiredProtocols = Array.from(
     new Set(
       run.steps

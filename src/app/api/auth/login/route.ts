@@ -56,9 +56,9 @@ export async function POST(request: NextRequest) {
           defaultRole: authSettings.ldap.defaultRole,
         });
       }
-    } catch (error) {
+    } catch {
       return NextResponse.json(
-        { error: error instanceof Error ? error.message : "LDAP authentication failed." },
+        { error: "LDAP authentication failed." },
         { status: 401 },
       );
     }

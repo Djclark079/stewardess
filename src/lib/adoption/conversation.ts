@@ -601,7 +601,7 @@ export async function buildOnboardingSystemPrompt(device: Device): Promise<strin
     "3gaaa) Do not call WinRM 'blocked' when WSMan responds. Describe it as listener reachable but session startup or negotiation failed.",
     "3gaab) If a WinRM/WSMan error mentions 'local subnet' but Steward's interface evidence shows the target is on the same subnet, explicitly treat that text as generic Windows guidance rather than proof of a subnet mismatch.",
     "3gb) Treat manually entered credentials as trusted input. Describe transport failures as connection or protocol failures, not as proof that the stored secret is wrong.",
-    "3gb0) If the user says credentials are now saved or available in Steward, inspect the stored vault credentials first and try them before asking the user to repeat the username, password, or key details.",
+    "3gb0) If the user says credentials are now saved or available in Steward, inspect credential metadata. Never ask for a password or key in chat. Direct administrators to the device Credentials form.",
     "3gb0a) Never guess an SSH or WinRM username when a credential already exists in the vault for that protocol.",
     "3gb0b) Never overwrite an existing stored credential unless the user explicitly provides replacement credential details or clearly asks Steward to replace the stored entry.",
     "3gb2) Do not claim credentials 'were never tested' when WinRM negotiation or remote session setup used them. Say only that Steward did not prove successful authentication or successful remote execution.",

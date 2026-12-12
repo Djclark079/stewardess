@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import path from "node:path";
-import { existsSync, mkdirSync, renameSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 
 type PathModule = Pick<typeof path.posix, "join" | "resolve" | "sep">;
 
@@ -56,11 +56,11 @@ export function resolveDataDirForCwd(cwdInput: string): string {
 const DATA_DIR = resolveDataDirForCwd(process.cwd());
 const STATE_DB_PATH = path.join(DATA_DIR, "steward_state.db");
 const AUDIT_DB_PATH = path.join(DATA_DIR, "steward_audit.db");
-const CORRUPT_ARCHIVE_DIR = path.join(DATA_DIR, "corrupt-db");
+
 
 let stateDb: Database.Database | null = null;
 let auditDb: Database.Database | null = null;
-let recovering = false;
+
 
 function hasColumn(database: Database.Database, table: string, column: string): boolean {
   const rows = database.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
@@ -2300,6 +2300,8 @@ export function applyStateSchemaAndMigrations(database: Database.Database): void
   database.pragma("foreign_keys = ON");
   createSchema(database);
   migrateProviderConfigSchema(database);
+  ensureColumn(database, "provider_configs", "temperatureMode", "TEXT");
+  ensureColumn(database, "provider_configs", "apiStyle", "TEXT");
   migrateReleaseStateSchema(database);
   migrateLegacyWorkloadArchitecture(database);
   migrateCompletedOnboardingDraftCleanup(database);
@@ -2481,79 +2483,20 @@ export function closeOpenDatabases(): void {
   closeAuditDbQuietly();
 }
 
-function moveIfExists(sourcePath: string, targetPath: string): void {
-  if (!existsSync(sourcePath)) return;
-  try {
-    renameSync(sourcePath, targetPath);
-  } catch (error) {
-    console.error(`[state-db] Could not archive ${sourcePath}`, error);
-  }
-}
-
+// A blank replacement could reopen enrollment or lose the approval history.
+// Preserve the database and WAL for an operator-controlled offline restore.
 export function recoverCorruptDatabase(error: unknown, context: string): boolean {
-  if (!isSqliteCorruptionError(error)) {
-    return false;
+  if (isSqliteCorruptionError(error)) {
+    closeOpenDatabases();
+    console.error(`[state-db] Corruption in ${context}. Stop the service and restore a verified backup.`);
   }
-
-  if (recovering) {
-    return true;
-  }
-
-  recovering = true;
-  try {
-    closeDbQuietly();
-    closeAuditDbQuietly();
-    mkdirSync(CORRUPT_ARCHIVE_DIR, { recursive: true });
-
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const stateBase = path.join(CORRUPT_ARCHIVE_DIR, `steward-state-${stamp}`);
-
-    moveIfExists(STATE_DB_PATH, `${stateBase}.db`);
-    moveIfExists(`${STATE_DB_PATH}-wal`, `${stateBase}.db-wal`);
-    moveIfExists(`${STATE_DB_PATH}-shm`, `${stateBase}.db-shm`);
-
-    // Recreate an empty database + schema immediately.
-    getDb();
-
-    console.error(`[state-db] Recovered from SQLite corruption in ${context}. Archived files at ${stateBase}.*`);
-    return true;
-  } catch (recoveryError) {
-    console.error("[state-db] Failed to recover corrupt SQLite database", recoveryError);
-    throw recoveryError;
-  } finally {
-    recovering = false;
-  }
+  return false;
 }
 
 export function recoverCorruptAuditDatabase(error: unknown, context: string): boolean {
-  if (!isSqliteCorruptionError(error)) {
-    return false;
-  }
-
-  if (recovering) {
-    return true;
-  }
-
-  recovering = true;
-  try {
+  if (isSqliteCorruptionError(error)) {
     closeAuditDbQuietly();
-    mkdirSync(CORRUPT_ARCHIVE_DIR, { recursive: true });
-
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const auditBase = path.join(CORRUPT_ARCHIVE_DIR, `steward-audit-${stamp}`);
-
-    moveIfExists(AUDIT_DB_PATH, `${auditBase}.db`);
-    moveIfExists(`${AUDIT_DB_PATH}-wal`, `${auditBase}.db-wal`);
-    moveIfExists(`${AUDIT_DB_PATH}-shm`, `${auditBase}.db-shm`);
-
-    getAuditDb();
-
-    console.error(`[audit-db] Recovered from SQLite corruption in ${context}. Archived files at ${auditBase}.*`);
-    return true;
-  } catch (recoveryError) {
-    console.error("[audit-db] Failed to recover corrupt SQLite database", recoveryError);
-    throw recoveryError;
-  } finally {
-    recovering = false;
+    console.error(`[audit-db] Corruption in ${context}. Stop the service and restore a verified backup.`);
   }
+  return false;
 }

@@ -60,7 +60,7 @@ export const buildStewardSystemPrompt = (context: AssistantContext): string => {
     "Steward supports persistent device-scoped widgets such as dashboards, remotes, and control panels.",
     "Device widgets can expose first-class controls that Steward can inspect and execute without scraping the DOM.",
     "For device identity, settings, onboarding profile selection, or access-method selection updates (name, category, tags, autonomy, operator notes, selected_profile_ids, selected_access_method_keys), use steward_manage_device instead of free-form prose.",
-    "For device-scoped credential persistence, use steward_manage_credentials instead of telling the user to save secrets manually.",
+    "Use steward_manage_credentials only to list redacted metadata. For changes, direct an administrator to the device Credentials form. Never request, echo or pass a secret through chat or tool arguments.",
     "Do not treat a stored or manually marked credential as proof that live auth works. Only claim auth is working after a successful broker-backed operation or an explicit network verifier confirms it.",
     "When the user wants to operate an existing widget, press a widget button, toggle a widget setting, or inspect what a widget can do, use steward_control_widget.",
     "When the user wants a recurring action, use steward_manage_automation to create or update a device automation. Widget controls are the current first-class source, but do not frame automations as widget-only.",

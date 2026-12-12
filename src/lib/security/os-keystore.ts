@@ -3,13 +3,14 @@
  *
  * - Windows: DPAPI via PowerShell (no native modules needed)
  * - macOS:   Keychain via `security` CLI
- * - Fallback: machine-derived key via scrypt (Linux / WSL / unsupported)
+ * - Linux: mounted wrapping key, with legacy read compatibility.
  */
 
 import { createHash, scrypt as scryptCb } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import os from "node:os";
+import { wrapLinuxKey, unwrapLinuxKey } from "./linux-key";
 
 const execFileAsync = promisify(execFile);
 const scryptAsync = promisify(scryptCb);
@@ -190,7 +191,7 @@ export async function protectKey(key: Buffer, scope?: string): Promise<Buffer> {
     case "darwin":
       return macProtect(key, scope);
     default:
-      return fallbackProtect(key);
+      return wrapLinuxKey(key);
   }
 }
 
@@ -201,17 +202,17 @@ export async function unprotectKey(blob: Buffer, scope?: string): Promise<Buffer
     case "darwin":
       return macUnprotect(blob, scope);
     default:
-      return fallbackUnprotect(blob);
+      return blob.length === 32 ? fallbackUnprotect(blob) : unwrapLinuxKey(blob);
   }
 }
 
-export function platformName(): string {
+export function platformName(legacy = false): string {
   switch (process.platform) {
     case "win32":
       return "Windows DPAPI";
     case "darwin":
       return "macOS Keychain";
     default:
-      return "machine-derived key";
+      return legacy ? "Legacy machine-derived key" : "Mounted AES-256 wrapping key";
   }
 }

@@ -69,6 +69,9 @@ export async function GET(request: NextRequest) {
       context: { provider, stateId: state.id },
     });
 
+    if (request.headers.get("accept") === "application/json") {
+      return NextResponse.json({ authorizeUrl }, { headers: { "Cache-Control": "no-store" } });
+    }
     return NextResponse.redirect(authorizeUrl);
   } catch (error) {
     return NextResponse.json(

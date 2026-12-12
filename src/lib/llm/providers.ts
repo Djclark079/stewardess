@@ -19,6 +19,7 @@ import {
   loadAnthropicOAuthSession,
   refreshStoredAnthropicAccessToken,
 } from "@/lib/llm/anthropic-oauth";
+import { savedProviderKey } from "@/lib/llm/provider-key";
 import { getProviderConfig } from "@/lib/llm/config";
 import {
   modelSupportsTemperature,
@@ -201,7 +202,7 @@ const resolveCredential = async (provider: LLMProvider): Promise<string | undefi
   if (!config) return undefined;
 
   // 1. API key stored in vault (manual entry or created via OAuth)
-  const apiKeySecret = await vault.getSecret(`llm.api.${provider}.key`);
+  const apiKeySecret = await savedProviderKey(provider, config?.baseUrl);
   if (apiKeySecret) return apiKeySecret;
 
   // 2. OAuth access token from vault
@@ -217,8 +218,9 @@ function withModelCapabilityGuards(
   provider: LLMProvider,
   modelId: string,
   model: LanguageModelV3,
+  temperatureMode: "auto" | "omit" | "send" = "auto",
 ): LanguageModelV3 {
-  if (modelSupportsTemperature(provider, modelId)) {
+  if (temperatureMode === "send" || (temperatureMode === "auto" && modelSupportsTemperature(provider, modelId))) {
     return model;
   }
 
@@ -250,17 +252,23 @@ const buildOpenAICompatible = async (
 ): Promise<LanguageModelV3> => {
   const config = await getProviderConfig(provider);
   const meta = getProviderMeta(provider);
-  const token = await resolveCredential(provider);
+  const token = await savedProviderKey(provider, config?.baseUrl)
+    ?? (config?.oauthTokenSecret ? await vault.getSecret(config.oauthTokenSecret) : undefined);
 
   const client = createOpenAI({
     name: provider,
     apiKey: token || "no-key",
     baseURL: config?.baseUrl ?? meta?.defaultBaseUrl,
     headers: config?.extraHeaders,
+    fetch: async (url, init) => {
+      const headers = new Headers(init?.headers);
+      if (!token) headers.delete("authorization");
+      return fetch(url, { ...init, headers, redirect: "error" });
+    },
   });
 
-  // Use .chat() to explicitly use Chat Completions API (not Responses API)
-  return withModelCapabilityGuards(provider, model, client.chat(model));
+  const selected = config?.apiStyle === "responses" ? client.responses(model) : client.chat(model);
+  return withModelCapabilityGuards(provider, model, selected, config?.temperatureMode);
 };
 
 // ---------------------------------------------------------------------------

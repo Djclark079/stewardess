@@ -1,0 +1,80 @@
+import { NextRequest } from "next/server";
+import { expect, it, vi } from "vitest";
+import { permissionForApiRoute, roleHasPermission } from "@/lib/auth/rbac";
+import { GET as health } from "@/app/api/health/route";
+import { GET as ready } from "@/app/api/ready/route";
+import { POST as run } from "@/app/api/agent/run/route";
+
+const fixture = vi.hoisted(() => ({
+  authorized: false, unlocked: false, stalled: 0,
+  start: vi.fn(), schedule: vi.fn(), query: vi.fn(),
+}));
+vi.mock("@/lib/auth/guard", () => ({
+  getAuthContext: () => ({ authorized: fixture.authorized, status: 401 }),
+  isAuthorized: () => fixture.authorized,
+}));
+vi.mock("@/lib/state/db", () => {
+  const connect = () => ({ prepare: () => ({ get: fixture.query }) });
+  return { getDb: connect, getAuditDb: connect };
+});
+vi.mock("@/lib/security/vault", () => ({
+  vault: { isInitialized: () => true, ensureUnlocked: () => fixture.unlocked },
+}));
+vi.mock("@/lib/state/store", () => ({
+  stateStore: {
+    getRuntimeSettings: () => ({ discoveryEnabled: false }),
+    getControlPlaneHealth: () => ({ summary: { longRunningProcessing: fixture.stalled }, leases: [] }),
+  },
+}));
+vi.mock("@/lib/agent/loop", () => ({
+  ensureStewardLoop: fixture.start, requestScannerCycle: fixture.schedule, isStewardCycleRunning: () => false,
+}));
+
+it.each([
+  ["GET", "/api/ready"], ["POST", "/api/providers/models"],
+  ["GET", "/api/devices/fixture/credentials"], ["POST", "/api/devices/fixture/remote-terminal"],
+])("reserves %s %s for administrators", (verb, path) => {
+  const permission = permissionForApiRoute(path, verb);
+  expect(permission).toBe("admin");
+  if (permission === "public") throw Error("Public route");
+  expect(roleHasPermission("Operator", permission)).toBe(false);
+  expect(roleHasPermission("Admin", permission)).toBe(true);
+});
+
+it("keeps liveness passive and requires authorization before checking databases", async () => {
+  fixture.authorized = false;
+  fixture.query.mockClear();
+  expect(await (await health()).json()).toEqual({ ok: true });
+  expect((await ready(new NextRequest("https://example.test/api/ready"))).status).toBe(401);
+  expect(fixture.query).not.toHaveBeenCalled();
+  expect(fixture.start).not.toHaveBeenCalled();
+});
+
+it("reports locked vaults and stalled processing without leaking database errors", async () => {
+  fixture.authorized = true;
+  fixture.unlocked = false;
+  const req = new NextRequest("https://example.test/api/ready");
+  expect((await ready(req)).status).toBe(503);
+  fixture.unlocked = true;
+  fixture.stalled = 1;
+  expect((await ready(req)).status).toBe(503);
+  fixture.stalled = 0;
+  const ok = await ready(req);
+  expect(ok.status).toBe(200);
+  expect(await ok.json()).toMatchObject({ ready: true, requestId: ok.headers.get("x-request-id"), discoveryEnabled: false });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    fixture.query.mockImplementationOnce(() => { throw Error("sensitive detail"); });
+    const failed = await ready(req);
+    expect(failed.status).toBe(503);
+    expect(await failed.text()).not.toContain("sensitive detail");
+    expect(JSON.stringify(log.mock.calls)).not.toContain("sensitive detail");
+  } finally { log.mockRestore(); }
+});
+
+it("rejects manual discovery before starting the worker when disabled", async () => {
+  fixture.authorized = true;
+  expect((await run(new NextRequest("https://example.test/api/agent/run", { method: "POST" }))).status).toBe(403);
+  expect(fixture.start).not.toHaveBeenCalled();
+  expect(fixture.schedule).not.toHaveBeenCalled();
+});

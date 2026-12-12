@@ -1,5 +1,4 @@
 export const STEWARD_API_TOKEN_STORAGE_KEY = "steward.apiToken";
-export const STEWARD_API_TOKEN_QUERY_PARAM = "steward_token";
 
 export function getStoredApiToken(): string | null {
   if (typeof window === "undefined") {
@@ -30,14 +29,4 @@ export function withClientApiToken(init?: RequestInit): RequestInit {
     ...init,
     headers,
   };
-}
-
-export function withApiTokenQuery(url: string): string {
-  const token = getStoredApiToken();
-  if (!token) {
-    return url;
-  }
-  const parsed = new URL(url, window.location.origin);
-  parsed.searchParams.set(STEWARD_API_TOKEN_QUERY_PARAM, token);
-  return `${parsed.pathname}${parsed.search}`;
 }

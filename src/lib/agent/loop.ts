@@ -2043,6 +2043,7 @@ const enqueueScannerJob = (
   trigger: "manual" | "interval",
   settings: RuntimeSettings,
 ): void => {
+  if (!settings.discoveryEnabled) return;
   const nowMs = Date.now();
   const bucket = trigger === "manual"
     ? schedulerSlotKey(MANUAL_SCANNER_DEDUPE_WINDOW_MS, nowMs)
@@ -2508,7 +2509,7 @@ const launchBackgroundLane = (
 };
 
 const processDiscoveryEnrichmentJobs = async (limit = 4): Promise<void> => {
-  if (discoveryEnrichmentWorkerRunning || scannerCycleRunning) {
+  if (!stateStore.getRuntimeSettings().discoveryEnabled || discoveryEnrichmentWorkerRunning || scannerCycleRunning) {
     return;
   }
 
@@ -2654,7 +2655,7 @@ const runControlPlaneTick = async (): Promise<void> => {
         "Assurance queueing timed out.",
       ),
       withPhaseTimeout(
-        queueDueDiscoveryEnrichmentJobs(),
+        settings.discoveryEnabled ? queueDueDiscoveryEnrichmentJobs().then(() => undefined) : Promise.resolve(),
         BACKGROUND_QUEUE_TIMEOUT_MS,
         "Discovery enrichment queueing timed out.",
       ),
@@ -2851,6 +2852,7 @@ const runScannerCycle = async (
   }
 
   const runtimeSettings = stateStore.getRuntimeSettings();
+  if (!runtimeSettings.discoveryEnabled) return emptyCycleSummary();
   const cycleLease = stateStore.tryAcquireRuntimeLease(
     CYCLE_LEASE_NAME,
     PROCESS_HOLDER_ID,

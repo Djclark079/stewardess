@@ -24,6 +24,7 @@ describe("tool call repair", () => {
     const result = await repairMalformedToolCall({
       model: {} as never,
       toolCall: {
+        type: "tool-call",
         toolCallId: "toolu_test",
         toolName: "steward_complete_onboarding",
         input: "\"{\\\"device_id\\\":\\\"dev-1\\\",\\\"profile_ids\\\":[\\\"profile-1\\\"]}\"",
@@ -44,6 +45,7 @@ describe("tool call repair", () => {
     });
 
     expect(result).toEqual({
+      type: "tool-call",
       toolCallId: "toolu_test",
       toolName: "steward_complete_onboarding",
       input: "{\"device_id\":\"dev-1\",\"profile_ids\":[\"profile-1\"]}",
@@ -60,6 +62,7 @@ describe("tool call repair", () => {
     const result = await repairMalformedToolCall({
       model: {} as never,
       toolCall: {
+        type: "tool-call",
         toolCallId: "toolu_test",
         toolName: "steward_complete_onboarding",
         input: malformedInput,
@@ -80,6 +83,7 @@ describe("tool call repair", () => {
     });
 
     expect(result).toEqual({
+      type: "tool-call",
       toolCallId: "toolu_test",
       toolName: "steward_complete_onboarding",
       input: "{\"device_id\":\"dev-1\",\"summary\":\"fixed summary\"}",

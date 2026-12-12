@@ -51,6 +51,11 @@ interface PlaywrightBrowser {
 }
 
 interface PlaywrightContext {
+  route: (pattern: string, handler: (route: {
+    request(): { url(): string };
+    abort(): Promise<void>;
+    continue(): Promise<void>;
+  }) => Promise<void>) => Promise<void>;
   newPage: () => Promise<PlaywrightPage>;
   storageState: (options?: Record<string, unknown>) => Promise<unknown>;
   close: () => Promise<void>;
@@ -222,21 +227,6 @@ function summarizeProtocolSession(session: ProtocolSessionRecord): Record<string
   };
 }
 
-function extractCsrfHints(value: unknown): Record<string, string> {
-  if (!Array.isArray(value)) {
-    return {};
-  }
-  const entries = value
-    .filter(isRecord)
-    .map((entry) => {
-      const name = safeString(entry.name) ?? safeString(entry.id) ?? safeString(entry.key);
-      const token = safeString(entry.content) ?? safeString(entry.value);
-      return name && token ? [name, token] as const : null;
-    })
-    .filter((entry): entry is readonly [string, string] => Boolean(entry));
-  return Object.fromEntries(entries.slice(0, 20));
-}
-
 function buildCookieHeaderFromState(state: PlaywrightStorageState | undefined, targetUrl: string): string | undefined {
   if (!state || !Array.isArray(state.cookies) || state.cookies.length === 0) {
     return undefined;
@@ -267,32 +257,6 @@ function parseJsonRecord(text: string): Record<string, unknown> | undefined {
     return isRecord(parsed) ? parsed : undefined;
   } catch {
     return undefined;
-  }
-}
-
-async function evaluatePageCsrfHints(page: PlaywrightPage): Promise<Record<string, string>> {
-  try {
-    const result = await page.evaluate(() => {
-      const entries: Array<Record<string, string>> = [];
-      for (const meta of Array.from(document.querySelectorAll("meta[name],meta[id]"))) {
-        const name = meta.getAttribute("name") ?? meta.getAttribute("id") ?? "";
-        const content = meta.getAttribute("content") ?? "";
-        if (/csrf|xsrf|token/i.test(name) && content.trim().length > 0) {
-          entries.push({ name, content });
-        }
-      }
-      for (const input of Array.from(document.querySelectorAll("input[type='hidden'][name],input[type='hidden'][id]"))) {
-        const name = input.getAttribute("name") ?? input.getAttribute("id") ?? "";
-        const value = (input as HTMLInputElement).value ?? "";
-        if (/csrf|xsrf|token/i.test(name) && value.trim().length > 0) {
-          entries.push({ name, value });
-        }
-      }
-      return entries;
-    });
-    return extractCsrfHints(result);
-  } catch {
-    return {};
   }
 }
 
@@ -699,7 +663,8 @@ class WebSessionManager {
   }
 
   findReusableSession(deviceId: string | undefined, origin: string): ProtocolSessionRecord | undefined {
-    const sessions = this.listSessions(deviceId ? { deviceId } : undefined);
+    if (!deviceId || !origin.startsWith("https://")) return undefined;
+    const sessions = this.listSessions({ deviceId });
     return sessions.find((session) => {
       const config = isRecord(session.configJson) ? session.configJson : {};
       return safeString(config.origin) === origin && session.status !== "stopped";
@@ -722,6 +687,8 @@ class WebSessionManager {
     if (!session) {
       return undefined;
     }
+    const target = new URL(targetUrl);
+    if (target.protocol !== "https:" || target.origin !== session.configJson?.origin || session.status === "stopped") return undefined;
     const state = await this.readStorageState(session);
     return buildCookieHeaderFromState(state, targetUrl);
   }
@@ -739,9 +706,9 @@ class WebSessionManager {
     }
     if (args.explicitSessionId) {
       const explicit = this.getSession(args.explicitSessionId);
-      if (explicit) {
-        return explicit;
-      }
+      if (!args.deviceId || parsed.protocol !== "https:" || !explicit || explicit.status === "stopped"
+        || explicit.deviceId !== args.deviceId || explicit.configJson?.origin !== parsed.origin) return undefined;
+      return explicit;
     }
     return this.findReusableSession(args.deviceId, parsed.origin);
   }
@@ -753,7 +720,6 @@ class WebSessionManager {
     loginUrl: string;
     finalUrl: string;
     title: string;
-    csrfHints: Record<string, string>;
     device?: Device;
     credentialId?: string;
   }): Promise<ProtocolSessionRecord> {
@@ -779,7 +745,7 @@ class WebSessionManager {
         cookieCount: storageSummary.cookieCount,
         origins: storageSummary.origins,
         localStorageKeys: storageSummary.localStorageKeys,
-        csrfHints: args.csrfHints,
+        csrfHints: undefined,
       },
       lastConnectedAt: nowIso(),
       lastError: undefined,
@@ -805,6 +771,21 @@ class WebSessionManager {
     const existing = args.resetSession
       ? undefined
       : (args.sessionId ? this.getSession(args.sessionId) : reuseSession ? this.findReusableSession(args.device?.id, parsedUrl.origin) : undefined);
+    const explicit = args.sessionId ? this.getSession(args.sessionId) : undefined;
+    if (args.sessionId && (!explicit || explicit.deviceId !== args.device?.id || explicit.configJson?.origin !== parsedUrl.origin)) {
+      return { ok: false, error: "Browser session does not match the requested device and origin." };
+    }
+    if (!["https:", "http:"].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) {
+      return { ok: false, error: "Use HTTP(S) without embedded credentials." };
+    }
+    const authenticated = Boolean(args.password !== undefined || args.credentialId || existing);
+    if (authenticated) {
+      const device = args.device;
+      const hosts = [device?.ip, device?.hostname].map(value => value?.toLowerCase()).filter(Boolean);
+      if (!device || parsedUrl.protocol !== "https:" || !hosts.includes(parsedUrl.hostname.toLowerCase())) {
+        return { ok: false, error: "Authenticated browsing requires HTTPS at the registered device address." };
+      }
+    }
     const sessionDeviceId = args.device?.id ?? existing?.deviceId;
     const persistSession = args.persistSession !== false && Boolean(sessionDeviceId);
     const sessionId = args.sessionId ?? existing?.id ?? makeSessionId(args.device?.id, parsedUrl.origin);
@@ -820,7 +801,7 @@ class WebSessionManager {
       summary: `${args.device?.name ?? "Web session"} @ ${parsedUrl.origin}`,
       configJson: {
         origin: parsedUrl.origin,
-        loginUrl: parsedUrl.toString(),
+        loginUrl: parsedUrl.origin + parsedUrl.pathname,
       },
       createdAt: nowIso(),
       updatedAt: nowIso(),
@@ -852,9 +833,17 @@ class WebSessionManager {
     try {
       browser = await chromium.launch({ headless: true });
       context = await browser.newContext({
-        ignoreHTTPSErrors: true,
+        ignoreHTTPSErrors: false,
+        serviceWorkers: "block",
         ...(storageState ? { storageState } : {}),
       });
+      if (authenticated) {
+        await context.route("**/*", async route => {
+          const target = new URL(route.request().url());
+          if (target.origin !== parsedUrl.origin || target.username || target.password) return route.abort();
+          return route.continue();
+        });
+      }
       page = await context.newPage();
 
       const consoleErrors: string[] = [];
@@ -937,6 +926,7 @@ class WebSessionManager {
             await page.waitForSelector(usernameSelector, { timeout: 15_000 });
           }
           await page.waitForTimeout(2500);
+          if (new URL(page.url()).origin !== parsedUrl.origin) throw new Error("Login left the device origin.");
           authResponses.length = 0;
           await page.fill(usernameSelector, loginUsername, { timeout: 15_000 });
           await page.fill(passwordSelector, loginPassword, { timeout: 15_000 });
@@ -998,23 +988,23 @@ class WebSessionManager {
         await page.waitForSelector(args.waitForSelector, { timeout: 15_000 });
       }
 
-      const finalUrl = page.url();
+      const location = new URL(page.url());
+      if (authenticated && location.origin !== parsedUrl.origin) throw new Error("Browser left the device origin.");
+      const finalUrl = location.origin + location.pathname;
       const title = await page.title();
       const text = await page.evaluate(() => document.body?.innerText ?? "");
       const contentPreview = clampText(text.trim().replace(/\s+/g, " "), 900);
       const explicitVersionHints = extractExplicitVersionHints(text);
-      const htmlPreview = args.includeHtml ? clampText(await page.content(), 1_800) : undefined;
+      const htmlPreview = !authenticated && args.includeHtml ? clampText(await page.content(), 1_800) : undefined;
       const nextStorageState = (await context.storageState()) as PlaywrightStorageState;
-      const csrfHints = await evaluatePageCsrfHints(page);
       const persisted = persistSession
         ? await this.persistSessionState({
           session,
           storageState: nextStorageState,
           origin: parsedUrl.origin,
-          loginUrl: parsedUrl.toString(),
+          loginUrl: parsedUrl.origin + parsedUrl.pathname,
           finalUrl,
           title,
-          csrfHints,
           device: args.device,
           credentialId: args.credentialId,
         })
@@ -1028,7 +1018,7 @@ class WebSessionManager {
           method: "web-session.browser",
           details: {
             sessionId: persisted.id,
-            url: parsedUrl.toString(),
+            url: parsedUrl.origin + parsedUrl.pathname,
             finalUrl,
             title,
           },
@@ -1042,7 +1032,7 @@ class WebSessionManager {
           deviceId: persisted.deviceId,
           direction: "system",
           channel: finalUrl,
-          payload: contentPreview,
+          payload: authenticated ? "Authenticated page viewed" : contentPreview,
           metadataJson: {
             title,
             stepsExecuted: stepResults.length,
@@ -1071,7 +1061,7 @@ class WebSessionManager {
             ? (stateStore.getProtocolSessionById(persisted.id) ?? persisted)
             : persisted,
         ),
-        url: parsedUrl.toString(),
+        url: parsedUrl.origin + parsedUrl.pathname,
         finalUrl,
         title,
         usedStoredCredential: Boolean(args.credentialId),
@@ -1089,15 +1079,15 @@ class WebSessionManager {
         stepResults,
         diagnostics: readBool(args.collectDiagnostics, true)
           ? {
-            consoleErrors: consoleErrors.slice(0, 40),
-            requestFailures: requestFailures.slice(0, 40),
-            pageErrors: pageErrors.slice(0, 20),
-            authResponses: authResponses.slice(-4),
+            consoleErrorCount: consoleErrors.length,
+            requestFailureCount: requestFailures.length,
+            pageErrorCount: pageErrors.length,
+            authResponses: authResponses.slice(-4).map(({ status }) => ({ status })),
           }
           : undefined,
       };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = authenticated ? "Authenticated session failed. Check the device identity and access settings." : error instanceof Error ? error.message : String(error);
       if (persistSession) {
         stateStore.upsertProtocolSessionLease({
           ...lease,
@@ -1120,7 +1110,7 @@ class WebSessionManager {
             ? (stateStore.getProtocolSessionById(session.id) ?? session)
             : session,
         ),
-        url: parsedUrl.toString(),
+        url: parsedUrl.origin + parsedUrl.pathname,
         deviceId: args.device?.id,
         deviceName: args.device?.name,
       };

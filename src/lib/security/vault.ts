@@ -1,22 +1,8 @@
-/**
- * Vault — encrypted secret storage using OS-native key protection.
- *
- * Encryption key is a random 32-byte key protected by:
- * - Windows: DPAPI (tied to Windows user login)
- * - macOS: Keychain
- * - Fallback: machine-derived key
- *
- * Secrets are encrypted with AES-256-GCM and stored in .steward/vault.enc.json.
- * The protected encryption key is stored in .steward/vault.key.
- *
- * No passphrase is ever required — the vault auto-initializes and auto-unlocks.
- */
-
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile, unlink, access } from "node:fs/promises";
+import { mkdir, readFile, writeFile, unlink, rename, lstat } from "node:fs/promises";
 import path from "node:path";
-import { stateStore } from "@/lib/state/store";
-import { protectKey, unprotectKey } from "@/lib/security/os-keystore";
+import { getDataDir, getDb } from "@/lib/state/db";
+import { platformName, protectKey, unprotectKey } from "@/lib/security/os-keystore";
 
 interface VaultPayload {
   version: number;
@@ -30,15 +16,32 @@ interface EncryptedEnvelope {
   ciphertext: string;
 }
 
-const vaultDir = stateStore.getDataDir();
+const vaultDir = getDataDir();
 const vaultKeyFile = path.join(vaultDir, "vault.key");
 const vaultDataFile = path.join(vaultDir, "vault.enc.json");
 
 // Legacy files from the old passphrase-based vault
 const legacyMetaFile = path.join(vaultDir, "vault.meta.json");
 
-let unlockedKey: Buffer | undefined;
-let cachedPayload: VaultPayload | undefined;
+interface VaultState {
+  key: Buffer;
+  payload: VaultPayload;
+  legacy: boolean;
+}
+
+// Next can bundle multiple copies of this module into the same server process.
+const shared = globalThis as typeof globalThis & {
+  stewardVaults?: Map<string, { state?: VaultState; pending: Promise<void> }>;
+};
+const vaults = shared.stewardVaults ??= new Map<string, { state?: VaultState; pending: Promise<void> }>();
+const runtime = vaults.get(vaultDir) ?? { pending: Promise.resolve(), state: undefined };
+vaults.set(vaultDir, runtime);
+
+function serialize<T>(operation: () => Promise<T>): Promise<T> {
+  const result = runtime.pending.then(operation);
+  runtime.pending = result.then(() => undefined, () => undefined);
+  return result;
+}
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -50,9 +53,11 @@ const ensureVaultDir = async () => {
 
 const fileExists = async (filePath: string): Promise<boolean> => {
   try {
-    await access(filePath);
+    const info = await lstat(filePath);
+    if (!info.isFile()) throw new Error("Invalid vault file.");
     return true;
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return false;
   }
 };
@@ -72,6 +77,9 @@ const encryptPayload = (payload: VaultPayload, key: Buffer): EncryptedEnvelope =
 };
 
 const decryptPayload = (envelope: EncryptedEnvelope, key: Buffer): VaultPayload => {
+  if (Buffer.from(envelope.authTag, "base64").length !== 16 || Buffer.from(envelope.iv, "base64").length !== 12) {
+    throw new Error("Invalid vault envelope.");
+  }
   const decipher = createDecipheriv(
     "aes-256-gcm",
     key,
@@ -93,155 +101,98 @@ const defaultPayload = (): VaultPayload => ({
   secrets: {},
 });
 
-const readEnvelope = async (): Promise<EncryptedEnvelope | undefined> => {
-  try {
-    const raw = await readFile(vaultDataFile, "utf8");
-    return JSON.parse(raw) as EncryptedEnvelope;
-  } catch {
-    return undefined;
+async function loadVault(): Promise<VaultState> {
+  const [hasKey, hasData, hasLegacy] = await Promise.all(
+    [vaultKeyFile, vaultDataFile, legacyMetaFile].map(fileExists),
+  );
+  if (!hasKey && !hasData && !hasLegacy) {
+    const priorState = getDb().prepare(`
+      SELECT 1 FROM metadata WHERE key = 'vault.initialized'
+      UNION ALL SELECT 1 FROM device_credentials
+      UNION ALL SELECT 1 FROM notification_channels WHERE vaultSecretRef IS NOT NULL
+      UNION ALL SELECT 1 FROM gateway_bindings WHERE vaultSecretRef IS NOT NULL
+      LIMIT 1
+    `).get();
+    if (priorState) throw new Error("Missing previously initialized vault.");
+    const key = randomBytes(32);
+    const payload = defaultPayload();
+    const blob = await protectKey(key, vaultKeyFile);
+    const options = { flag: "wx", mode: 0o600, flush: true };
+    await writeFile(vaultKeyFile, blob, options);
+    await writeFile(vaultDataFile, JSON.stringify(encryptPayload(payload, key)), options);
+    return { key, payload, legacy: false };
   }
-};
+  if (!hasKey || !hasData) throw new Error("Incomplete or legacy vault.");
 
-const writePayload = async (payload: VaultPayload, key: Buffer): Promise<void> => {
-  await ensureVaultDir();
-  const envelope = encryptPayload(payload, key);
-  await writeFile(vaultDataFile, JSON.stringify(envelope, null, 2), "utf8");
-};
+  const blob = await readFile(vaultKeyFile);
+  const key = await unprotectKey(blob, vaultKeyFile);
+  const envelope = JSON.parse(await readFile(vaultDataFile, "utf8"));
+  const payload = decryptPayload(envelope, key);
+  if (payload.version !== 1 || !payload.secrets || typeof payload.secrets !== "object"
+    || Array.isArray(payload.secrets) || Object.values(payload.secrets).some(value => typeof value !== "string")) {
+    throw new Error("Unsupported vault payload.");
+  }
+  return { key, payload, legacy: blob.length === 32 };
+}
 
-/**
- * Remove legacy passphrase-based vault files.
- * Safe to call even if they don't exist.
- */
-const removeLegacyVault = async (): Promise<void> => {
-  await unlink(legacyMetaFile).catch(() => {});
-  // Also remove old encrypted data since it's keyed to the old passphrase
-  await unlink(vaultDataFile).catch(() => {});
-};
+async function unlock(): Promise<boolean> {
+  if (runtime.state) return true;
+  try {
+    await ensureVaultDir();
+    const loaded = await loadVault();
+    getDb().prepare("INSERT OR IGNORE INTO metadata (key, value) VALUES ('vault.initialized', '1')").run();
+    runtime.state = loaded;
+    return true;
+  } catch {
+    console.error("Vault locked. Check the mounted key and restore the original vault files if incomplete.");
+    return false;
+  }
+}
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
+function updateSecret(name: string, value?: string): Promise<void> {
+  return serialize(async () => {
+    if (!await unlock() || !runtime.state) throw new Error("Vault is unavailable. Check recovery status.");
+    const { key, payload } = runtime.state;
+    const secrets = { ...payload.secrets };
+    if (value === undefined) delete secrets[name];
+    else Object.defineProperty(secrets, name, { value, enumerable: true, configurable: true });
+
+    const next = { ...payload, secrets, updatedAt: new Date().toISOString() };
+    const temporary = vaultDataFile + "." + randomBytes(16).toString("hex");
+    try {
+      await writeFile(temporary, JSON.stringify(encryptPayload(next, key)), {
+        flag: "wx", mode: 0o600, flush: true,
+      });
+      await rename(temporary, vaultDataFile);
+      runtime.state.payload = next;
+    } finally {
+      await unlink(temporary).catch(() => {});
+    }
+  });
+}
 
 export const vault = {
   async isInitialized(): Promise<boolean> {
     return fileExists(vaultKeyFile);
   },
-
   isUnlocked(): boolean {
-    return Boolean(unlockedKey && cachedPayload);
+    return Boolean(runtime.state);
   },
-
-  /**
-   * Auto-initialize and auto-unlock the vault. No user interaction needed.
-   *
-   * 1. If legacy vault exists, remove it and start fresh
-   * 2. If vault.key doesn't exist, generate a new random key and protect it
-   * 3. Read the protected key, unprotect it, decrypt the payload
-   */
-  async ensureUnlocked(): Promise<boolean> {
-    if (this.isUnlocked()) {
-      return true;
-    }
-
-    try {
-      await ensureVaultDir();
-
-      // Migrate from legacy passphrase vault
-      const hasLegacy = await fileExists(legacyMetaFile);
-      let hasNewKey = await fileExists(vaultKeyFile);
-      let hasDataFile = await fileExists(vaultDataFile);
-
-      if (hasLegacy && !hasNewKey) {
-        await removeLegacyVault();
-        hasDataFile = false;
-        hasNewKey = false;
-      }
-
-      // Initialize if needed
-      if (!hasNewKey) {
-        if (hasDataFile) {
-          throw new Error(
-            "Vault key is missing while encrypted vault data exists. Refusing to overwrite existing vault.",
-          );
-        }
-
-        const rawKey = randomBytes(32);
-        const protectedBlob = await protectKey(rawKey, vaultKeyFile);
-        await writeFile(vaultKeyFile, protectedBlob);
-        const payload = defaultPayload();
-        await writePayload(payload, rawKey);
-        unlockedKey = rawKey;
-        cachedPayload = payload;
-        return true;
-      }
-
-      // Unlock — read protected key, unprotect, decrypt payload
-      const protectedBlob = await readFile(vaultKeyFile);
-      const rawKey = await unprotectKey(protectedBlob, vaultKeyFile);
-      unlockedKey = rawKey;
-
-      const envelope = await readEnvelope();
-      if (envelope) {
-        cachedPayload = decryptPayload(envelope, rawKey);
-      } else {
-        // Key file exists but no data file — create empty payload
-        const payload = defaultPayload();
-        cachedPayload = payload;
-        await writePayload(payload, rawKey);
-      }
-
-      return true;
-    } catch (error) {
-      console.error("Vault auto-unlock failed:", error);
-      unlockedKey = undefined;
-      cachedPayload = undefined;
-      return false;
-    }
+  protection(): string {
+    return platformName(runtime.state?.legacy);
   },
-
-  async setSecret(key: string, value: string): Promise<void> {
-    const unlocked = await this.ensureUnlocked();
-    if (!unlocked || !unlockedKey) {
-      throw new Error("Vault is not available");
-    }
-
-    const payload = cachedPayload ?? defaultPayload();
-    payload.secrets[key] = value;
-    payload.updatedAt = new Date().toISOString();
-
-    await writePayload(payload, unlockedKey);
-    cachedPayload = payload;
+  ensureUnlocked(): Promise<boolean> {
+    return serialize(unlock);
   },
-
+  setSecret: (key: string, value: string) => updateSecret(key, value),
+  deleteSecret: (key: string) => updateSecret(key),
   async getSecret(key: string): Promise<string | undefined> {
-    const unlocked = await this.ensureUnlocked();
-    if (!unlocked) {
-      return undefined;
-    }
-
-    return cachedPayload?.secrets[key];
+    if (!await this.ensureUnlocked()) return undefined;
+    const secrets = runtime.state?.payload.secrets;
+    return secrets && Object.hasOwn(secrets, key) ? secrets[key] : undefined;
   },
-
-  async deleteSecret(key: string): Promise<void> {
-    const unlocked = await this.ensureUnlocked();
-    if (!unlocked || !unlockedKey) {
-      throw new Error("Vault is not available");
-    }
-
-    const payload = cachedPayload ?? defaultPayload();
-    delete payload.secrets[key];
-    payload.updatedAt = new Date().toISOString();
-
-    await writePayload(payload, unlockedKey);
-    cachedPayload = payload;
-  },
-
   async listSecretKeys(): Promise<string[]> {
-    const unlocked = await this.ensureUnlocked();
-    if (!unlocked) {
-      return [];
-    }
-
-    return Object.keys(cachedPayload?.secrets ?? {}).sort();
+    if (!await this.ensureUnlocked()) return [];
+    return Object.keys(runtime.state?.payload.secrets ?? {}).sort();
   },
 };

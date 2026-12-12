@@ -17,9 +17,14 @@ function buildRun(overrides: Partial<PlaybookRun>): PlaybookRun {
     actionClass: overrides.actionClass ?? "C",
     status: overrides.status ?? "approved",
     policyEvaluation: overrides.policyEvaluation ?? {
-      outcome: "ALLOW_AUTO",
+      decision: "ALLOW_AUTO", ruleId: null, riskFactors: [],
+      evaluatedAt: "2026-03-18T10:00:00.000Z",
       reason: "ok",
-      actionClass: "C",
+      inputs: {
+        actionClass: "C", autonomyTier: 3, environmentLabel: "lab", inMaintenanceWindow: true,
+        deviceId: overrides.deviceId ?? "device-1", blastRadius: "single-device",
+        criticality: "low", lane: "C", recentFailures: 0, quarantineActive: false,
+      },
       riskScore: 0.4,
     },
     steps: overrides.steps ?? [],

@@ -81,7 +81,7 @@ Current release highlights:
 - A Next.js 16 + React 19 application with both operator UI and JSON APIs
 - A persistent `discover -> understand -> act -> learn` agent loop with manual and scheduled execution
 - SQLite-backed state, audit history, settings history, graph projections, protocol sessions, widget state, dashboard layout state, and device adoption records
-- An encrypted vault for device credentials, provider secrets, OAuth tokens, and web research API keys using OS-native key protection plus AES-256-GCM
+- An encrypted vault for device credentials, provider secrets, OAuth tokens, and web research API keys using AES-256-GCM with mounted Linux key material or native OS key protection
 - Device discovery across passive ARP, mDNS, SSDP, multicast discovery, active nmap sweeps, reverse DNS, packet capture hints, browser observation, and service fingerprinting
 - Device classification heuristics that infer type, vendor, OS family, management protocols, and confidence scores
 - A graph-backed topology model linking devices, services, workloads, assurances, access methods, profiles, and site/subnet membership
@@ -218,6 +218,8 @@ Web research is also configurable through DB-backed settings and can use Brave s
 
 ## Quickstart
 
+See the [Stewardess implementation status](docs/stewardess/IMPLEMENTATION_STATUS.md) for verified changes and remaining release work.
+
 ### Local development
 
 ```bash
@@ -229,15 +231,17 @@ Open [http://localhost:3010](http://localhost:3010).
 
 First-time flow:
 
-1. Visit `/access` and bootstrap the first account.
+1. Visit `/access` and enter the one-time code from `.steward/setup-code` to create the first Owner. Linux installs also require a [mounted vault key](docs/operator-guide.md#docker-on-ubuntu-x86_64).
 2. Configure at least one LLM provider.
-3. Run the agent loop from the UI or call `POST /api/agent/run`.
+3. Discovery defaults to off. Review network authorization and isolation before opting in under runtime settings.
 4. Review discovered devices.
 5. Add credentials only where Steward should actually manage a device.
 6. Tune runtime and system settings from the UI.
 7. Configure a Telegram gateway binding if you want chat-native briefings and approvals.
 
 ### Docker compose
+
+Follow the [Linux AMD64 setup and recovery guide](docs/operator-guide.md#docker-on-ubuntu-x86_64) to provision the wrapping key before first use. Preserve existing vaults before upgrading.
 
 ```bash
 docker compose up --build
@@ -247,7 +251,7 @@ This stack includes:
 
 - Steward on port `3010`
 - `guacd` for in-app remote desktop sessions
-- Persistent local state mounted at `./.steward`
+- Persistent named volume `steward_state` mounted at `/app/.steward`
 
 ### Production scripts
 
@@ -398,7 +402,7 @@ Identity and providers:
 - `GET/POST/PATCH/DELETE /api/auth/users`
 - `GET/POST /api/providers`
 - `GET /api/providers/models`
-- `GET/POST /api/vault`
+- `GET /api/vault`
 
 Remote access:
 

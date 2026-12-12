@@ -7,7 +7,7 @@ import { stateStore } from "@/lib/state/store";
 export const runtime = "nodejs";
 
 const AuthSettingsSchema = z.object({
-  mode: z.enum(["open", "token", "session", "hybrid"]),
+  mode: z.enum(["token", "session", "hybrid"]),
   sessionTtlHours: z.number().int().min(1).max(24 * 30),
   oidc: z.object({
     enabled: z.boolean(),

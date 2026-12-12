@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { stateStore } from "@/lib/state/store";
 import { isAuthorized } from "@/lib/auth/guard";
 import { ensureStewardLoop, isStewardCycleRunning, requestScannerCycle } from "@/lib/agent/loop";
 
@@ -9,6 +10,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  if (!stateStore.getRuntimeSettings().discoveryEnabled) {
+    return NextResponse.json({ error: "Discovery is disabled. Review network authorization in runtime settings." }, { status: 403 });
+  }
   ensureStewardLoop();
 
   if (isStewardCycleRunning()) {

@@ -13,10 +13,11 @@ Steward exposes JSON APIs for inventory, operations, settings, autonomy, and rem
 
 ### Health and state
 
-- `GET /api/health`
+- `GET /api/health` returns public liveness only (`{"ok":true}`). Use authenticated `GET /api/vault` for vault status.
+- `GET /api/ready` requires Admin or Owner. It checks both SQLite connections, vault unlock and long-running work. A 503 indicates a failed check. Use the request ID for troubleshooting. Worker timestamps are informational.
 - `GET /api/state`
 - `GET /api/state/stream`
-- `POST /api/agent/run`
+- `POST /api/agent/run` returns 403 while `discoveryEnabled` is false (the default).
 
 ### Devices and inventory
 
@@ -42,7 +43,7 @@ Steward exposes JSON APIs for inventory, operations, settings, autonomy, and rem
 - `GET/POST /api/settings/system`
 - `GET /api/settings/history`
 - `GET /api/auth/me`
-- `POST /api/auth/bootstrap`
+- `POST /api/auth/bootstrap` requires the server-side one-time setup `code`, `username`, `password` and optional `displayName` in JSON. Fetch `GET /api/auth/me` to initiate eligible enrollment.
 - `POST /api/auth/login`
 - `POST /api/auth/logout`
 
@@ -75,3 +76,9 @@ Steward exposes JSON APIs for inventory, operations, settings, autonomy, and rem
 ## Compatibility
 
 Steward does not guarantee long-term stable API versioning yet. The current API is intended for the bundled UI, local tooling, and early integrations.
+
+## Provider drafts and sessions
+
+Admin or Owner can POST JSON to `/api/providers/models` with `provider`, optional `baseUrl` and optional `apiKey`. This validates model listing without saving a draft. Supply the API root without embedded credentials, query or fragment. Save through `POST /api/providers` with the chosen model. Compatible providers accept `temperatureMode` (auto, omit, send) and `apiStyle` (chat, responses). A credential-bound endpoint change can return 409. Disconnect first.
+
+Use the session cookie or Authorization header for state streams. Query-string tokens are unsupported. Remote terminal and credential endpoints require Admin or Owner. Chat can list credential metadata. Use the device credential form to enter secrets.

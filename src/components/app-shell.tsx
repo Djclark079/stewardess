@@ -367,12 +367,21 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   );
 }
 
+function SessionShell({ children }: { children: React.ReactNode }) {
+  const { authStatus } = useSteward();
+  const authenticated = authStatus?.authenticated === true;
+  const identity = authenticated ? authStatus.user?.id ?? "token" : "anonymous";
+  return (
+    <ChatRuntimeProvider key={identity} authenticated={authenticated}>
+      <ShellInner>{children}</ShellInner>
+    </ChatRuntimeProvider>
+  );
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <StewardProvider>
-      <ChatRuntimeProvider>
-        <ShellInner>{children}</ShellInner>
-      </ChatRuntimeProvider>
+      <SessionShell>{children}</SessionShell>
     </StewardProvider>
   );
 }

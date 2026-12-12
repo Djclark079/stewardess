@@ -1,6 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { isAuthorized } from "@/lib/auth/guard";
+import { providerKeyRef, serializeProviderWrite } from "@/lib/llm/provider-key";
+import { getProviderConfig } from "@/lib/llm/config";
+import { invalidateProviderModels } from "@/lib/llm/models";
+import { getProviderMeta } from "@/lib/llm/registry";
 import { vault } from "@/lib/security/vault";
 import { stateStore } from "@/lib/state/store";
 import type { LLMProvider } from "@/lib/state/types";
@@ -23,15 +27,23 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const payload = schema.safeParse(await request.json());
+  return serializeProviderWrite(() => disconnect(request));
+}
+
+async function disconnect(request: NextRequest) {
+  const payload = schema.safeParse(await request.json().catch(() => null));
   if (!payload.success) {
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
   }
 
   const provider = payload.data.provider as LLMProvider;
 
+  if (!getProviderMeta(provider)) return NextResponse.json({ error: "Unknown provider." }, { status: 400 });
+  if (!await vault.ensureUnlocked()) return NextResponse.json({ error: "Vault locked." }, { status: 409 });
+
   // Delete all known vault secrets for this provider
   const secretPrefixes = [
+    providerKeyRef(provider, (await getProviderConfig(provider))?.baseUrl),
     `llm.api.${provider}.key`,
     `llm.oauth.${provider}.access_token`,
     `llm.oauth.${provider}.refresh_token`,
@@ -50,7 +62,7 @@ export async function POST(request: NextRequest) {
         deletedCount++;
       }
     } catch {
-      // Secret doesn't exist or already deleted — ignore
+      return NextResponse.json({ error: "Could not remove all provider credentials." }, { status: 500 });
     }
   }
 
@@ -63,6 +75,7 @@ export async function POST(request: NextRequest) {
     return state;
   });
 
+  invalidateProviderModels(provider);
   await stateStore.addAction({
     actor: "user",
     kind: "auth",

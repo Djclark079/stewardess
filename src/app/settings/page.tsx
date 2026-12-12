@@ -71,7 +71,7 @@ import type {
 } from "@/lib/state/types";
 import { formatIncidentType } from "@/lib/incidents/utils";
 import { cn } from "@/lib/utils";
-import { withApiTokenQuery, withClientApiToken } from "@/lib/auth/client-token";
+import { withClientApiToken } from "@/lib/auth/client-token";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -185,6 +185,8 @@ function settingsSignature<T>(value: T): string {
 // ---------------------------------------------------------------------------
 
 interface ProviderDraft {
+  temperatureMode?: "auto" | "omit" | "send";
+  apiStyle?: "chat" | "responses";
   enabled: boolean;
   model: string;
   apiKey: string;
@@ -636,11 +638,13 @@ function RedirectOAuthSection({
           disabled={disabled}
           title={disabled ? disabledReason : undefined}
           onClick={() => {
-            window.open(
-              withApiTokenQuery(`/api/providers/oauth/start?provider=${provider}`),
-              "_blank",
-              "noopener,noreferrer",
-            );
+            void fetch(`/api/providers/oauth/start?provider=${provider}`, withClientApiToken({
+              headers: { accept: "application/json" },
+            })).then(async response => {
+              if (!response.ok) throw new Error();
+              const { authorizeUrl } = await response.json();
+              window.location.assign(authorizeUrl);
+            }).catch(() => window.alert("Could not start OAuth. Check provider settings and sign-in."));
           }}
         >
           <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
@@ -733,12 +737,18 @@ function ProvidersSection() {
 
   // Fetch available models
   const fetchModels = useCallback(
-    (provider: LLMProvider, refresh = false) => {
+    (provider: LLMProvider, pending?: ProviderDraft) => {
       const requestSeq = ++modelsRequestSeq.current;
       setModelsLoading(true);
       setModelsError(null);
-      const url = `/api/providers/models?provider=${provider}${refresh ? "&refresh=1" : ""}`;
-      fetch(url, withClientApiToken())
+      const url = pending ? "/api/providers/models" : `/api/providers/models?provider=${provider}`;
+      fetch(url, withClientApiToken(pending ? {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          provider, apiKey: pending.apiKey.trim() || undefined, baseUrl: pending.baseUrl.trim() || undefined,
+        }),
+      } : undefined))
         .then(async (res) => {
           const data = (await res.json()) as { models?: string[]; error?: string };
           if (requestSeq !== modelsRequestSeq.current) {
@@ -746,7 +756,7 @@ function ProvidersSection() {
           }
 
           setAvailableModels(Array.isArray(data.models) ? data.models : []);
-          setModelsError(res.ok ? null : (typeof data.error === "string" ? data.error : "Failed to load models from provider API."));
+          setModelsError(res.ok ? (data.models?.length ? null : "Connected, but no models were returned.") : (typeof data.error === "string" ? data.error : "Failed to load models from provider API."));
           setModelsLoading(false);
         })
         .catch(() => {
@@ -762,6 +772,15 @@ function ProvidersSection() {
     [],
   );
 
+  const editConnection = (change: Partial<ProviderDraft>) => {
+    ++modelsRequestSeq.current;
+    setAvailableModels([]);
+    setModelsLoading(false);
+    setModelsError(null);
+    setFeedback(null);
+    setDraft(prev => ({ ...prev, ...change, model: "" }));
+  };
+
   // Fetch models when provider changes
   useEffect(() => {
     setAvailableModels([]);
@@ -774,12 +793,14 @@ function ProvidersSection() {
     const meta = PROVIDER_REGISTRY.find((p) => p.id === selectedId);
     setDraft({
       enabled: selectedConfig?.enabled ?? true,
+      temperatureMode: selectedConfig?.temperatureMode ?? "auto",
+      apiStyle: selectedConfig?.apiStyle ?? "chat",
       model: selectedConfig?.model ?? "",
       apiKey: "",
       baseUrl: selectedConfig?.baseUrl ?? meta?.defaultBaseUrl ?? "",
     });
     setFeedback(null);
-  }, [selectedId, selectedConfig]);
+  }, [selectedId, selectedConfig?.enabled, selectedConfig?.model, selectedConfig?.baseUrl, selectedConfig?.temperatureMode, selectedConfig?.apiStyle]);
 
   useEffect(() => {
     if (stateLoading) {
@@ -822,9 +843,11 @@ function ProvidersSection() {
         enabled: true,
         model: draft.model || undefined,
         apiKey: draft.apiKey || undefined,
-        baseUrl: draft.baseUrl || undefined,
+        baseUrl: draft.baseUrl.trim() || undefined,
+        ...(selectedMeta?.openaiCompatible && { temperatureMode: draft.temperatureMode, apiStyle: draft.apiStyle }),
       });
       setDraft((prev) => ({ ...prev, apiKey: "" }));
+      await refreshCredentialStatus();
       setFeedback({ type: "ok", message: "Configuration saved." });
     } catch (err) {
       setFeedback({
@@ -834,7 +857,7 @@ function ProvidersSection() {
     } finally {
       setSaving(false);
     }
-  }, [availableModels, selectedId, draft, saveProvider]);
+  }, [availableModels, selectedId, selectedMeta, draft, saveProvider, refreshCredentialStatus]);
 
   // Disconnect handler — removes all credentials from vault and refreshes status
   const handleDisconnect = useCallback(
@@ -866,7 +889,7 @@ function ProvidersSection() {
   }, [refresh, refreshCredentialStatus]);
 
   const showBaseUrl = selectedMeta?.openaiCompatible || selectedMeta?.category === "local";
-  const showApiKey = selectedMeta?.requiresApiKey !== false;
+  const showApiKey = selectedMeta?.requiresApiKey !== false || showBaseUrl;
   const showOAuth = selectedMeta?.supportsOAuth === true;
 
   return (
@@ -906,7 +929,7 @@ function ProvidersSection() {
             <Select
               value={selectedId}
               onValueChange={(v) => setSelectedId(v as LLMProvider)}
-              disabled={!vaultReady}
+              disabled={saving || !vaultReady}
             >
               <SelectTrigger className="w-full">
                 <SelectValue />
@@ -979,57 +1002,6 @@ function ProvidersSection() {
 
           <Separator />
 
-          {/* Model */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <Label htmlFor="provider-model" className="text-xs text-muted-foreground">
-                Model
-              </Label>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => fetchModels(selectedId, true)}
-                  disabled={modelsLoading || !vaultReady}
-                  className="text-muted-foreground hover:text-foreground disabled:opacity-50"
-                  title="Refresh models"
-                >
-                  <RefreshCw className={cn("h-3 w-3", modelsLoading && "animate-spin")} />
-                </button>
-              </div>
-            </div>
-            <Select
-              value={draft.model || undefined}
-              disabled={!vaultReady || modelsLoading || availableModels.length === 0}
-              onValueChange={(v) => setDraft((prev) => ({ ...prev, model: v }))}
-            >
-              <SelectTrigger id="provider-model" className="w-full">
-                {modelsLoading ? (
-                  <span className="flex items-center gap-2 text-muted-foreground">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Loading...
-                  </span>
-                ) : (
-                  <SelectValue placeholder={availableModels.length ? "Select a model" : "No models returned by provider API"} />
-                )}
-              </SelectTrigger>
-              <SelectContent>
-                {availableModels.map((m) => (
-                  <SelectItem key={m} value={m}>
-                    {m}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-[10px] text-muted-foreground">
-              Models are retrieved directly from the selected provider API.
-            </p>
-            {modelsError && (
-              <p className="text-[10px] text-destructive">
-                {modelsError}
-              </p>
-            )}
-          </div>
-
           {/* Authentication */}
           {(showApiKey || showOAuth) && (
             <>
@@ -1044,7 +1016,7 @@ function ProvidersSection() {
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
                       <Label htmlFor="provider-key" className="text-xs text-muted-foreground">
-                        API Key
+                        API Key{selectedMeta?.requiresApiKey === false ? " (optional)" : ""}
                       </Label>
                       {selectedMeta?.consoleUrl && (
                         <a
@@ -1063,7 +1035,7 @@ function ProvidersSection() {
                       type="password"
                       value={draft.apiKey}
                       onChange={(e) =>
-                        setDraft((prev) => ({ ...prev, apiKey: e.target.value }))
+                        editConnection({ apiKey: e.target.value })
                       }
                       disabled={!vaultReady}
                       placeholder={
@@ -1071,7 +1043,7 @@ function ProvidersSection() {
                       }
                     />
                     <p className="text-[10px] text-muted-foreground">
-                      Stored securely in the encrypted vault.
+                      {credentialStatus[selectedId] ? "Leave blank to keep saved credentials." : "Stored in the encrypted vault when saved."}
                     </p>
                   </div>
                 )}
@@ -1139,7 +1111,7 @@ function ProvidersSection() {
                   id="provider-url"
                   value={draft.baseUrl}
                   onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, baseUrl: e.target.value }))
+                    editConnection({ baseUrl: e.target.value })
                   }
                   disabled={!vaultReady}
                   placeholder={
@@ -1148,7 +1120,7 @@ function ProvidersSection() {
                 />
                 {selectedMeta?.category === "local" && (
                   <p className="text-[10px] text-muted-foreground">
-                    OpenAI-compatible endpoint
+                    OpenAI-compatible endpoint. Use HTTPS for remote keys. Disconnect saved credentials before switching addresses.
                   </p>
                 )}
               </div>
@@ -1157,12 +1129,89 @@ function ProvidersSection() {
 
           <Separator />
 
+          {/* Model */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="provider-model" className="text-xs text-muted-foreground">
+                Model
+              </Label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fetchModels(selectedId, draft)}
+                  disabled={modelsLoading || !vaultReady}
+                  className="text-muted-foreground hover:text-foreground disabled:opacity-50"
+                  title="Test connection and load models"
+                >
+                  <RefreshCw className={cn("inline h-3 w-3", modelsLoading && "animate-spin")} /> Test connection and load models
+                </button>
+              </div>
+            </div>
+            <Select
+              value={draft.model || undefined}
+              disabled={!vaultReady || modelsLoading || availableModels.length === 0}
+              onValueChange={(v) => setDraft((prev) => ({ ...prev, model: v }))}
+            >
+              <SelectTrigger id="provider-model" className="w-full">
+                {modelsLoading ? (
+                  <span className="flex items-center gap-2 text-muted-foreground">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Loading...
+                  </span>
+                ) : (
+                  <SelectValue placeholder={availableModels.length ? "Select a model" : "No models returned by provider API"} />
+                )}
+              </SelectTrigger>
+              <SelectContent>
+                {availableModels.map((m) => (
+                  <SelectItem key={m} value={m}>
+                    {m}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-[10px] text-muted-foreground">
+              Models are retrieved directly from the selected provider API.
+            </p>
+            {modelsError && (
+              <p className="text-[10px] text-destructive">
+                {modelsError}
+              </p>
+            )}
+          </div>
+
+          {showBaseUrl && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs">Request API
+                <select className="mt-1 block w-full rounded border bg-background p-2" value={draft.apiStyle ?? "chat"}
+                  onChange={e => setDraft(prev => ({ ...prev, apiStyle: e.target.value === "responses" ? "responses" : "chat" }))}>
+                  <option value="chat">Chat Completions</option>
+                  <option value="responses">Responses</option>
+                </select>
+              </label>
+              <label className="text-xs">Temperature
+                <select className="mt-1 block w-full rounded border bg-background p-2" value={draft.temperatureMode ?? "auto"}
+                  onChange={e => setDraft(prev => ({ ...prev, temperatureMode: e.target.value as ProviderDraft["temperatureMode"] }))}>
+                  <option value="auto">{selectedId === "custom" ? "Automatic (omit)" : "Automatic"}</option>
+                  <option value="omit">Omit for reasoning models</option>
+                  <option value="send">Send when requested</option>
+                </select>
+              </label>
+            </div>
+          )}
+          {credentialStatus[selectedId] && !showOAuth && (
+            <Button size="sm" variant="outline" onClick={() => void handleDisconnect(selectedId)
+              .then(() => editConnection({ apiKey: "" }))
+              .catch(() => setFeedback({ type: "error", message: "Could not disconnect provider." }))}>
+              Disconnect and remove saved key
+            </Button>
+          )}
           {/* Actions */}
           <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
               onClick={() => void handleSave()}
-              disabled={saving}
+              disabled={saving || modelsLoading || !availableModels.includes(draft.model) || (showBaseUrl && !draft.baseUrl.trim())}
             >
               {saving ? (
                 <>
@@ -1212,7 +1261,7 @@ function VaultSection() {
           <CardTitle className="text-base">Vault Status</CardTitle>
           <CardDescription>
             Encrypted secret storage for API keys and credentials.
-            Keys are protected automatically using {protection ?? "OS-native encryption"}.
+            {ready && protection ? "Key protection: " + protection : null}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -1226,11 +1275,13 @@ function VaultSection() {
               <div className="flex items-center gap-2">
                 <p className="text-sm font-medium">State</p>
                 <Badge variant={ready ? "default" : "secondary"} className="text-[10px]">
-                  {ready ? "Active" : "Initializing..."}
+                  {ready ? "Active" : vaultStatus ? "Locked" : "Checking…"}
                 </Badge>
               </div>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                {keyCount} secret{keyCount !== 1 ? "s" : ""} stored
+                {ready ? `${keyCount} secret${keyCount !== 1 ? "s" : ""} stored`
+                  : vaultStatus ? "Check the original vault files and wrapping key before retrying. See the operator guide for recovery."
+                    : "Waiting for vault status."}
               </p>
             </div>
           </div>
@@ -2050,6 +2101,14 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
               </div>
 
               <div className="space-y-3 rounded-md border border-border/60 bg-muted/30 p-3">
+                <SettingsToggleRow
+                  label="Allow discovery on attached networks"
+                  checked={runtimeDraft.discoveryEnabled}
+                  onChange={(checked) => setRuntimeToggleField("discoveryEnabled", checked)}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Leave off unless every attached network is authorized. Disabling stops new scanner cycles, not work already in progress.
+                </p>
                 <SettingsToggleRow
                   label="Enable mDNS discovery"
                   checked={runtimeDraft.enableMdnsDiscovery}

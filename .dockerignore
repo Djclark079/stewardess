@@ -1,4 +1,9 @@
 node_modules
+.env*
+private
+*.key
+*.pem
+*.tar.gz
 .next
 .git
 .steward

@@ -229,64 +229,6 @@ function findTrustedSshHostKey(device: Device, host: string, port: number): stri
     ?.keyId;
 }
 
-function parsePlinkUnknownHostKey(output: string): string | undefined {
-  if (!/cannot confirm a host key in batch mode/i.test(output)) {
-    return undefined;
-  }
-
-  const normalized = output.replace(/\r\n/g, "\n");
-  const fingerprintMatch = normalized.match(/^\s*(ssh-[^\s]+\s+(?:\d+\s+)?(?:SHA256:[A-Za-z0-9+/=]+|MD5:[0-9a-f:]+))\s*$/im);
-  return fingerprintMatch?.[1]?.trim();
-}
-
-async function persistTrustedSshHostKey(
-  device: Device,
-  host: string,
-  port: number,
-  keyId: string,
-  actor: BrokerExecutionContext["actor"],
-): Promise<void> {
-  const normalizedHost = host.trim().toLowerCase();
-  const existing = readTrustedSshHostKeys(device);
-  if (existing.some((entry) => entry.host === normalizedHost && entry.port === port && entry.keyId === keyId)) {
-    return;
-  }
-
-  const trustedAt = new Date().toISOString();
-  const updatedDevice: Device = {
-    ...device,
-    lastChangedAt: trustedAt,
-    metadata: {
-      ...device.metadata,
-      trustedSshHostKeys: [
-        ...existing.filter((entry) => !(entry.host === normalizedHost && entry.port === port)),
-        {
-          host: normalizedHost,
-          port,
-          keyId,
-          trustedAt,
-        },
-      ],
-    },
-  };
-
-  await stateStore.upsertDevice(updatedDevice);
-  device.metadata = updatedDevice.metadata;
-  device.lastChangedAt = trustedAt;
-  await stateStore.addAction({
-    actor,
-    kind: "config",
-    message: `Trusted SSH host key for ${device.name}`,
-    context: {
-      deviceId: device.id,
-      host: normalizedHost,
-      port,
-      keyId,
-      trustModel: "first-use",
-    },
-  });
-}
-
 function winrmFailureCacheKey(input: {
   deviceId: string;
   host: string;
@@ -781,7 +723,7 @@ async function runSshCommandWithCredential(input: {
           input.accountLabel,
           ...(port !== 22 ? ["-p", String(port)] : []),
           "-o",
-          "StrictHostKeyChecking=no",
+          "StrictHostKeyChecking=yes",
           input.host,
           ...remoteArgs,
         ],
@@ -789,20 +731,9 @@ async function runSshCommandWithCredential(input: {
       )
   );
 
-  let trustedHostKey = findTrustedSshHostKey(input.device, input.host, port);
-  let trustedHostKeySource: "stored" | "observed" | undefined = trustedHostKey ? "stored" : undefined;
-  let rawResult = await executeSsh(trustedHostKey);
-
-  if (process.platform === "win32" && !trustedHostKey) {
-    const discoveredHostKey = parsePlinkUnknownHostKey(`${rawResult.stdout}\n${rawResult.stderr}`.trim());
-    if (discoveredHostKey) {
-      await persistTrustedSshHostKey(input.device, input.host, port, discoveredHostKey, input.context.actor);
-      trustedHostKey = discoveredHostKey;
-      trustedHostKeySource = "observed";
-      rawResult = await executeSsh(discoveredHostKey);
-    }
-  }
-
+  const trustedHostKey = findTrustedSshHostKey(input.device, input.host, port);
+  const trustedHostKeySource = trustedHostKey ? "stored" : undefined;
+  const rawResult = await executeSsh(trustedHostKey);
   const result = formatCommandOutput(rawResult);
 
   if (result.ok) {

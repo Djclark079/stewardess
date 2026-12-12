@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { chatMessageId } from "@/lib/chat/client-id";
 import { withClientApiToken } from "@/lib/auth/client-token";
 import type {
   ChatMessage as PersistedChatMessage,
@@ -56,6 +57,7 @@ interface SendMessageResult {
 interface ChatRuntimeContextValue {
   sessions: ChatSessionRecord[];
   sessionsLoading: boolean;
+  sessionsError: boolean;
   sending: boolean;
   sendStartedAt: number | null;
   streamingSessionId: string | null;
@@ -219,7 +221,8 @@ function isTerminalAssistantMessage(
   return options?.allowInterrupted ? true : !isInterruptedMessage(message);
 }
 
-export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
+export function ChatRuntimeProvider({ children, authenticated }: { children: ReactNode; authenticated: boolean }) {
+  const [sessionsError, setSessionsError] = useState(false);
   const [sessions, setSessions] = useState<ChatSessionRecord[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [messagesBySession, setMessagesBySession] = useState<Record<string, ChatMessageRecord[]>>({});
@@ -310,6 +313,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
   }, [upsertSessionRecord]);
 
   const refreshSessions = useCallback(async () => {
+    if (!authenticated) return;
     const requestId = refreshSessionsRequestIdRef.current + 1;
     refreshSessionsRequestIdRef.current = requestId;
     setSessionsLoading(true);
@@ -322,13 +326,16 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
       const data = parseChatSessionsPayload(payload);
       if (refreshSessionsRequestIdRef.current === requestId) {
         setSessions(data);
+        setSessionsError(false);
       }
+    } catch {
+      if (refreshSessionsRequestIdRef.current === requestId) setSessionsError(true);
     } finally {
       if (refreshSessionsRequestIdRef.current === requestId) {
         setSessionsLoading(false);
       }
     }
-  }, []);
+  }, [authenticated]);
 
   useEffect(() => {
     void refreshSessions();
@@ -595,9 +602,10 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
     }
 
     const now = new Date().toISOString();
+    const assistantId = chatMessageId();
     if (!options.suppressUserMessage) {
       const userMessage: ChatMessageRecord = {
-        id: crypto.randomUUID(),
+        id: chatMessageId(),
         sessionId,
         role: "user",
         content: trimmed,
@@ -614,7 +622,6 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
     setStreamingSessionId(sessionId);
     activeStreamSessionIdRef.current = sessionId;
 
-    const assistantId = crypto.randomUUID();
     const abortController = new AbortController();
     activeStreamAbortRef.current = abortController;
     const assistantDraft: ChatMessageRecord = {
@@ -855,6 +862,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
   const value = useMemo<ChatRuntimeContextValue>(() => ({
     sessions,
     sessionsLoading,
+    sessionsError,
     sending,
     sendStartedAt,
     streamingSessionId,
@@ -884,6 +892,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
     sendStartedAt,
     sessions,
     sessionsLoading,
+    sessionsError,
     stopStreaming,
     streamingSessionId,
   ]);

@@ -11,24 +11,42 @@ npm run dev
 
 Open `http://localhost:3010`.
 
-### Docker
+### Docker on Ubuntu x86_64
+
+Compose selects Linux AMD64 for Steward and guacd. Docker installs native dependencies in the target image. The build context excludes local dependencies, state and Next output. Keep the app at one replica per state volume.
+
+For a **fresh install**, provision a random 32-byte wrapping key once on the Ubuntu host. The following example creates a root-only host directory and a file readable by UID 1001 in a standard rootful Docker deployment. It refuses to overwrite an existing key. Back up the key separately in protected storage before saving credentials.
 
 ```bash
-docker compose up --build
+sudo install -d -m 0700 /etc/steward
+sudo sh -ec 'umask 077; set -C; openssl rand -hex 32 > /etc/steward/vault-key'
+sudo chown 1001:1001 /etc/steward/vault-key
+sudo chmod 0400 /etc/steward/vault-key
+docker compose up --build -d
 ```
 
-This starts:
+Compose mounts this file read-only at `/run/secrets/steward_vault_key`. Native Linux installations need the same file at the latter path readable by their service user. For Arcane, ensure the file exists on the Docker host, the service can read it, and the project retains its existing `steward_state` volume mounted at `/app/.steward`. Check UID mappings separately for rootless or remapped Docker.
 
-- Steward
-- `guacd` for remote desktop sessions
-- persistent local state under `./.steward`
+Ports 3010 and 3011 bind to host loopback. For remote use, publish the web UI through an authenticated HTTPS reverse proxy or Tailscale Serve. Verify the viewer WebSocket separately. Open `/access` first, then read the one-time setup code privately from the container console.
+
+```bash
+docker compose exec steward cat /app/.steward/setup-code
+```
+
+For native development read `.steward/setup-code` in the project directory. Enter it with the first Owner username and password. Existing local accounts require sign-in, including installations previously using open access. Existing token or federated configurations keep their authentication methods.
+
+### Existing vaults and recovery
+
+Before changing an existing deployment, stop writes and make a verified copy of the entire state volume, including both databases and WAL files, vault files and artifacts. Retain the original container and identity until legacy recovery is verified. An older Linux vault can still depend on its original username, hostname and home directory. A new mounted key alone cannot unlock it. Automatic legacy rewrapping is pending. Offline rotation applies only to mounted-key vaults. Avoid recreating the only working legacy container.
+
+For a mounted-key vault, restore the matching protected key and complete volume together while the service is stopped. Confirm file ownership, restart one instance, and check Settings → Vault and the expected credential count before allowing work. If locked, preserve all files and check the original key, volume, permissions and backup integrity. A passphrase-era marker or a partial vault needs separate recovery. Never delete vault files to clear an error.
 
 ## First 30 minutes
 
 1. Open `/access` and create the first operator account.
-2. Configure at least one model provider in the UI.
-3. Unlock or initialize the vault.
-4. Run discovery from the UI or `POST /api/agent/run`.
+2. Confirm vault access.
+3. Configure a model provider in Settings.
+4. Leave discovery off unless every reachable network is authorized and isolated. The manual scanner and new scheduled cycles require opt-in in runtime settings. Existing work can continue.
 5. Review discovered devices and provide credentials only for systems Steward should manage.
 6. Set runtime policy, autonomy defaults, and maintenance windows.
 7. Review the inbox, findings, and approvals.
@@ -86,3 +104,26 @@ Local state is stored under `.steward/`:
 - If a playbook is approved but not running, inspect durable jobs and the playbook run status.
 - If discovery looks stale, trigger `POST /api/agent/run` and verify scanner leases are healthy.
 - If a provider fails, Steward keeps core monitoring state local; restore the provider and retry the blocked action.
+
+## Offline backup and restore
+
+Use the repository tool with Node 22.24 on a trusted host for initialized Linux mounted-key installations. Stop all writers first. The tool cannot detect other processes writing to the source. Mount the complete state directory read-only. Both databases, the matching vault files, and regular files including WAL and evidence must be present. Symlinks are rejected. Keep the wrapping key and an independent random backup key outside both trees. Restrict access to the parent directory and keys.
+
+Example with the stopped volume mounted at `/mnt/state`, the original key at `/etc/steward/vault-key` and a private working directory outside the volume. Run with sufficient access to read both. Generate the backup key once and escrow it separately.
+
+```sh
+umask 077
+(set -C && openssl rand -hex 32 > backup.key) || exit 1
+node tools/offline-state.mjs backup /mnt/state snapshot backup.key /etc/steward/vault-key
+node tools/offline-state.mjs restore snapshot/archive rehearsal backup.key /etc/steward/vault-key
+```
+
+Use fresh output paths each time. Restore authenticates the encrypted manifest and files, checks both SQLite databases and decrypts the vault before publishing `rehearsal/state`. Treat restored files as sensitive. To rotate the wrapping key, append a new independent 64-hex-character key file path to the restore command. Only the restored copy uses the new key. Keep previous key material for historical backups.
+
+Test a copy in a fresh isolated volume with service ownership (normally UID 1001), the matching key and the corresponding image version. Compare expected records, evidence and vault status before switching. For rollback, restore the previous snapshot with its image and key in a separate volume. Never run an older image against a migrated volume without checking schema compatibility. On database errors, preserve files and investigate before retrying.
+
+## Provider and network setup
+
+For a custom OpenAI-compatible server, enter the API root including any required version path and optionally a key. List models before saving. Choose the API style supported by the gateway and select Omit for endpoints that reject temperature. Disconnect attached credentials before changing the endpoint. Use TLS for remote connections. Plain HTTP exposes credentials and conversation content in transit even when the browser supports the chat ID fallback.
+
+Docker bridge networking limits broadcast visibility. The discovery switch cannot enforce per-subnet boundaries. Keep the test instance isolated. SSH command paths using strict host verification need independently verified host keys provisioned in the container, for example via a read-only system known-hosts file at `/etc/ssh/ssh_known_hosts`. A changed key requires investigation. Browser sessions using stored credentials require a trusted HTTPS target.

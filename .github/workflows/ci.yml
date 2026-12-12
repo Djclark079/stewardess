@@ -31,6 +31,9 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Type check source and tests
+        run: npx --no-install tsc --noEmit
+
       - name: Test
         run: npm run test
 
@@ -38,4 +41,7 @@ jobs:
         run: npm run build
 
       - name: Build Docker image
-        run: docker compose build steward
+        run: docker compose -p stewardess-ci build steward
+
+      - name: Verify enrollment and HTTP chat in a network-isolated AMD64 container
+        run: sh tests/docker/browser-smoke.sh stewardess-ci-steward

@@ -1,3 +1,4 @@
+import { approvalScope } from "@/lib/playbooks/approval-scope";
 import { enqueueNotificationEvent } from "@/lib/notifications/manager";
 import { isPlaybookApprovalExpired } from "@/lib/playbooks/approval-utils";
 import { queuePlaybookExecution } from "@/lib/playbooks/orchestrator";
@@ -27,6 +28,7 @@ export function createApproval(run: PlaybookRun, device: Device): PlaybookRun {
   const updated: PlaybookRun = {
     ...run,
     status: "pending_approval",
+    evidence: { ...run.evidence, preSnapshot: { ...run.evidence.preSnapshot, approvalScope: approvalScope(run, device) } },
     expiresAt: new Date(Date.now() + ttlMs).toISOString(),
     updatedAt: now,
   };
@@ -81,7 +83,10 @@ export function approveAction(id: string, approvedBy: string = "user"): Playbook
     updatedAt: now,
   };
 
-  stateStore.upsertPlaybookRun(updated);
+  const device = stateStore.getDeviceById(run.deviceId);
+  if (!device || run.policyEvaluation.decision === "DENY"
+    || run.evidence.preSnapshot?.approvalScope !== approvalScope(run, device)) return undefined;
+  if (!stateStore.transitionPendingApproval(run, updated)) return undefined;
   queuePlaybookExecution(updated, "approval");
 
   void stateStore.addAction({
@@ -119,7 +124,7 @@ export function denyAction(
     updatedAt: now,
   };
 
-  stateStore.upsertPlaybookRun(updated);
+  if (!stateStore.transitionPendingApproval(run, updated)) return undefined;
 
   void stateStore.addAction({
     actor: "user",
@@ -165,7 +170,7 @@ export function expireStale(): number {
           },
         };
 
-        stateStore.upsertPlaybookRun(escalated);
+        if (!stateStore.transitionPendingApproval(run, escalated)) continue;
 
         void stateStore.addAction({
           actor: "steward",
@@ -196,7 +201,7 @@ export function expireStale(): number {
         updatedAt: new Date().toISOString(),
       };
 
-      stateStore.upsertPlaybookRun(updated);
+      if (!stateStore.transitionPendingApproval(run, updated)) continue;
 
       void stateStore.addAction({
         actor: "steward",

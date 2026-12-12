@@ -16,6 +16,7 @@ const schema = z.object({
   llmDiscoveryLimit: z.number().int().min(1).max(100),
   incrementalFingerprintTargets: z.number().int().min(1).max(100),
   deepFingerprintTargets: z.number().int().min(1).max(200),
+  discoveryEnabled: z.boolean().optional().default(false),
   enableMdnsDiscovery: z.boolean(),
   enableSsdpDiscovery: z.boolean(),
   enableSnmpProbe: z.boolean(),

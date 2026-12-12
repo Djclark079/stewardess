@@ -1,22 +1,26 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getAuthContext } from "@/lib/auth/guard";
 import { countAuthUsers } from "@/lib/auth/identity";
-import { getAuthSettingsWithSecretFlags } from "@/lib/auth/settings";
+import { stateStore } from "@/lib/state/store";
+import { ensureEnrollmentCode } from "@/lib/auth/enrollment";
 
 export const runtime = "nodejs";
 
 export async function GET(request: NextRequest) {
   const auth = getAuthContext(request);
   const usersCount = countAuthUsers();
-  const settings = await getAuthSettingsWithSecretFlags();
+  const settings = stateStore.getAuthSettings();
+  const requiresBootstrap = usersCount === 0 && !stateStore.getApiTokenHash()
+    && !settings.ldap.enabled && !settings.oidc.enabled;
+  if (requiresBootstrap) ensureEnrollmentCode();
   const authenticated = Boolean(auth.user) || auth.source === "token";
-  const authRequired = !auth.authorized;
+  const authRequired = !authenticated;
 
   if (!authenticated) {
     return NextResponse.json({
       authenticated: false,
       authRequired,
-      requiresBootstrap: usersCount === 0,
+      requiresBootstrap,
       mode: settings.mode,
       apiTokenEnabled: settings.apiTokenEnabled,
       usersCount,
@@ -30,7 +34,7 @@ export async function GET(request: NextRequest) {
     role: auth.role,
     source: auth.source,
     mode: settings.mode,
-    requiresBootstrap: usersCount === 0,
+    requiresBootstrap,
     apiTokenEnabled: settings.apiTokenEnabled,
     usersCount,
   });

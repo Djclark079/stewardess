@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { withClientApiToken } from "@/lib/auth/client-token";
 import type { AuthSettings, AuthUser, UserRole } from "@/lib/state/types";
 import { Badge } from "@/components/ui/badge";
@@ -34,7 +34,7 @@ async function apiFetch<T>(input: RequestInfo, init?: RequestInit): Promise<T> {
 }
 
 function AccessPageContent() {
-  const router = useRouter();
+  const [setupCode, setSetupCode] = useState("");
   const params = useSearchParams();
   const [me, setMe] = useState<MeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -55,7 +55,9 @@ function AccessPageContent() {
 
   const isAdmin = me?.role === "Admin" || me?.role === "Owner";
   const isOwner = me?.role === "Owner";
-  const nextPath = params.get("next");
+  const requestedPath = params.get("next");
+  const nextPath = requestedPath?.startsWith("/") && !requestedPath.startsWith("//")
+    && !requestedPath.includes("\\") ? requestedPath : "/";
 
   const loadMe = useCallback(async () => {
     try {
@@ -112,17 +114,19 @@ function AccessPageContent() {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          code: setupCode.trim(),
           username: bootstrapUsername,
           displayName: bootstrapDisplayName,
           password: bootstrapPassword,
         }),
       });
+      setSetupCode("");
       setBootstrapPassword("");
       const current = await loadMe();
       if (current?.authenticated) {
         await loadAdminData();
         if (nextPath) {
-          router.replace(nextPath);
+          window.location.replace(nextPath);
         }
       }
       setError(null);
@@ -147,7 +151,7 @@ function AccessPageContent() {
         await loadAdminData();
       }
       if (current?.authenticated && nextPath) {
-        router.replace(nextPath);
+        window.location.replace(nextPath);
       }
       setError(null);
     } catch (err) {
@@ -161,6 +165,7 @@ function AccessPageContent() {
     setBusy(true);
     try {
       await apiFetch("/api/auth/logout", { method: "POST" });
+      window.location.replace("/access");
       setAuthSettings(null);
       setUsers([]);
       await loadMe();
@@ -300,7 +305,7 @@ function AccessPageContent() {
         <Card>
           <CardHeader>
             <CardTitle>Bootstrap Owner</CardTitle>
-            <CardDescription>Create the first Owner account.</CardDescription>
+            <CardDescription>Read .steward/setup-code on the server to create the first Owner account.</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-3 md:grid-cols-3">
             <div className="space-y-1">
@@ -320,7 +325,12 @@ function AccessPageContent() {
               />
             </div>
             <div className="md:col-span-3">
-              <Button onClick={() => void handleBootstrap()} disabled={busy || bootstrapPassword.length < 12}>
+              <Label htmlFor="setup-code">One-time setup code</Label>
+              <Input id="setup-code" type="password" autoComplete="off" value={setupCode}
+                onChange={(event) => setSetupCode(event.target.value)} />
+            </div>
+            <div className="md:col-span-3">
+              <Button onClick={() => void handleBootstrap()} disabled={busy || setupCode.trim().length !== 64 || bootstrapPassword.length < 12}>
                 Create Owner
               </Button>
             </div>

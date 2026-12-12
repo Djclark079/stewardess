@@ -3,9 +3,9 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  --font-ui: var(--font-ui-app), "Segoe UI Variable Text", "Segoe UI", sans-serif;
-  --font-heading: var(--font-ui-app), "Segoe UI Variable Display", "Segoe UI", sans-serif;
-  --font-mono: var(--font-mono-app), "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --font-ui: "Roboto", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  --font-heading: "Roboto", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   --background: oklch(0.978 0.003 255);
   --foreground: oklch(0.274 0.016 255);
   --card: oklch(0.995 0.002 255 / 94%);

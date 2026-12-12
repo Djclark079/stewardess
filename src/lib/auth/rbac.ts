@@ -56,10 +56,11 @@ export function permissionForApiRoute(pathname: string, method: string): RoutePe
   if (route.startsWith("/api/providers/oauth/") || route === "/api/providers" || route.startsWith("/api/providers/disconnect")) {
     return "admin";
   }
+  if (route.startsWith("/api/providers/models") && verb !== "GET") return "admin";
   if (route.startsWith("/api/providers/models") || route.startsWith("/api/providers/status")) {
     return "read";
   }
-  if (route.startsWith("/api/vault")) {
+  if (route === "/api/ready" || route.startsWith("/api/vault")) {
     return "admin";
   }
   if (route.startsWith("/api/audit-events")) {
@@ -92,6 +93,7 @@ export function permissionForApiRoute(pathname: string, method: string): RoutePe
     if (verb === "GET") return "read";
     return "operate";
   }
+  if (/^\/api\/devices\/[^/]+\/(remote-terminal|credentials)(\/|$)/.test(route)) return "admin";
   if (route.startsWith("/api/devices")) {
     if (verb === "GET") return "read";
     return "operate";

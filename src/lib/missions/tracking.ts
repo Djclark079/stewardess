@@ -93,8 +93,8 @@ export function countMissionTrackedSignals(mission: MissionLike): number {
 }
 
 export function listTrackedMissionInvestigations<T extends InvestigationLike>(
-  missions: MissionLike[],
-  investigations: T[],
+  missions: readonly MissionLike[],
+  investigations: readonly T[],
 ): T[] {
   const activeMissions = missions.filter((mission) => mission.status === undefined || mission.status === "active");
   const missionsById = new Map(activeMissions.map((mission) => [mission.id, mission]));

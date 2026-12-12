@@ -3,7 +3,7 @@ export const runtime = "nodejs";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
-import { isAuthorized } from "@/lib/auth/guard";
+import { getAuthContext } from "@/lib/auth/guard";
 import { approveAction, denyAction, expireStale } from "@/lib/approvals/queue";
 import { isPlaybookApprovalExpired } from "@/lib/playbooks/approval-utils";
 import { stateStore } from "@/lib/state/store";
@@ -17,10 +17,12 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  if (!isAuthorized(request)) {
+  const auth = getAuthContext(request);
+  if (!auth.authorized) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const actor = auth.user?.id ?? "service-token";
   const { id } = await params;
   const body = await request.json();
   const parsed = ActionSchema.safeParse(body);
@@ -43,14 +45,14 @@ export async function POST(
   }
 
   if (parsed.data.action === "approve") {
-    const result = approveAction(id);
+    const result = approveAction(id, actor);
     if (!result) {
       return NextResponse.json({ error: "Approval not found or already processed" }, { status: 404 });
     }
     return NextResponse.json(result);
   }
 
-  const result = denyAction(id, "user", parsed.data.reason);
+  const result = denyAction(id, actor, parsed.data.reason);
   if (!result) {
     return NextResponse.json({ error: "Approval not found or already processed" }, { status: 404 });
   }

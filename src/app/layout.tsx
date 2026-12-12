@@ -1,21 +1,14 @@
 import type { Metadata } from "next";
-import { IBM_Plex_Mono, Roboto } from "next/font/google";
+import "@fontsource/roboto/latin-400.css";
+import "@fontsource/roboto/latin-500.css";
+import "@fontsource/roboto/latin-700.css";
+import "@fontsource/ibm-plex-mono/latin-400.css";
+import "@fontsource/ibm-plex-mono/latin-500.css";
+import "@fontsource/ibm-plex-mono/latin-600.css";
 import { ThemeProvider } from "next-themes";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AppShell } from "@/components/app-shell";
 import "./globals.css";
-
-const uiFont = Roboto({
-  subsets: ["latin"],
-  variable: "--font-ui-app",
-  weight: ["400", "500", "700"],
-});
-
-const monoFont = IBM_Plex_Mono({
-  subsets: ["latin"],
-  variable: "--font-mono-app",
-  weight: ["400", "500", "600"],
-});
 
 export const metadata: Metadata = {
   title: "Steward",
@@ -31,7 +24,6 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${uiFont.variable} ${monoFont.variable}`}
     >
       <body>
         <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>

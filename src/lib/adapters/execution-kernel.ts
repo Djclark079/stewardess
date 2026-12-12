@@ -323,7 +323,7 @@ async function injectCredentialIntoCommand(
   }
 
   const hostToken = username.length > 0 ? `${username}@${device.ip}` : device.ip;
-  const baseSsh = `ssh -o BatchMode=yes -o StrictHostKeyChecking=no ${hostToken}`;
+  const baseSsh = `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes ${hostToken}`;
 
   let rewritten = command;
   for (const host of hostPatterns) {

@@ -286,7 +286,7 @@ export async function observeBrowserSurfaces(
 
             try {
               const context = await browserObj.newContext({
-                ignoreHTTPSErrors: true,
+                ignoreHTTPSErrors: false,
               });
               const page = await context.newPage();
               const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
