@@ -758,7 +758,7 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
             id: assistantId,
             sessionId,
             role: "assistant",
-            content: "The live stream ended before Steward confirmed completion. The thread state has been reloaded; if the saved reply does not appear, retry the last message.",
+            content: "The live stream ended before Stewardess confirmed completion. The thread state has been reloaded; if the saved reply does not appear, retry the last message.",
             provider: options.provider,
             error: true,
             createdAt: new Date().toISOString(),

@@ -94,7 +94,7 @@ const DEFAULT_MANIFEST_TEMPLATE: Record<string, unknown> = {
   name: "Custom Adapter",
   description: "User-managed adapter package.",
   version: "1.0.0",
-  author: "Steward User",
+  author: "Stewardess User",
   entry: "index.js",
   provides: ["enrichment"],
   configSchema: [],

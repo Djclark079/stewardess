@@ -1201,7 +1201,7 @@ const ChatMessageBubble = memo(function ChatMessageBubble({
   const toolEvents = useMemo(() => rawToolEvents ?? [], [rawToolEvents]);
   const playbookRunLink: ChatMessagePlaybookRunLink | undefined = msg.metadata?.playbookRun;
   const showWidgets = msg.role === "assistant" && toolEvents.length > 0;
-  const messageContent = msg.content || (msg.streaming ? "Steward is working..." : "");
+  const messageContent = msg.content || (msg.streaming ? "Stewardess is working..." : "");
   const orderedBlocks = useMemo(
     () => (msg.role === "assistant" ? buildAssistantBlocks(messageContent, toolEvents) : []),
     [messageContent, msg.role, toolEvents],
@@ -2140,11 +2140,11 @@ export function ChatWorkspace({
             <Bot className={cn("h-5 w-5 text-primary", compact && "h-4 w-4")} />
             <h1
               className={cn("steward-heading-font truncate text-sm font-semibold", compact && "text-[13px]")}
-              title={activeSessionId ? activeSession?.title ?? "Chat" : "Chat with Steward"}
+              title={activeSessionId ? activeSession?.title ?? "Chat" : "Chat with Stewardess"}
             >
               {activeSessionId
                 ? activeSession?.title ?? "Chat"
-                : "Chat with Steward"}
+                : "Chat with Stewardess"}
             </h1>
             {activeSessionDevice && (
               <Badge
@@ -2270,7 +2270,7 @@ export function ChatWorkspace({
                 </div>
                 <h2 className="mt-4 text-lg font-semibold">Start a conversation</h2>
                 <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-                  Ask Steward about your network, diagnose issues, or request remediation
+                  Ask Stewardess about your network, diagnose issues, or request remediation
                   actions.
                 </p>
                 {pendingSessionDeviceId && deviceById.get(pendingSessionDeviceId) && (
@@ -2369,7 +2369,7 @@ export function ChatWorkspace({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Ask Steward anything about your environment..."
+              placeholder="Ask Stewardess anything about your environment..."
               className={cn("min-h-[44px] max-h-[160px] resize-none", compact && "min-h-[40px] max-h-[132px]")}
               rows={1}
               disabled={enabledProviders.length === 0 || Boolean(chatBlockReason)}

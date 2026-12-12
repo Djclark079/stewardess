@@ -5,6 +5,8 @@ services:
     restart: unless-stopped
 
   steward:
+    image: stewardess:local
+    pull_policy: never
     platform: linux/amd64
     secrets:
       - steward_vault_key

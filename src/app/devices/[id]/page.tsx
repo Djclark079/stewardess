@@ -564,7 +564,7 @@ export default function DeviceDetailPage() {
                 <div>
                   <p className="text-sm font-medium text-amber-900 dark:text-amber-100">Onboarding pending</p>
                   <p className="text-xs text-amber-800/90 dark:text-amber-200/90">
-                    This device is adopted. Start onboarding from Chat so it can commit adapter selection, access, and any responsibilities or assurances Steward should own.
+                    This device is adopted. Start onboarding from Chat so it can commit adapter selection, access, and any responsibilities or assurances Stewardess should own.
                   </p>
                 </div>
                 <Button size="sm" onClick={() => void startOnboardingFromNudge()} disabled={startingOnboarding}>

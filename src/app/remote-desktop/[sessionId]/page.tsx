@@ -33,7 +33,7 @@ export default async function RemoteDesktopPage(
   const viewerToken = typeof query.viewerToken === "string" ? query.viewerToken : "";
 
   if (!viewerToken) {
-    return renderError("This remote desktop viewer requires a signed Steward viewer token.");
+    return renderError("This remote desktop viewer requires a signed Stewardess viewer token.");
   }
 
   let bootstrap:

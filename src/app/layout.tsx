@@ -11,7 +11,7 @@ import { AppShell } from "@/components/app-shell";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Steward",
+  title: "Stewardess",
   description: "Your network's first employee.",
 };
 

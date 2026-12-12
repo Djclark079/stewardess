@@ -103,7 +103,8 @@ async function smoke() {
     await page.getByRole("button", { name: "Save", exact: true }).first().click();
     await page.getByText("Configuration saved.").waitFor();
     await page.goto(base + "/chat");
-    await page.getByPlaceholder("Ask Steward anything about your environment...").fill("Please say hello");
+    assert.equal(await page.title(), "Stewardess");
+    await page.getByPlaceholder("Ask Stewardess anything about your environment...").fill("Please say hello");
     await page.getByRole("button", { name: "Send message" }).click();
     await page.getByText("Synthetic reply confirmed", { exact: true }).first().waitFor();
     assert.ok(sawStream && !rejectedParameter);

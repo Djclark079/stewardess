@@ -316,7 +316,7 @@ export function DeviceRemoteDesktopPanel({
                 Connecting to {protocol ? protocol.toUpperCase() : "the remote desktop"}
               </p>
               <p className="text-xs text-muted-foreground">
-                Steward is preparing the in-app session for {deviceName}.
+                Stewardess is preparing the in-app session for {deviceName}.
               </p>
             </div>
           </>
@@ -328,7 +328,7 @@ export function DeviceRemoteDesktopPanel({
                 {error ?? "The remote desktop surface is not ready yet."}
               </p>
               <p className="text-xs text-muted-foreground">
-                Steward auto-selects the device&apos;s observed RDP or VNC surface and stored credential.
+                Stewardess auto-selects the device&apos;s observed RDP or VNC surface and stored credential.
               </p>
             </div>
             <div className="flex flex-wrap justify-center gap-2">

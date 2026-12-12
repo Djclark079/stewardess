@@ -233,7 +233,7 @@ export default function DashboardPage() {
             Dashboard
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Mission control for Steward as your always-on IT operator.
+            Mission control for Stewardess as your always-on IT operator.
           </p>
         </div>
         <div className="grid gap-2 sm:grid-cols-3 xl:w-[34rem]">
@@ -356,7 +356,7 @@ export default function DashboardPage() {
                 <CardHeader className="flex flex-row items-center justify-between pb-3">
                   <div>
                     <CardTitle className="text-base">Mission Control</CardTitle>
-                    <CardDescription>What Steward currently owns</CardDescription>
+                    <CardDescription>What Stewardess currently owns</CardDescription>
                   </div>
                   <Button variant="ghost" size="sm" asChild>
                     <Link href="/missions">

@@ -13,7 +13,9 @@ Open `http://localhost:3010`.
 
 ### Docker on Ubuntu x86_64
 
-Compose selects Linux AMD64 for Steward and guacd. Docker installs native dependencies in the target image. The build context excludes local dependencies, state and Next output. Keep the app at one replica per state volume.
+The source build produces `stewardess:local`. Keep the existing Compose project name, service `steward`, volume `steward_state`, and key path during upgrades. Changing the project name can select a fresh volume. The internal session cookie, database paths and adapter identifiers retain their original names for compatibility.
+
+Compose selects Linux AMD64 for Stewardess and guacd. Docker installs native dependencies in the target image. The build context excludes local dependencies, state and Next output. Keep the app at one replica per state volume.
 
 For a **fresh install**, provision a random 32-byte wrapping key once on the Ubuntu host. The following example creates a root-only host directory and a file readable by UID 1001 in a standard rootful Docker deployment. It refuses to overwrite an existing key. Back up the key separately in protected storage before saving credentials.
 
@@ -47,7 +49,7 @@ For a mounted-key vault, restore the matching protected key and complete volume 
 2. Confirm vault access.
 3. Configure a model provider in Settings.
 4. Leave discovery off unless every reachable network is authorized and isolated. The manual scanner and new scheduled cycles require opt-in in runtime settings. Existing work can continue.
-5. Review discovered devices and provide credentials only for systems Steward should manage.
+5. Review discovered devices and provide credentials only for systems Stewardess should manage.
 6. Set runtime policy, autonomy defaults, and maintenance windows.
 7. Review the inbox, findings, and approvals.
 
@@ -60,7 +62,7 @@ For a mounted-key vault, restore the matching protected key and complete volume 
 
 ## Approvals and autonomy
 
-Steward supports:
+Stewardess supports:
 
 - observe-only devices
 - safe auto-remediation
@@ -103,7 +105,7 @@ Local state is stored under `.steward/`:
 - If live updates stall, check `/api/state/stream` and the control-plane queue in the UI.
 - If a playbook is approved but not running, inspect durable jobs and the playbook run status.
 - If discovery looks stale, trigger `POST /api/agent/run` and verify scanner leases are healthy.
-- If a provider fails, Steward keeps core monitoring state local; restore the provider and retry the blocked action.
+- If a provider fails, Stewardess keeps core monitoring state local; restore the provider and retry the blocked action.
 
 ## Offline backup and restore
 

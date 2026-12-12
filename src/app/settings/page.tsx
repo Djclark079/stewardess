@@ -437,7 +437,7 @@ function AnthropicOAuthSection({
       }
 
       const successMessage = data.credentialMode === "api-key"
-        ? "Anthropic connected. Steward stored the API key created from Anthropic Console."
+        ? "Anthropic connected. Stewardess stored the API key created from Anthropic Console."
         : "Anthropic connected via Claude Pro/Max OAuth.";
       setPhase("complete");
       setPastedCode("");
@@ -2066,7 +2066,7 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
             <CardHeader>
               <CardTitle className="text-base">Discovery Scope</CardTitle>
               <CardDescription>
-                Tune scan cadence, target budgets, and the core discovery protocols Steward uses on the network.
+                Tune scan cadence, target budgets, and the core discovery protocols Stewardess uses on the network.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -2152,7 +2152,7 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
             <CardHeader>
               <CardTitle className="text-base">Fingerprinting &amp; Enrichment</CardTitle>
               <CardDescription>
-                Control how aggressively Steward fingerprints hosts and refreshes vendor-level metadata.
+                Control how aggressively Stewardess fingerprints hosts and refreshes vendor-level metadata.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -2356,7 +2356,7 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
               {runtimeDraft.webResearchFallbackStrategy === "selected_only" && (
                 <Alert>
                   <AlertDescription>
-                    Selected-only fallback means Steward will not retry another provider if the chosen search engine returns zero results.
+                    Selected-only fallback means Stewardess will not retry another provider if the chosen search engine returns zero results.
                   </AlertDescription>
                 </Alert>
               )}

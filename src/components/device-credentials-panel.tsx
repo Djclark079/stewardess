@@ -263,7 +263,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
           <DialogHeader>
             <DialogTitle>{editingCredentialId ? "Edit Credential" : "Add Credential"}</DialogTitle>
             <DialogDescription>
-              Choose a protocol and secret type for Steward to store in the device credential vault.
+              Choose a protocol and secret type for Stewardess to store in the device credential vault.
             </DialogDescription>
           </DialogHeader>
 

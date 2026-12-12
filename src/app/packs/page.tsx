@@ -66,7 +66,7 @@ export default function PacksPage() {
   "slug": "community-ops-pack",
   "name": "Community Ops Pack",
   "version": "1.0.0",
-  "description": "Mission templates, heuristics, and tools for a custom Steward domain.",
+  "description": "Mission templates, heuristics, and tools for a custom Stewardess domain.",
   "resources": [
     { "type": "mission-template", "key": "community-mission", "title": "Community Mission" }
   ],
@@ -131,7 +131,7 @@ export default function PacksPage() {
   "slug": "community-ops-pack",
   "name": "Community Ops Pack",
   "version": "1.0.0",
-  "description": "Mission templates, heuristics, and tools for a custom Steward domain.",
+  "description": "Mission templates, heuristics, and tools for a custom Stewardess domain.",
   "resources": [
     { "type": "mission-template", "key": "community-mission", "title": "Community Mission" }
   ],

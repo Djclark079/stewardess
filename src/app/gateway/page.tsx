@@ -221,7 +221,7 @@ export default function GatewayPage() {
                 </div>
               ) : (
                 <div className="rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-                  Steward can poll Telegram directly from the control plane. No public URL is required in local-only mode.
+                  Stewardess can poll Telegram directly from the control plane. No public URL is required in local-only mode.
                 </div>
               )}
             </div>
@@ -240,7 +240,7 @@ export default function GatewayPage() {
               </div>
             </div>
             <p className="text-xs text-muted-foreground">
-              Leave the target blank if you want Steward to bind to the first chat or topic that messages the bot after Telegram is connected.
+              Leave the target blank if you want Stewardess to bind to the first chat or topic that messages the bot after Telegram is connected.
             </p>
             <Button onClick={() => void createBinding()} disabled={working}>
               {working ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Sparkles className="mr-1.5 h-4 w-4" />}

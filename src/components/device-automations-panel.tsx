@@ -339,7 +339,7 @@ export function DeviceAutomationsPanel({
             </div>
           </div>
           <CardDescription>
-            Create actions Steward can run immediately or on a schedule. Build and manage them directly here for this device.
+            Create actions Stewardess can run immediately or on a schedule. Build and manage them directly here for this device.
           </CardDescription>
           <div className="flex gap-2">
             <Button size="sm" onClick={() => openCreateDialog()}>

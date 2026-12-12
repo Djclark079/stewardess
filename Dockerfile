@@ -19,6 +19,10 @@ ARG BUILD_HEAP_MB=4096
 RUN NODE_OPTIONS="--max-old-space-size=${BUILD_HEAP_MB}" npm run build
 
 FROM node:22-bookworm-slim AS runner
+LABEL org.opencontainers.image.title="Stewardess" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.source="https://github.com/Djclark079/stewardess"
+COPY LICENSE /usr/share/doc/stewardess/LICENSE
 WORKDIR /app
 ENV NODE_ENV=production
 ENV HOSTNAME=0.0.0.0

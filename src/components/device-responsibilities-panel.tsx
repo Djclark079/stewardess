@@ -302,7 +302,7 @@ export function DeviceResponsibilitiesPanel({ deviceId, active = true, className
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-1">
             <CardTitle className="text-base">Committed Responsibilities</CardTitle>
-            <CardDescription>The deterministic responsibilities Steward owns on this device, with the checks enforcing each one.</CardDescription>
+            <CardDescription>The deterministic responsibilities Stewardess owns on this device, with the checks enforcing each one.</CardDescription>
           </div>
           <div className="flex items-center gap-1.5">
             <Button size="sm" variant="outline" className="h-8 px-2 text-[11px]" onClick={() => openCreateAssurance()}><Shield className="mr-1 size-3" />Add Assurance</Button>
@@ -350,7 +350,7 @@ export function DeviceResponsibilitiesPanel({ deviceId, active = true, className
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-1.5"><p className="text-sm font-medium">Device-wide coverage</p><Badge variant="outline">general</Badge></div>
               {renderMissionBadges(missionBadges(autonomy?.deviceMissionIds ?? []))}
-              <p className="text-xs text-muted-foreground">Checks Steward enforces directly on the device rather than under a single responsibility.</p>
+              <p className="text-xs text-muted-foreground">Checks Stewardess enforces directly on the device rather than under a single responsibility.</p>
             </div>
             <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => openCreateAssurance()}><Plus className="mr-1 size-3" />Add Check</Button>
           </div>
@@ -360,14 +360,14 @@ export function DeviceResponsibilitiesPanel({ deviceId, active = true, className
 
       <Dialog open={responsibilityDialogOpen} onOpenChange={(open) => { setResponsibilityDialogOpen(open); if (!open) resetResponsibilityForm(); }}>
         <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-lg">
-          <DialogHeader><DialogTitle>{editingResponsibilityId ? "Edit Responsibility" : "Add Responsibility"}</DialogTitle><DialogDescription>Define a responsibility Steward should explicitly own for this endpoint.</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>{editingResponsibilityId ? "Edit Responsibility" : "Add Responsibility"}</DialogTitle><DialogDescription>Define a responsibility Stewardess should explicitly own for this endpoint.</DialogDescription></DialogHeader>
           <div className="space-y-4 py-1">
             <div className="space-y-2"><Label htmlFor="responsibility-display-name">Display Name</Label><Input id="responsibility-display-name" value={responsibilityDisplayName} onChange={(event) => setResponsibilityDisplayName(event.target.value)} placeholder="Database backups" /></div>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2"><Label htmlFor="responsibility-category">Category</Label><Select value={responsibilityCategory} onValueChange={(value) => setResponsibilityCategory(value as Workload["category"])}><SelectTrigger id="responsibility-category"><SelectValue /></SelectTrigger><SelectContent>{RESPONSIBILITY_CATEGORIES.map((option) => <SelectItem key={option} value={option}>{option.replace(/_/g, " ")}</SelectItem>)}</SelectContent></Select></div>
               <div className="space-y-2"><Label htmlFor="responsibility-criticality">Criticality</Label><Select value={responsibilityCriticality} onValueChange={(value) => setResponsibilityCriticality(value as Workload["criticality"])}><SelectTrigger id="responsibility-criticality"><SelectValue /></SelectTrigger><SelectContent>{CRITICALITIES.map((option) => <SelectItem key={option} value={option}>{option}</SelectItem>)}</SelectContent></Select></div>
             </div>
-            <div className="space-y-2"><Label htmlFor="responsibility-summary">Summary</Label><Textarea id="responsibility-summary" value={responsibilitySummary} onChange={(event) => setResponsibilitySummary(event.target.value)} rows={4} placeholder="What Steward should keep healthy for this device." /></div>
+            <div className="space-y-2"><Label htmlFor="responsibility-summary">Summary</Label><Textarea id="responsibility-summary" value={responsibilitySummary} onChange={(event) => setResponsibilitySummary(event.target.value)} rows={4} placeholder="What Stewardess should keep healthy for this device." /></div>
           </div>
           <DialogFooter><Button variant="outline" onClick={() => setResponsibilityDialogOpen(false)} disabled={responsibilitySaving}>Cancel</Button><Button onClick={() => void saveResponsibility()} disabled={responsibilitySaving || !responsibilityDisplayName.trim()}>{responsibilitySaving ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : null}{editingResponsibilityId ? "Save Changes" : "Save Responsibility"}</Button></DialogFooter>
         </DialogContent>
@@ -375,7 +375,7 @@ export function DeviceResponsibilitiesPanel({ deviceId, active = true, className
 
       <Dialog open={assuranceDialogOpen} onOpenChange={(open) => { setAssuranceDialogOpen(open); if (!open) resetAssuranceForm(); }}>
         <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-lg">
-          <DialogHeader><DialogTitle>{editingAssuranceId ? "Edit Assurance" : "Add Assurance"}</DialogTitle><DialogDescription>Define how Steward should keep checking this device after responsibilities are committed.</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>{editingAssuranceId ? "Edit Assurance" : "Add Assurance"}</DialogTitle><DialogDescription>Define how Stewardess should keep checking this device after responsibilities are committed.</DialogDescription></DialogHeader>
           <div className="space-y-4 py-1">
             <div className="space-y-2"><Label htmlFor="assurance-display-name">Display Name</Label><Input id="assurance-display-name" value={assuranceDisplayName} onChange={(event) => setAssuranceDisplayName(event.target.value)} placeholder="Backup job succeeds" /></div>
             <div className="space-y-2"><Label htmlFor="assurance-responsibility">Linked Responsibility</Label><Select value={assuranceResponsibilityId} onValueChange={setAssuranceResponsibilityId}><SelectTrigger id="assurance-responsibility"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="__none__">Device-wide</SelectItem>{responsibilities.map((responsibility) => <SelectItem key={responsibility.id} value={responsibility.id}>{responsibility.displayName}</SelectItem>)}</SelectContent></Select></div>
@@ -388,7 +388,7 @@ export function DeviceResponsibilitiesPanel({ deviceId, active = true, className
               <div className="space-y-2"><Label htmlFor="assurance-monitor-type">Monitor Type</Label><Input id="assurance-monitor-type" value={assuranceMonitorType} onChange={(event) => setAssuranceMonitorType(event.target.value)} placeholder="process_health" /></div>
             </div>
             <div className="space-y-2"><Label htmlFor="assurance-required-protocols">Required Access Protocols</Label><Input id="assurance-required-protocols" value={assuranceRequiredProtocols} onChange={(event) => setAssuranceRequiredProtocols(event.target.value)} placeholder="ssh, https" /></div>
-            <div className="space-y-2"><Label htmlFor="assurance-rationale">Rationale</Label><Textarea id="assurance-rationale" value={assuranceRationale} onChange={(event) => setAssuranceRationale(event.target.value)} rows={4} placeholder="Why Steward should keep checking this responsibility." /></div>
+            <div className="space-y-2"><Label htmlFor="assurance-rationale">Rationale</Label><Textarea id="assurance-rationale" value={assuranceRationale} onChange={(event) => setAssuranceRationale(event.target.value)} rows={4} placeholder="Why Stewardess should keep checking this responsibility." /></div>
           </div>
           <DialogFooter><Button variant="outline" onClick={() => setAssuranceDialogOpen(false)} disabled={assuranceSaving}>Cancel</Button><Button onClick={() => void saveAssurance()} disabled={assuranceSaving || !assuranceDisplayName.trim()}>{assuranceSaving ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : null}{editingAssuranceId ? "Save Changes" : "Save Assurance"}</Button></DialogFooter>
         </DialogContent>

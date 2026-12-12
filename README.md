@@ -1,6 +1,5 @@
 <div align="center">
-  <img src="steward.png" alt="Steward" width="100%" />
-  <h1>Steward</h1>
+  <h1>Stewardess</h1>
   <p><strong>Your network's first employee.</strong></p>
   <p>
     <a href="#quickstart"><strong>Quickstart</strong></a>
@@ -22,14 +21,14 @@
 </div>
 
 <p align="center">
-  <a href="https://github.com/braedonsaunders/codeflow"><img src=".github/codeflow-card.svg" alt="Steward codebase stats — powered by codeflow" width="100%" /></a>
+  <a href="https://github.com/braedonsaunders/codeflow"><img src=".github/codeflow-card.svg" alt="Stewardess codebase stats — powered by codeflow" width="100%" /></a>
 </p>
 
-Steward is a self-hosted IT operations control plane for small networks: a local-first system with discovery, persistent state, graph-backed inventory, chat over live infrastructure context, policy-gated remediation, secure credential storage, device onboarding, widgets, automations, and operator access control.
+Stewardess is a self-hosted IT operations control plane for small networks: a local-first system with discovery, persistent state, graph-backed inventory, chat over live infrastructure context, policy-gated remediation, secure credential storage, device onboarding, widgets, automations, and operator access control.
 
 The current repo also includes a first-class autonomy layer:
 
-- `missions` for durable goals Steward owns over time
+- `missions` for durable goals Stewardess owns over time
 - `subagents` for domain-specific operational ownership
 - `investigations` for persistent follow-up instead of one-shot alerts
 - `packs` for installable operational knowledge
@@ -56,27 +55,27 @@ Current release highlights:
 <table>
   <tr>
     <td width="50%">
-      <img src="./docs/screenshots/inbox-overview.png" alt="Steward dashboard and inbox overview" />
+      <img src="./docs/screenshots/inbox-overview.png" alt="Stewardess dashboard and inbox overview" />
       <p><strong>Inbox and morning briefing</strong><br />Critical issues, approvals, recommendations, and operator context in one surface.</p>
     </td>
     <td width="50%">
-      <img src="./docs/screenshots/chat-workspace.png" alt="Steward chat workspace" />
+      <img src="./docs/screenshots/chat-workspace.png" alt="Stewardess chat workspace" />
       <p><strong>Conversation as the interface</strong><br />Ask why the NAS was slow yesterday and get an answer backed by live state.</p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="./docs/screenshots/device-detail.png" alt="Steward device detail and management surface" />
+      <img src="./docs/screenshots/device-detail.png" alt="Stewardess device detail and management surface" />
       <p><strong>Device detail and management surface</strong><br />Per-device health, credentials, capabilities, autonomy tier, and recent actions.</p>
     </td>
     <td width="50%">
-      <img src="./docs/screenshots/topology-map.png" alt="Steward topology and dependency map" />
+      <img src="./docs/screenshots/topology-map.png" alt="Stewardess topology and dependency map" />
       <p><strong>Topology and dependencies</strong><br />Understand blast radius, upstream dependencies, and the shape of the network at a glance.</p>
     </td>
   </tr>
 </table>
 
-## What Steward Is
+## What Stewardess Is
 
 - A Next.js 16 + React 19 application with both operator UI and JSON APIs
 - A persistent `discover -> understand -> act -> learn` agent loop with manual and scheduled execution
@@ -99,7 +98,7 @@ Current release highlights:
 
 ### Discovery and inventory
 
-Steward combines passive and active discovery so it can do more than ping a subnet. The current implementation uses ARP data, mDNS, SSDP, multicast discovery, nmap scans, reverse DNS, packet intel via `tshark`, browser-based observation of web consoles, TLS and HTTP inspection, SSH banner capture, SNMP and DNS probing, WinRM endpoint checks, MQTT broker checks, SMB negotiation, and NetBIOS hints.
+Stewardess combines passive and active discovery so it can do more than ping a subnet. The current implementation uses ARP data, mDNS, SSDP, multicast discovery, nmap scans, reverse DNS, packet intel via `tshark`, browser-based observation of web consoles, TLS and HTTP inspection, SSH banner capture, SNMP and DNS probing, WinRM endpoint checks, MQTT broker checks, SMB negotiation, and NetBIOS hints.
 
 Each device record carries services, protocols, evidence, metadata, timestamps, adoption state, and graph relationships. Discovery is not a one-shot import; it is part of the recurring agent loop.
 
@@ -129,7 +128,7 @@ Per-device pages go beyond inventory. They include access methods, stored creden
 
 ### Durable autonomy
 
-Steward now separates long-lived agency from one-shot chat turns.
+Stewardess now separates long-lived agency from one-shot chat turns.
 
 - `Workloads` and `assurances` remain the concrete device-scoped contracts and checks.
 - `Missions` sit above them and represent durable goals such as availability watch, certificate watch, backup hygiene, storage health, WAN guardian, and daily briefing.
@@ -144,7 +143,7 @@ This cutover is DB-backed and additive. It does not move product behavior into e
 
 ### Safe automation and remediation
 
-Steward does not jump straight from detection to mutation. The repo has a real approval and execution pipeline with policy evaluation, risk scoring, approval TTLs, escalation, safety gates, execution lanes, idempotency keys, verification steps, rollback sequences, and failure quarantine.
+Stewardess does not jump straight from detection to mutation. The repo has a real approval and execution pipeline with policy evaluation, risk scoring, approval TTLs, escalation, safety gates, execution lanes, idempotency keys, verification steps, rollback sequences, and failure quarantine.
 
 Built-in playbooks currently cover:
 
@@ -169,7 +168,7 @@ The current codebase also includes:
 
 ### Extensibility
 
-Steward is already designed to be extended in-repo. Adapters can contribute discovery, enrichment, capability mapping, deterministic profile matching, tool skills, and playbooks. The app includes adapter package CRUD, config editing, tool-skill configuration, and built-in starter adapters for HTTP surfaces, Docker operations, and SNMP-derived network intelligence.
+Stewardess is already designed to be extended in-repo. Adapters can contribute discovery, enrichment, capability mapping, deterministic profile matching, tool skills, and playbooks. The app includes adapter package CRUD, config editing, tool-skill configuration, and built-in starter adapters for HTTP surfaces, Docker operations, and SNMP-derived network intelligence.
 
 The new pack system broadens that model. Packs can now carry:
 
@@ -188,7 +187,7 @@ The new pack system broadens that model. Packs can now carry:
 Managed pack lifecycle is now a first-class API surface:
 
 - manifest validation
-- Steward compatibility checks
+- Stewardess compatibility checks
 - signer registry and Ed25519 signature verification for verified packs
 - materialized pack resources
 - install and upgrade history
@@ -235,7 +234,7 @@ First-time flow:
 2. Configure at least one LLM provider.
 3. Discovery defaults to off. Review network authorization and isolation before opting in under runtime settings.
 4. Review discovered devices.
-5. Add credentials only where Steward should actually manage a device.
+5. Add credentials only where Stewardess should actually manage a device.
 6. Tune runtime and system settings from the UI.
 7. Configure a Telegram gateway binding if you want chat-native briefings and approvals.
 
@@ -249,7 +248,7 @@ docker compose up --build
 
 This stack includes:
 
-- Steward on port `3010`
+- Stewardess on port `3010`
 - `guacd` for in-app remote desktop sessions
 - Persistent named volume `steward_state` mounted at `/app/.steward`
 
@@ -303,7 +302,7 @@ The repo expects real network tooling. The install scripts and postinstall hooks
 
 ## State and Security Model
 
-Steward stores local data under `.steward/`:
+Stewardess stores local data under `.steward/`:
 
 - `steward_state.db`
 - `steward_audit.db`
@@ -321,7 +320,7 @@ The current public-beta outbound notification surface is intentionally narrow:
 
 Email, Slack, Teams, SMS, and push delivery are deliberately deferred until after the first public-beta release.
 
-Telegram is now more than a notification sink. Steward includes a Telegram-first gateway with:
+Telegram is now more than a notification sink. Stewardess includes a Telegram-first gateway with:
 
 - DB-backed gateway bindings
 - inbound webhook processing
@@ -420,4 +419,4 @@ If you are contributing:
 
 ## License
 
-Steward is available under the [MIT License](./LICENSE).
+Stewardess is a fork of [Steward](https://github.com/braedonsaunders/steward) by the Steward Contributors. The original copyright and [MIT License](./LICENSE) apply.

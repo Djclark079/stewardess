@@ -254,7 +254,7 @@ export function DeviceWorkloadsPanel({
       ]);
       const snapshotData = (await snapshotRes.json()) as AdoptionSnapshot | { error?: string };
       if (!snapshotRes.ok) {
-        throw new Error((snapshotData as { error?: string }).error ?? "Failed to load Steward contract");
+        throw new Error((snapshotData as { error?: string }).error ?? "Failed to load Stewardess contract");
       }
       setSnapshot(snapshotData as AdoptionSnapshot);
 
@@ -275,7 +275,7 @@ export function DeviceWorkloadsPanel({
 
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load Steward contract");
+      setError(err instanceof Error ? err.message : "Failed to load Stewardess contract");
     } finally {
       setHasLoaded(true);
       if (!options?.silent) {
@@ -1088,7 +1088,7 @@ export function DeviceWorkloadsPanel({
   }, [draftAssurances, persistDraftUpdate, snapshot?.draft]);
 
   const resetDraft = useCallback(async () => {
-    if (!snapshot?.draft || !window.confirm("Reset the pending onboarding draft back to Steward's regenerated proposal?")) {
+    if (!snapshot?.draft || !window.confirm("Reset the pending onboarding draft back to Stewardess's regenerated proposal?")) {
       return;
     }
 
@@ -1112,7 +1112,7 @@ export function DeviceWorkloadsPanel({
   }, [deviceId, refresh, snapshot?.draft]);
 
   const deleteDraft = useCallback(async () => {
-    if (!snapshot?.draft || !window.confirm("Delete the pending onboarding draft outright? Steward will stop showing a proposal draft for this device until you regenerate one or continue onboarding in Chat.")) {
+    if (!snapshot?.draft || !window.confirm("Delete the pending onboarding draft outright? Stewardess will stop showing a proposal draft for this device until you regenerate one or continue onboarding in Chat.")) {
       return;
     }
 
@@ -1394,7 +1394,7 @@ export function DeviceWorkloadsPanel({
       <CardHeader className="pb-3">
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-1">
-            <CardTitle className="text-base">Steward Contract</CardTitle>
+            <CardTitle className="text-base">Stewardess Contract</CardTitle>
             <CardDescription>
               Committed responsibilities, enforcement checks, and any pending onboarding contract changes for this device.
             </CardDescription>
@@ -1410,7 +1410,7 @@ export function DeviceWorkloadsPanel({
         {loading ? (
           <div className="flex items-center justify-center py-10 text-sm text-muted-foreground">
             <Loader2 className="mr-2 size-4 animate-spin" />
-            Loading Steward contract
+            Loading Stewardess contract
           </div>
         ) : null}
 
@@ -1499,7 +1499,7 @@ export function DeviceWorkloadsPanel({
                   </Button>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Start onboarding to let Steward classify the endpoint, propose a contract, and capture the access surface it should use.
+                  Start onboarding to let Stewardess classify the endpoint, propose a contract, and capture the access surface it should use.
                 </p>
               </div>
             ) : null}
@@ -1510,7 +1510,7 @@ export function DeviceWorkloadsPanel({
                   <div>
                     <Label className="text-xs">Onboarding Scope</Label>
                     <p className="text-[11px] text-muted-foreground">
-                      Choose the profile and access path Steward should commit for this device.
+                      Choose the profile and access path Stewardess should commit for this device.
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -1561,7 +1561,7 @@ export function DeviceWorkloadsPanel({
                     </div>
                     {(snapshot.profiles ?? []).length === 0 ? (
                       <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                        No profile candidates detected. Steward can still finish onboarding as an access-only device.
+                        No profile candidates detected. Stewardess can still finish onboarding as an access-only device.
                       </p>
                     ) : (
                       (snapshot.profiles ?? []).map((profile) => {
@@ -1605,7 +1605,7 @@ export function DeviceWorkloadsPanel({
                     <div>
                       <p className="text-[11px] font-medium">Access Methods</p>
                       <p className="text-[10px] text-muted-foreground">
-                        Confirm which protocol path Steward should prefer after onboarding completes.
+                        Confirm which protocol path Stewardess should prefer after onboarding completes.
                       </p>
                     </div>
                     {(snapshot.accessMethods ?? []).length === 0 ? (
@@ -1659,7 +1659,7 @@ export function DeviceWorkloadsPanel({
             ) : null}
 
             <p className="text-xs text-muted-foreground">
-              Steward should end onboarding with a committed contract, including an intentionally empty one for access-only devices. Edit responsibilities and checks here when you want deterministic control; use Chat when you want Steward to refine the model agentically.
+              Stewardess should end onboarding with a committed contract, including an intentionally empty one for access-only devices. Edit responsibilities and checks here when you want deterministic control; use Chat when you want Stewardess to refine the model agentically.
             </p>
 
             <div className="space-y-2">
@@ -1667,7 +1667,7 @@ export function DeviceWorkloadsPanel({
                 <div>
                   <Label className="text-xs">Committed Responsibilities</Label>
                   <p className="text-[11px] text-muted-foreground">
-                    What Steward is explicitly responsible for keeping healthy on this endpoint.
+                    What Stewardess is explicitly responsible for keeping healthy on this endpoint.
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -1684,7 +1684,7 @@ export function DeviceWorkloadsPanel({
 
               {(snapshot?.workloads.length ?? 0) === 0 ? (
                 <p className="text-xs text-muted-foreground">
-                  No responsibilities have been committed yet. That can be intentional for access-only onboarding, or you can finish onboarding in Chat to convert observed access and adapter candidates into a concrete Steward contract.
+                  No responsibilities have been committed yet. That can be intentional for access-only onboarding, or you can finish onboarding in Chat to convert observed access and adapter candidates into a concrete Stewardess contract.
                 </p>
               ) : (
                 <div className="space-y-2">
@@ -1969,7 +1969,7 @@ export function DeviceWorkloadsPanel({
                   </Button>
                 </div>
                 <p className="text-xs text-amber-900/90 dark:text-amber-100/90">
-                  Continue onboarding in Chat or generate a fresh draft proposal here when you want Steward to propose responsibilities and assurances again.
+                  Continue onboarding in Chat or generate a fresh draft proposal here when you want Stewardess to propose responsibilities and assurances again.
                 </p>
               </div>
             ) : null}
@@ -2002,7 +2002,7 @@ export function DeviceWorkloadsPanel({
           <DialogHeader>
             <DialogTitle>Edit Pending Onboarding Draft</DialogTitle>
             <DialogDescription>
-              Refine the current onboarding summary and outstanding notes before Steward commits the contract.
+              Refine the current onboarding summary and outstanding notes before Stewardess commits the contract.
             </DialogDescription>
           </DialogHeader>
 
@@ -2012,7 +2012,7 @@ export function DeviceWorkloadsPanel({
               id="draft-summary"
               value={draftSummary}
               onChange={(event) => setDraftSummary(event.target.value)}
-              placeholder="What Steward believes it should own for this device"
+              placeholder="What Stewardess believes it should own for this device"
               rows={4}
             />
 
@@ -2071,7 +2071,7 @@ export function DeviceWorkloadsPanel({
           <DialogHeader>
             <DialogTitle>{editingDraftWorkloadKey ? "Edit Draft Responsibility" : "Add Draft Responsibility"}</DialogTitle>
             <DialogDescription>
-              Adjust the pending responsibility before it is committed into the Steward contract.
+              Adjust the pending responsibility before it is committed into the Stewardess contract.
             </DialogDescription>
           </DialogHeader>
 
@@ -2121,7 +2121,7 @@ export function DeviceWorkloadsPanel({
               id="draft-workload-summary"
               value={draftWorkloadSummary}
               onChange={(event) => setDraftWorkloadSummary(event.target.value)}
-              placeholder="What Steward should own once onboarding is committed"
+              placeholder="What Stewardess should own once onboarding is committed"
               rows={4}
             />
           </div>
@@ -2149,7 +2149,7 @@ export function DeviceWorkloadsPanel({
           <DialogHeader>
             <DialogTitle>{editingDraftAssuranceKey ? "Edit Draft Assurance" : "Add Draft Assurance"}</DialogTitle>
             <DialogDescription>
-              Adjust the pending checks Steward should commit after onboarding finishes.
+              Adjust the pending checks Stewardess should commit after onboarding finishes.
             </DialogDescription>
           </DialogHeader>
 
@@ -2238,7 +2238,7 @@ export function DeviceWorkloadsPanel({
               id="draft-assurance-rationale"
               value={draftAssuranceRationale}
               onChange={(event) => setDraftAssuranceRationale(event.target.value)}
-              placeholder="Why Steward should keep checking this after onboarding"
+              placeholder="Why Stewardess should keep checking this after onboarding"
               rows={4}
             />
           </div>
@@ -2266,7 +2266,7 @@ export function DeviceWorkloadsPanel({
           <DialogHeader>
             <DialogTitle>{editingWorkloadId ? "Edit Responsibility" : "Add Responsibility"}</DialogTitle>
             <DialogDescription>
-              Define a responsibility Steward should explicitly own for this endpoint.
+              Define a responsibility Stewardess should explicitly own for this endpoint.
             </DialogDescription>
           </DialogHeader>
 
@@ -2316,7 +2316,7 @@ export function DeviceWorkloadsPanel({
               id="workload-summary"
               value={workloadSummary}
               onChange={(event) => setWorkloadSummary(event.target.value)}
-              placeholder="What Steward is responsible for keeping healthy"
+              placeholder="What Stewardess is responsible for keeping healthy"
               rows={4}
             />
           </div>
@@ -2344,7 +2344,7 @@ export function DeviceWorkloadsPanel({
           <DialogHeader>
             <DialogTitle>{editingAssuranceId ? "Edit Assurance" : "Add Assurance"}</DialogTitle>
             <DialogDescription>
-              Define how Steward should keep checking this endpoint after onboarding is committed.
+              Define how Stewardess should keep checking this endpoint after onboarding is committed.
             </DialogDescription>
           </DialogHeader>
 
@@ -2433,7 +2433,7 @@ export function DeviceWorkloadsPanel({
               id="assurance-rationale"
               value={assuranceRationale}
               onChange={(event) => setAssuranceRationale(event.target.value)}
-              placeholder="Why Steward should keep checking this"
+              placeholder="Why Stewardess should keep checking this"
               rows={4}
             />
           </div>

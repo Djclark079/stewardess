@@ -609,7 +609,7 @@ function buildTopologySections(
         cidr,
         inference: primaryEdge
           ? `Hierarchy inferred from ${primaryEdge.name} (${primaryEdge.ip}) using device role, address, and dependency signals.`
-          : "No router or firewall was detected for this subnet, so Steward grouped devices under a fallback uplink.",
+          : "No router or firewall was detected for this subnet, so Stewardess grouped devices under a fallback uplink.",
         nodes,
         links,
         primaryEdgeId: primaryEdge?.id,
@@ -912,7 +912,7 @@ export default function TopologyPage() {
               </Badge>
             </div>
             <p className="max-w-4xl text-sm text-muted-foreground">
-              Steward now infers a usable hierarchy from discovered gateways, subnet membership, and dependency signals
+              Stewardess now infers a usable hierarchy from discovered gateways, subnet membership, and dependency signals
               so the map reads like a network path instead of a generic graph.
             </p>
           </div>

@@ -38,7 +38,7 @@ The prior milestone is recorded in local commit `a9e7834`. The following changes
 Local verification passed 137 tests across 42 files, TypeScript and lint. The worker test disables container health requests to exercise startup before any UI traffic. The rollback test uses a separate restored volume and an unenrolled database. Run both on AMD64 Linux with local image tags.
 
 ```sh
-sh tests/docker/worker-smoke.sh stewardess-ci-steward
+sh tests/docker/worker-smoke.sh stewardess:local
 sh tests/docker/rollback-smoke.sh previous-image:tag candidate-image:tag
 ```
 
@@ -97,7 +97,7 @@ Run on an AMD64 Linux Docker host with OpenSSL. The script uses an ephemeral tes
 
 ```sh
 docker compose -p stewardess-ci build steward
-sh tests/docker/browser-smoke.sh stewardess-ci-steward
+sh tests/docker/browser-smoke.sh stewardess:local
 ```
 
 The GitHub workflow includes this check. No hosted run was initiated.

@@ -220,7 +220,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
           <Shield className="h-4 w-4" />
         </motion.div>
         <div className="flex-1">
-          <h1 className="steward-sidebar-font text-[1.02rem] font-semibold text-sidebar-foreground">Steward</h1>
+          <h1 className="steward-sidebar-font text-[1.02rem] font-semibold text-sidebar-foreground">Stewardess</h1>
           <p className="text-[0.74rem] leading-tight text-muted-foreground">Network operations</p>
         </div>
         <ThemeToggle />
@@ -302,7 +302,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
         <div className="max-w-sm rounded-xl border bg-card p-6 text-center">
           <h1 className="steward-heading-font text-lg font-semibold">Authentication Required</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Redirecting to Access so you can sign in and restore the live Steward session.
+            Redirecting to Access so you can sign in and restore the live Stewardess session.
           </p>
         </div>
       </main>
@@ -334,7 +334,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
               <Menu className="h-4 w-4" />
             </Button>
           </SheetTrigger>
-          <span className="steward-sidebar-font text-sm font-semibold">Steward</span>
+          <span className="steward-sidebar-font text-sm font-semibold">Stewardess</span>
         </motion.div>
         <SheetContent side="left" className="w-[var(--steward-sidebar-width)] bg-sidebar p-0">
           <SheetTitle className="sr-only">Navigation</SheetTitle>
