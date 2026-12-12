@@ -95,3 +95,7 @@ The test instance starts with discovery disabled. Treat this setting as a schedu
 ## Chat session access
 
 New conversations and onboarding transcripts belong to the signed-in user or issuing service identity. Replacing a service token removes direct access to its old conversations. Even Owners cannot open another identity’s attributed chats via the chat API. Legacy and system-created conversations without an identity are accessible to Owners. Device summaries, operator notes, gateway communications and audit evidence may be shared separately.
+
+## Site delegation limits
+
+Use dedicated site grants for limited inventory access. Existing user and service roles are installation-wide. Never give a global account to a site-only delegate. Verify device placement before issuing grants, especially for legacy devices assigned to the default site. Treat device names as visible to delegates. Restoring an older database can restore a grant revoked after the snapshot. Review and revoke restored grants before reopening access. Shared workers, credentials and evidence still require isolation before hosting mutually untrusted tenants.

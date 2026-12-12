@@ -1994,10 +1994,17 @@ class StateStore {
       }
 
       // Sites
-      db.prepare("DELETE FROM sites").run();
+      // Preserve grants on retained sites. A deleted site must lose its grants permanently.
+      const retained = new Set(state.sites.map((site) => site.id));
+      const removeSite = db.prepare("DELETE FROM sites WHERE id = ?");
+      for (const { id } of db.prepare("SELECT id FROM sites").all() as { id: string }[]) {
+        if (!retained.has(id)) removeSite.run(id);
+      }
       const insertSite = db.prepare(`
         INSERT INTO sites (id, slug, name, timezone, createdAt, updatedAt)
         VALUES (@id, @slug, @name, @timezone, @createdAt, @updatedAt)
+        ON CONFLICT(id) DO UPDATE SET slug = excluded.slug, name = excluded.name,
+          timezone = excluded.timezone, updatedAt = excluded.updatedAt
       `);
       for (const site of state.sites) {
         insertSite.run(site);

@@ -23,6 +23,7 @@ export function permissionForApiRoute(pathname: string, method: string): RoutePe
   const route = pathname.toLowerCase();
   const verb = method.toUpperCase();
 
+  if (route === "/api/sites" || route.startsWith("/api/sites/")) return "owner";
   if (route === "/api/health") return "public";
   if (route.startsWith("/api/auth/bootstrap")) return "public";
   if (route.startsWith("/api/auth/login")) return "public";

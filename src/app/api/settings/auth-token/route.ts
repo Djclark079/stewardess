@@ -36,6 +36,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Authorization changed" }, { status: 403 });
   }
   const token = parsed.data.token;
+  if (token?.startsWith("st_site_")) {
+    return NextResponse.json({ error: "Reserved site credential prefix" }, { status: 400 });
+  }
   const role = parsed.data.role;
   try {
     stateStore.setApiTokenHash(token ? hashApiToken(token) : null, { actor: "user", role, serviceId: auth.serviceId });

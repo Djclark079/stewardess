@@ -212,6 +212,19 @@ function createSchema(database: Database.Database): void {
       updatedAt TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS site_grants (
+      id TEXT PRIMARY KEY,
+      siteId TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      role TEXT NOT NULL CHECK(role IN ('ReadOnly','Auditor')),
+      tokenHash TEXT UNIQUE NOT NULL,
+      issuedBy TEXT NOT NULL,
+      issuedAt TEXT NOT NULL,
+      expiresAt TEXT NOT NULL,
+      revokedAt TEXT,
+      revokedBy TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_site_grants_site ON site_grants(siteId, issuedAt);
+
     CREATE TABLE IF NOT EXISTS metric_series (
       id            TEXT PRIMARY KEY,
       scopeType     TEXT NOT NULL,
