@@ -16,6 +16,7 @@ export interface AuthContext {
   role?: UserRole;
   user?: AuthUser;
   source?: IdentitySource;
+  serviceId?: string;
 }
 
 function presentedApiToken(request: NextRequest): string {
@@ -24,25 +25,21 @@ function presentedApiToken(request: NextRequest): string {
   return custom || (bearer.startsWith("Bearer ") ? bearer.replace("Bearer ", "") : "");
 }
 
-function resolveTokenIdentity(request: NextRequest): { role: UserRole; source: IdentitySource } | null {
-  const requiredTokenHash = stateStore.getApiTokenHash();
-  if (!requiredTokenHash) {
-    return null;
-  }
-
+function resolveTokenIdentity(request: NextRequest) {
   const presented = presentedApiToken(request);
   if (!presented) {
     return null;
   }
 
+  const record = stateStore.getApiTokenRecord();
+  if (!record) return null;
   const presentedHash = hashApiToken(presented);
-  const valid = constantTimeEqualHex(presentedHash, requiredTokenHash);
+  const valid = constantTimeEqualHex(presentedHash, record.hash);
   if (!valid) {
     return null;
   }
 
-  // API token is treated as service-owner authority.
-  return { role: "Owner", source: "token" };
+  return { role: record.role, source: "token" as const, serviceId: record.id };
 }
 
 function resolveSessionIdentity(request: NextRequest): {
@@ -72,7 +69,9 @@ export function getAuthContext(request: NextRequest): AuthContext {
   }
   const mode = stateStore.getAuthSettings().mode;
   const tokenIdentity = mode === "session" ? null : resolveTokenIdentity(request);
-  const sessionIdentity = mode === "token" ? null : resolveSessionIdentity(request);
+  // Explicit service credentials must never inherit a more privileged cookie.
+  const hasServiceHeader = request.headers.has("authorization") || request.headers.has("x-steward-token");
+  const sessionIdentity = mode === "token" || hasServiceHeader ? null : resolveSessionIdentity(request);
   const identity = tokenIdentity ?? sessionIdentity;
 
   if (permission === "public") {
@@ -80,6 +79,7 @@ export function getAuthContext(request: NextRequest): AuthContext {
       authorized: true,
       status: 200,
       reason: "public",
+      serviceId: tokenIdentity?.serviceId,
       permission,
       role: identity?.role,
       user: tokenIdentity ? undefined : sessionIdentity?.user,
@@ -112,6 +112,7 @@ export function getAuthContext(request: NextRequest): AuthContext {
   return {
     authorized: true,
     status: 200,
+    serviceId: tokenIdentity?.serviceId,
     reason: "authorized",
     permission,
     role: identity.role,

@@ -1394,6 +1394,7 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
   const [feedback, setFeedback] = useState<{ type: "ok" | "error"; message: string } | null>(null);
   const [runtimeDraft, setRuntimeDraft] = useState(runtimeSettings);
   const [systemDraft, setSystemDraft] = useState(systemSettings);
+  const [tokenRole, setTokenRole] = useState<typeof authSettings.apiTokenRole>("ReadOnly");
   const [apiTokenDraft, setApiTokenDraft] = useState("");
   const [webResearchKeyStatus, setWebResearchKeyStatus] = useState<Record<WebResearchProvider, boolean>>({
     brave_scrape: false,
@@ -1662,7 +1663,8 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
     setSavingToken(true);
     setFeedback(null);
     try {
-      await setApiToken(apiTokenDraft.trim() || null);
+      await setApiToken(apiTokenDraft.trim() || null, tokenRole);
+      setTokenRole("ReadOnly");
       setApiTokenDraft("");
       setFeedback({
         type: "ok",
@@ -1673,7 +1675,7 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
     } finally {
       setSavingToken(false);
     }
-  }, [apiTokenDraft, setApiToken]);
+  }, [apiTokenDraft, tokenRole, setApiToken]);
 
   const content = (() => {
     switch (tab) {
@@ -2593,24 +2595,33 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
                 <div className="flex items-center justify-between">
                   <Label className="text-xs text-muted-foreground">API auth token</Label>
                   <Badge variant={authSettings.apiTokenEnabled ? "default" : "secondary"} className="text-[10px]">
-                    {authSettings.apiTokenEnabled ? "Enabled" : "Disabled"}
+                    {authSettings.apiTokenEnabled ? authSettings.apiTokenRole : "Disabled"}
                   </Badge>
                 </div>
+                <label className="flex items-center justify-between gap-2 text-xs">
+                  New token role
+                  <select className="rounded-md border bg-background p-2" value={tokenRole}
+                    onChange={e => setTokenRole(e.target.value as typeof tokenRole)}
+                    disabled={savingToken || authStatus?.role !== "Owner"}>
+                    {["ReadOnly", "Auditor", "Operator", "Admin", "Owner"].map(role => <option key={role}>{role}</option>)}
+                  </select>
+                </label>
                 <div className="flex gap-2">
                   <Input
                     type="password"
+                    autoComplete="new-password"
                     disabled={authStatus?.role !== "Owner"}
                     placeholder="Enter new token (min 16 chars)"
                     value={apiTokenDraft}
                     onChange={(e) => setApiTokenDraft(e.target.value)}
                   />
-                  <Button onClick={() => void handleSetToken()} disabled={savingToken || authStatus?.role !== "Owner"}>
+                  <Button onClick={() => void handleSetToken()} disabled={savingToken || authStatus?.role !== "Owner" || (!apiTokenDraft.trim() && !authSettings.apiTokenEnabled) || (authSettings.mode === "token" && (!apiTokenDraft.trim() || tokenRole !== "Owner"))}>
                     {savingToken ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
-                    {savingToken ? "Saving..." : "Set / Clear"}
+                    {savingToken ? "Saving..." : apiTokenDraft.trim() ? "Set token" : "Revoke token"}
                   </Button>
                 </div>
                 <p className="text-[10px] text-muted-foreground">
-                  Only Owners may change this token. It grants Owner access. Send it as `Authorization: Bearer &lt;token&gt;` or `x-steward-token`.
+                  Changing the role requires a fresh token and revokes the previous one. Token-only mode requires Owner access.
                 </p>
               </div>
             </CardContent>

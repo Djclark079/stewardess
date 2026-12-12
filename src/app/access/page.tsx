@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { withClientApiToken } from "@/lib/auth/client-token";
+import { persistApiToken, withClientApiToken } from "@/lib/auth/client-token";
 import type { AuthSettings, AuthUser, UserRole } from "@/lib/state/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -42,6 +42,7 @@ function AccessPageContent() {
 
   const [loginMethod, setLoginMethod] = useState<"local" | "ldap">("local");
   const [username, setUsername] = useState("");
+  const [serviceToken, setServiceToken] = useState("");
   const [password, setPassword] = useState("");
 
   const [bootstrapUsername, setBootstrapUsername] = useState("owner");
@@ -62,6 +63,7 @@ function AccessPageContent() {
   const loadMe = useCallback(async () => {
     try {
       const data = await apiFetch<MeResponse>("/api/auth/me");
+      if (!data.authenticated && data.mode === "session") persistApiToken(null);
       setMe(data);
       setError(null);
       return data;
@@ -137,6 +139,24 @@ function AccessPageContent() {
     }
   };
 
+  const handleTokenLogin = async () => {
+    setBusy(true);
+    try {
+      const token = serviceToken.trim();
+      const result = await apiFetch<MeResponse>("/api/auth/me", {
+        credentials: "omit", cache: "no-store", headers: { authorization: "Bearer " + token },
+      });
+      if (!result.authenticated || result.source !== "token") throw new Error("API token rejected.");
+      persistApiToken(token);
+      window.location.replace(nextPath);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setServiceToken("");
+      setBusy(false);
+    }
+  };
+
   const handleLogin = async () => {
     setBusy(true);
     try {
@@ -145,6 +165,7 @@ function AccessPageContent() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ method: loginMethod, username, password }),
       });
+      persistApiToken(null);
       setPassword("");
       const current = await loadMe();
       if (current?.authenticated && (current.role === "Admin" || current.role === "Owner")) {
@@ -164,6 +185,7 @@ function AccessPageContent() {
   const handleLogout = async () => {
     setBusy(true);
     try {
+      persistApiToken(null);
       await apiFetch("/api/auth/logout", { method: "POST" });
       window.location.replace("/access");
       setAuthSettings(null);
@@ -181,6 +203,7 @@ function AccessPageContent() {
     setBusy(true);
     try {
       const res = await apiFetch<{ ok: true; authorizeUrl: string }>("/api/auth/oidc/start");
+      persistApiToken(null);
       window.location.href = res.authorizeUrl;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -209,6 +232,11 @@ function AccessPageContent() {
       });
       setOidcSecret("");
       setLdapBindPassword("");
+      if (authSettings.mode !== me?.mode) {
+        if (authSettings.mode === "session") persistApiToken(null);
+        window.location.replace("/access");
+        return;
+      }
       await loadAdminData();
       setError(null);
     } catch (err) {
@@ -338,7 +366,21 @@ function AccessPageContent() {
         </Card>
       ) : null}
 
-      {!me?.authenticated && !me?.requiresBootstrap ? (
+      {me && !me.authenticated && me.apiTokenEnabled && me.mode !== "session" && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Sign in with an API token</CardTitle>
+            <CardDescription>This tab keeps the token until you sign out or close it.</CardDescription>
+          </CardHeader>
+          <CardContent className="flex gap-2">
+            <Input aria-label="API token" type="password" autoComplete="off" value={serviceToken}
+              onChange={event => setServiceToken(event.target.value)} />
+            <Button disabled={busy || !serviceToken.trim()} onClick={() => void handleTokenLogin()}>Use token</Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {!me?.authenticated && !me?.requiresBootstrap && me?.mode !== "token" ? (
         <Card>
           <CardHeader>
             <CardTitle>Sign In</CardTitle>
@@ -394,12 +436,16 @@ function AccessPageContent() {
             <div className="grid gap-3 md:grid-cols-3">
               <div className="space-y-1">
                 <Label>Mode</Label>
-                <Input
+                <select aria-label="Authentication mode" className="block w-full rounded-md border bg-background p-2 text-sm"
                   value={authSettings.mode}
-                  onChange={(e) =>
-                    setAuthSettings((prev) => prev ? { ...prev, mode: e.target.value as AuthSettings["mode"] } : prev)
-                  }
-                />
+                  onChange={e => setAuthSettings({ ...authSettings, mode: e.target.value as AuthSettings["mode"] })}>
+                  <option value="hybrid">Sessions and API token</option>
+                  <option value="session">Sessions only</option>
+                  <option value="token" disabled={!authSettings.apiTokenEnabled || authSettings.apiTokenRole !== "Owner"}>Owner token only</option>
+                </select>
+                {authSettings.mode === "token" && me.mode !== "token" && (
+                  <p className="text-xs text-muted-foreground">Saving ends all sessions. Keep the Owner token available to sign back in.</p>
+                )}
               </div>
               <div className="space-y-1">
                 <Label>Session TTL (hours)</Label>

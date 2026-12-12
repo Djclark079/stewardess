@@ -22,6 +22,7 @@ vi.mock("@/lib/state/db", async (importOriginal) => {
 vi.mock("@/lib/state/store", () => ({
   stateStore: {
     getApiTokenHash: () => fixture.tokenHash,
+    getApiTokenRecord: () => fixture.tokenHash && ({ hash: fixture.tokenHash, role: "Owner", id: "legacy" }),
     getAuthSettings: () => ({
       mode: fixture.mode, sessionTtlHours: 24, ldap: { enabled: false }, oidc: { enabled: false },
     }),

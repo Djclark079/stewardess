@@ -14,7 +14,7 @@ Steward does not use environment variables for product behavior.
 
 SQLite limits validly shaped login requests to eight per normalized username across local and LDAP methods in a 60-second window. Owner enrollment has a separate eight-attempt window. Both share a 60-request ceiling per 60 seconds. Successful attempts count too. A shared limit can temporarily block legitimate users. No forwarded client address is trusted. Role changes and disabling an account invalidate existing sessions. Supply fresh secrets when moving a configured directory or identity provider to a different destination.
 
-New chat screenshots are stored as ordinary SQLite content, outside the encrypted credential vault. Each image is limited to 8 MiB and is deleted logically with its chat session. Protect the volume, WAL, snapshots and backups. Service token callers share one identity across rotations. Older files lack ownership metadata and are restricted to Owner authority. Earlier embedded images and existing transcripts are unchanged. Text preview masking covers common secrets but cannot detect everything, especially sensitive pixels. Use synthetic data during testing. Additional retention, access control and outbound filtering work remains.
+New chat screenshots are stored as ordinary SQLite content, outside the encrypted credential vault. Each image is limited to 8 MiB and is deleted logically with its chat session. Protect the volume, WAL, snapshots and backups. Each rotation assigns a new service identity. The previous identity's SQLite images remain linked to their chats but cannot be retrieved by the new token. Older files lack ownership metadata and are restricted to Owner authority. Earlier embedded images and existing transcripts are unchanged. Text preview masking covers common secrets but cannot detect everything, especially sensitive pixels. Use synthetic data during testing. Additional retention, access control and outbound filtering work remains.
 
 ## Secrets and vault
 
@@ -84,7 +84,9 @@ Before public release:
 
 ## Operational boundaries in the Stewardess test build
 
-The service API token has Owner authority. Protect it like an administrator password. Prefer individual cookie sessions for attribution. Browser clients using the service token retain it in local storage. Never paste tokens into URLs, chat messages, screenshots or diagnostics. Protect both web and viewer connections with TLS outside the isolated test environment.
+The single service token defaults to ReadOnly when issued. Existing tokens retain Owner authority during migration. Review their use before rotating. Prefer individual cookie sessions for attribution. All clients holding the same token share one role and identity. The role limits API actions, but read access still includes operational state. There are no per-device scopes or automatic token expiration.
+
+Browser token sign-in uses session storage. The first tab to read a legacy local-storage token moves it to session storage. Sign out to clear the tab's copy. Browser sign-out does not revoke the server credential. A service authorization header takes precedence over the cookie and an invalid token cannot fall back to a session. Remove stale authorization headers before using a cookie session. Never paste tokens into URLs, chat messages, screenshots or diagnostics. Protect both web and viewer connections with TLS outside the isolated test environment.
 
 New manual playbook approvals bind device identity, address and operation details to the reviewed request. Review the operation again if a target changes. Older pending requests may need to be recreated. A failed or interrupted external action can have partial effects. Check the device and the audit record before retrying.
 

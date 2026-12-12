@@ -50,6 +50,7 @@ export interface AuthClientStatus {
   apiTokenEnabled: boolean;
   role?: UserRole;
   source?: "token" | "session";
+  serviceId?: string;
   user?: AuthUser;
 }
 
@@ -270,7 +271,7 @@ export interface StewardContextValue {
   deleteAdapterPackage: (id: string) => Promise<void>;
   saveRuntimeSettings: (settings: RuntimeSettings) => Promise<void>;
   saveSystemSettings: (settings: SystemSettings) => Promise<void>;
-  setApiToken: (token: string | null) => Promise<void>;
+  setApiToken: (token: string | null, role: UserRole) => Promise<void>;
   setDeviceAdoptionStatus: (id: string, status: DeviceAdoptionStatus) => Promise<void>;
   createPolicyRule: (
     input: Omit<PolicyRule, "id" | "createdAt" | "updatedAt">,
@@ -763,15 +764,15 @@ export function StewardProvider({ children }: { children: ReactNode }) {
     await loadState();
   }, [loadState]);
 
-  const setApiToken = useCallback(async (token: string | null) => {
+  const setApiToken = useCallback(async (token: string | null, role: UserRole) => {
     await fetchJson("/api/settings/auth-token", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ token }),
+      body: JSON.stringify({ token, role }),
     });
-    persistApiToken(token?.trim() ? token.trim() : null);
+    if (authStatus?.source === "token") persistApiToken(token?.trim() || null);
     await loadState();
-  }, [loadState]);
+  }, [authStatus?.source, loadState]);
 
   const setDeviceAdoptionStatus = useCallback(async (id: string, status: DeviceAdoptionStatus) => {
     await fetchJson(`/api/devices/${id}`, {
@@ -884,6 +885,7 @@ export function StewardProvider({ children }: { children: ReactNode }) {
       },
       authSettings: state?.authSettings ?? {
         apiTokenEnabled: false,
+        apiTokenRole: "ReadOnly",
         mode: "hybrid",
         sessionTtlHours: 12,
         oidc: {

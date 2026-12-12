@@ -4,7 +4,9 @@ export function getStoredApiToken(): string | null {
   if (typeof window === "undefined") {
     return null;
   }
-  const value = window.localStorage.getItem(STEWARD_API_TOKEN_STORAGE_KEY);
+  const legacy = window.localStorage.getItem(STEWARD_API_TOKEN_STORAGE_KEY);
+  const value = window.sessionStorage.getItem(STEWARD_API_TOKEN_STORAGE_KEY) ?? legacy;
+  if (legacy) persistApiToken(value);
   return value && value.trim().length > 0 ? value.trim() : null;
 }
 
@@ -12,11 +14,12 @@ export function persistApiToken(token: string | null): void {
   if (typeof window === "undefined") {
     return;
   }
+  window.localStorage.removeItem(STEWARD_API_TOKEN_STORAGE_KEY);
   if (!token) {
-    window.localStorage.removeItem(STEWARD_API_TOKEN_STORAGE_KEY);
+    window.sessionStorage.removeItem(STEWARD_API_TOKEN_STORAGE_KEY);
     return;
   }
-  window.localStorage.setItem(STEWARD_API_TOKEN_STORAGE_KEY, token);
+  window.sessionStorage.setItem(STEWARD_API_TOKEN_STORAGE_KEY, token);
 }
 
 export function withClientApiToken(init?: RequestInit): RequestInit {

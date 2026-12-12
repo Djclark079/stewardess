@@ -33,6 +33,7 @@ export async function GET(request: NextRequest) {
     user: auth.user,
     role: auth.role,
     source: auth.source,
+    serviceId: auth.serviceId,
     mode: settings.mode,
     requiresBootstrap,
     apiTokenEnabled: settings.apiTokenEnabled,

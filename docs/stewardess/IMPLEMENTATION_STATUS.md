@@ -1,5 +1,23 @@
 # Stewardess implementation status
 
+## December 12, 2026 · Service token roles and revocation
+
+The recovery and worker milestone below is committed locally as `31bdf11`. Subsequent work advances P0.1, P0.3 and P0.4.
+
+- Owners can assign one of the five existing roles to a replacement token. New tokens default to ReadOnly. A one-time migration retains Owner for existing credentials. [Review and rotate legacy tokens](../operator-guide.md#service-token-rotation).
+- Service credentials take precedence over cookies. Token rotation assigns a new service identity for approval decisions and chat images. Browser sign-in uses tab storage. Revoked credentials lose state-stream access on the next authorization check.
+- Local lint, TypeScript and 149 tests across 43 files passed. The tests include a permission matrix, migration, stale service requests, revoked streams and attribution of a denied action.
+- The first Ubuntu browser run caught a chat history request by a ReadOnly client. The server rejected it. The UI now checks the operate permission before starting chat and hides its navigation for restricted roles.
+- Service access remains a single shared credential. Separate integration identities, automatic expiration, per-device scopes, transcript isolation and a full route-by-route review remain open. Existing tokens with Owner authority require operator review.
+
+The corrected `stewardess-test:2995d42e` passed both Chromium runs, including the Auditor role selector, Owner cookie separation, token login and sign-out. The previous `f9d3cf42` image supplied a legacy token for the upgrade test. Rotation to ReadOnly persisted across restart. Worker startup, offline recovery and rollback checks also passed. The image reported Linux AMD64 and all three native Node modules were x86-64. The pre-upgrade snapshot checksum passed. During container replacement the relay briefly reset connections. Once all three services reported healthy, liveness and access returned 200 and anonymous state, vault and readiness returned 401. The isolated project still had zero accounts and no token enabled.
+
+Run the additional migration test on AMD64 Linux with the unscoped legacy image and the scoped candidate already available locally. It creates a disposable Owner, upgrades, rotates the token and restarts without external networking.
+
+```sh
+sh tests/docker/token-migration.sh legacy-image:tag candidate-image:tag
+```
+
 ## December 12, 2026 · Recovery, access and worker lifecycle
 
 The prior milestone is recorded in local commit `a9e7834`. The following changes build on it.

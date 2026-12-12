@@ -11,6 +11,12 @@ Steward runs as a local-first system:
 - The vault stores credentials and provider secrets encrypted at rest.
 - The UI and JSON APIs are served from the same Next.js application that hosts the control plane.
 
+## Request identities
+
+The API guard selects either a user session or a service credential. Explicit authorization headers suppress cookie fallback. One service token is active at a time. SQLite stores its digest, role and identifier in the same transaction as the authentication settings history entry. Only the role and enabled flag enter that history. A replacement receives a new identifier. Chat image ownership and approval decisions use the identifier to distinguish token generations.
+
+The state stream checks authorization before each patch. Approval decisions and token changes check the caller again after reading the request. These checks cannot undo an action already dispatched. See [service token rotation](operator-guide.md#service-token-rotation) for upgrade and rollback considerations.
+
 ## Control plane
 
 The runtime is organized around durable jobs instead of timer-bound inline work.

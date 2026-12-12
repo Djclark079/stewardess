@@ -2313,6 +2313,18 @@ export function applyStateSchemaAndMigrations(database: Database.Database): void
   database.pragma("journal_mode = WAL");
   database.pragma("foreign_keys = ON");
   createSchema(database);
+  // Preserve existing automation access once. Never grant Owner on a missing
+  // role after migration, including after a token has been cleared.
+  database.transaction(() => {
+    if (database.prepare("SELECT 1 FROM metadata WHERE key = 'auth.tokenScopeMigrated'").get()) return;
+    database.exec(`
+      INSERT OR IGNORE INTO metadata (key, value)
+        SELECT 'auth.apiTokenRole', 'Owner' FROM metadata WHERE key = 'auth.apiTokenHash' AND value <> '';
+      INSERT OR IGNORE INTO metadata (key, value)
+        SELECT 'auth.apiTokenId', 'legacy' FROM metadata WHERE key = 'auth.apiTokenHash' AND value <> '';
+      INSERT INTO metadata (key, value) VALUES ('auth.tokenScopeMigrated', 'true');
+    `);
+  }).immediate();
   migrateProviderConfigSchema(database);
   ensureColumn(database, "provider_configs", "temperatureMode", "TEXT");
   ensureColumn(database, "provider_configs", "apiStyle", "TEXT");

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { TokenConflict } from "@/lib/auth/token";
 import type Database from "better-sqlite3";
 import {
   getAuditDb,
@@ -1422,6 +1423,7 @@ class StateStore {
       : {};
 
     return {
+      apiTokenRole: parseRole(raw.apiTokenRole, "ReadOnly"),
       apiTokenEnabled: parseBool(raw.apiTokenEnabled, defaults.apiTokenEnabled),
       mode: parseMode(raw.mode),
       sessionTtlHours: Math.min(24 * 30, parsePositiveInt(raw.sessionTtlHours, defaults.sessionTtlHours)),
@@ -1605,12 +1607,16 @@ class StateStore {
   private readAuthSettings(db: Database.Database, asOf?: string): AuthSettings {
     const snapshot = this.getLatestSettingsHistoryEntry<AuthSettings>(db, "auth", asOf);
     if (snapshot) {
-      return this.coerceAuthSettings(snapshot.payload);
+      const settings = this.coerceAuthSettings(snapshot.payload);
+      if (!asOf) settings.apiTokenRole = this.readTokenRecord(db)?.role ?? "ReadOnly";
+      else if (snapshot.payload.apiTokenRole === undefined && settings.apiTokenEnabled) settings.apiTokenRole = "Owner";
+      return settings;
     }
 
     const hash = this.readSettingFromMetadata(db, "auth.apiTokenHash");
     const enabledRaw = this.readSettingFromMetadata(db, "auth.apiTokenEnabled");
     return this.coerceAuthSettings({
+      apiTokenRole: this.readTokenRecord(db)?.role,
       apiTokenEnabled: Boolean(hash) || enabledRaw === "true" || enabledRaw === "1",
       mode: this.readSettingFromMetadata(db, "auth.mode"),
       sessionTtlHours: this.readSettingFromMetadata(db, "auth.sessionTtlHours"),
@@ -3130,6 +3136,22 @@ class StateStore {
     return this.withDbRecovery("StateStore.getAuthSettings", (db) => this.readAuthSettings(db, asOf));
   }
 
+  private readTokenRecord(db: Database.Database) {
+    const row = db.prepare(`
+      SELECT h.value AS hash, r.value AS role, i.value AS id
+      FROM metadata h JOIN metadata r ON r.key = 'auth.apiTokenRole'
+      JOIN metadata i ON i.key = 'auth.apiTokenId'
+      WHERE h.key = 'auth.apiTokenHash'
+    `).get() as { hash: string; role: AuthSettings["apiTokenRole"]; id: string } | undefined;
+    if (!row?.id || !/^[a-f0-9]{64}$/.test(row.hash)
+      || !["Owner", "Admin", "Operator", "Auditor", "ReadOnly"].includes(row.role)) return null;
+    return row;
+  }
+
+  getApiTokenRecord() {
+    return this.withDbRecovery("StateStore.getApiTokenRecord", db => this.readTokenRecord(db));
+  }
+
   getApiTokenHash(): string | null {
     return this.withDbRecovery("StateStore.getApiTokenHash", (db) => {
       const row = db.prepare("SELECT value FROM metadata WHERE key = 'auth.apiTokenHash'").get() as { value: string } | undefined;
@@ -3265,32 +3287,43 @@ class StateStore {
 
   setApiTokenHash(
     hash: string | null,
-    options?: { actor?: SettingsHistoryEntry["actor"]; effectiveFrom?: string },
+    options?: { actor?: SettingsHistoryEntry["actor"]; role?: AuthSettings["apiTokenRole"]; serviceId?: string },
   ): void {
     this.withDbRecovery("StateStore.setApiTokenHash", (db) => {
       const write = db.transaction(() => {
-        if (!hash && this.readAuthSettings(db).mode === "token") throw new Error("Token-only mode requires a token");
+        if (options?.serviceId && options.serviceId !== this.readTokenRecord(db)?.id) {
+          throw new TokenConflict("This token has already been replaced");
+        }
+        const role = hash ? options?.role ?? "ReadOnly" : "ReadOnly";
+        if ((!hash || role !== "Owner") && (this.readAuthSettings(db).mode === "token"
+          || !db.prepare("SELECT 1 FROM auth_users WHERE role = 'Owner' AND disabled = 0").get())) {
+          throw new TokenConflict("An active Owner account and session access are required");
+        }
         if (hash) {
+          if (this.readTokenRecord(db)?.hash === hash) throw new TokenConflict("Use a new token when rotating");
+          const put = db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)");
+          put.run("auth.apiTokenRole", role);
+          put.run("auth.apiTokenId", randomUUID());
           db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.apiTokenHash', ?)").run(hash);
           db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.apiTokenEnabled', 'true')").run();
         } else {
-          db.prepare("DELETE FROM metadata WHERE key = 'auth.apiTokenHash'").run();
+          db.prepare("DELETE FROM metadata WHERE key IN ('auth.apiTokenHash','auth.apiTokenRole','auth.apiTokenId')").run();
           db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.apiTokenEnabled', 'false')").run();
         }
         const current = this.readAuthSettings(db);
         const authSettings: AuthSettings = {
           ...current,
           apiTokenEnabled: Boolean(hash),
+          apiTokenRole: role,
         };
         this.appendSettingsHistory(
           db,
           "auth",
           authSettings as unknown as Record<string, unknown>,
           options?.actor ?? "user",
-          options?.effectiveFrom,
         );
       });
-      write();
+      write.immediate();
     });
   }
 
@@ -3302,7 +3335,11 @@ class StateStore {
       const write = db.transaction(() => {
         const normalized = this.coerceAuthSettings(settings);
         normalized.apiTokenEnabled = Boolean(db.prepare("SELECT 1 FROM metadata WHERE key = 'auth.apiTokenHash' AND value <> ''").get());
-        if (normalized.mode === "token" && !normalized.apiTokenEnabled) throw new Error("Token-only mode requires a token");
+        normalized.apiTokenRole = this.readTokenRecord(db)?.role ?? "ReadOnly";
+        if (normalized.mode === "token" && normalized.apiTokenRole !== "Owner") throw new Error("Token-only mode requires an Owner token");
+        if (normalized.mode === "session" && !db.prepare("SELECT 1 FROM auth_users WHERE role = 'Owner' AND disabled = 0").get()) {
+          throw new Error("Session-only mode requires an active Owner");
+        }
         if (normalized.mode === "token") db.prepare("DELETE FROM auth_sessions").run();
         const put = db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)");
         put.run("auth.apiTokenEnabled", String(normalized.apiTokenEnabled));

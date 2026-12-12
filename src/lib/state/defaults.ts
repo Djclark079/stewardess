@@ -173,6 +173,7 @@ export const defaultSystemSettings = (): SystemSettings => ({
 
 export const defaultAuthSettings = (): AuthSettings => ({
   apiTokenEnabled: false,
+  apiTokenRole: "ReadOnly",
   mode: "hybrid",
   sessionTtlHours: 12,
   oidc: {

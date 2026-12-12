@@ -109,6 +109,47 @@ async function smoke() {
     assert.ok(sawStream && !rejectedParameter);
     assert.deepEqual(errors, []);
     console.log("Passed enrollment, provider draft, saved key and HTTP chat streaming");
+
+    const token = crypto.randomUUID();
+    await page.goto(base + "/settings");
+    await page.getByRole("tab", { name: "System", exact: true }).click();
+    const role = page.getByLabel("New token role");
+    assert.equal(await role.inputValue(), "ReadOnly");
+    await role.selectOption("Auditor");
+    await page.getByPlaceholder("Enter new token (min 16 chars)").fill(crypto.randomUUID());
+    const issued = page.waitForResponse(r => r.url() === base + "/api/settings/auth-token" && r.request().method() === "POST");
+    await page.getByRole("button", { name: "Set token", exact: true }).click();
+    const saved = await issued;
+    assert.equal(saved.status(), 200);
+    assert.equal((await saved.json()).apiTokenRole, "Auditor");
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("steward.apiToken")), null);
+    console.log("Passed token role selector and Owner session preservation");
+    const checks = await page.evaluate(async value => {
+      const headers = { authorization: "Bearer " + value };
+      const create = await fetch("/api/settings/auth-token", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: value }),
+      });
+      const me = await fetch("/api/auth/me", { headers }).then(r => r.json());
+      const restricted = await fetch("/api/settings/auth-token", {
+        method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ token: null }),
+      });
+      const owner = await fetch("/api/auth/me").then(r => r.json());
+      return [create.status, me.role, me.source, restricted.status, owner.role];
+    }, token);
+    assert.deepEqual(checks, [200, "ReadOnly", "token", 403, "Owner"]);
+    await page.goto(base + "/access");
+    await page.getByRole("button", { name: "Sign Out" }).click();
+    await page.getByLabel("API token", { exact: true }).fill(token);
+    await page.getByRole("button", { name: "Use token" }).click();
+    await page.waitForURL(base + "/");
+    await page.goto(base + "/access");
+    await page.getByText(/Signed in as.*ReadOnly/).first().waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem("steward.apiToken")), null);
+    await page.getByRole("button", { name: "Sign Out" }).click();
+    await page.getByRole("button", { name: "Use token" }).waitFor();
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("steward.apiToken")), null);
+    assert.deepEqual(errors, []);
+    console.log("Passed scoped API token, Owner cookie separation, browser sign-in and sign-out");
   } finally {
     await browser.close();
   }

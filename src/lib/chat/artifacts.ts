@@ -5,7 +5,7 @@ import { getDb } from "@/lib/state/db";
 export function artifactPrincipal(auth: AuthContext): string | undefined {
   if (!auth.authorized) return;
   if (auth.user) return "user:" + auth.user.id;
-  if (auth.source === "token") return "service";
+  if (auth.source === "token" && auth.serviceId) return auth.serviceId === "legacy" ? "service" : "service:" + auth.serviceId;
 }
 
 export function imageType(bytes: Buffer): string | undefined {

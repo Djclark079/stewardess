@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { getAuthContext } from "@/lib/auth/guard";
 import { getAuthSettingsWithSecretFlags, setAuthSecrets } from "@/lib/auth/settings";
+import { getDb } from "@/lib/state/db";
 import { stateStore } from "@/lib/state/store";
 
 export const runtime = "nodejs";
@@ -55,8 +56,11 @@ export async function POST(request: NextRequest) {
   const current = await getAuthSettingsWithSecretFlags();
   const input = payload.data;
 
-  if (input.mode === "token" && !stateStore.getApiTokenHash()) {
-    return NextResponse.json({ error: "Set an API token before choosing token-only mode." }, { status: 409 });
+  if (input.mode === "session" && !getDb().prepare("SELECT 1 FROM auth_users WHERE role = 'Owner' AND disabled = 0").get()) {
+    return NextResponse.json({ error: "Create an active Owner before choosing session-only mode." }, { status: 409 });
+  }
+  if (input.mode === "token" && stateStore.getApiTokenRecord()?.role !== "Owner") {
+    return NextResponse.json({ error: "Set an Owner API token before choosing token-only mode." }, { status: 409 });
   }
   if ((current.oidc.clientSecretConfigured && (input.oidc.issuer !== current.oidc.issuer || input.oidc.clientId !== current.oidc.clientId)
        && input.oidc.clientSecret === undefined)

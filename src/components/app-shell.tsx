@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle } from "@/components/ui/sheet";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { roleHasPermission } from "@/lib/auth/rbac";
 import { ChatRuntimeProvider } from "@/lib/hooks/use-chat-runtime";
 import { StewardProvider, useSteward } from "@/lib/hooks/use-steward";
 import { countOpenJobs } from "@/lib/jobs";
@@ -191,7 +192,8 @@ function VaultIndicator() {
 
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
-  const { overview, playbookRuns } = useSteward();
+  const { overview, playbookRuns, authStatus } = useSteward();
+  const canChat = authStatus?.role && roleHasPermission(authStatus.role, "operate");
   const reduceMotion = useReducedMotion();
   const layoutGroupId = onNavigate ? "mobile-sidebar-nav" : "desktop-sidebar-nav";
   const isRouteActive = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
@@ -231,7 +233,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
           initial={reduceMotion ? undefined : "initial"}
           animate={reduceMotion ? undefined : "animate"}
         >
-          {navGroups.map((group) => (
+          {navGroups.filter(group => canChat || !group.items.every(item => item.href === "/chat")).map((group) => (
             <section key={group.label} className="space-y-1">
               <p className="px-3 pb-1 text-[0.62rem] font-semibold tracking-[0.12em] text-sidebar-foreground/42 uppercase">
                 {group.label}
@@ -370,10 +372,16 @@ function ShellInner({ children }: { children: React.ReactNode }) {
 function SessionShell({ children }: { children: React.ReactNode }) {
   const { authStatus } = useSteward();
   const authenticated = authStatus?.authenticated === true;
-  const identity = authenticated ? authStatus.user?.id ?? "token" : "anonymous";
+  const pathname = usePathname();
+  const canChat = authenticated && !!authStatus.role && roleHasPermission(authStatus.role, "operate");
+  const identity = authenticated ? authStatus.user?.id ?? authStatus.serviceId ?? "token" : "anonymous";
   return (
-    <ChatRuntimeProvider key={identity} authenticated={authenticated}>
-      <ShellInner>{children}</ShellInner>
+    <ChatRuntimeProvider key={identity + ":" + canChat} authenticated={canChat}>
+      <ShellInner>
+        {pathname === "/chat" && !canChat
+          ? authenticated && <p className="p-6 text-sm">Chat requires an Operator, Admin or Owner account.</p>
+          : children}
+      </ShellInner>
     </ChatRuntimeProvider>
   );
 }

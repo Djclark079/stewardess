@@ -148,3 +148,11 @@ Test `trial/state` in isolation with the new key mounted as the service wrapping
 After enrollment, review pending work and discovery settings before enabling **Start background workers on server restart** in Settings. Restart one instance. An active Owner and initialized, unlockable vault are required for automatic startup. Check the `worker_startup` log entry and authenticated readiness. The default is on demand. Turning off startup does not halt running work or prevent manual operations. Discovery has a separate switch.
 
 Allow the process time to stop. An in-flight lease may remain until expiry. If an interrupted playbook is quarantined, compare device state to the recorded intent and check the audit trail and rollback status. Do not assume the action failed. Only authorize a fresh run after confirming it is safe. Automatic reconciliation of external changes remains incomplete.
+
+## Service token rotation
+
+Owners can set the service token in Settings under System. Use the least privileged role that supports the integration. Existing tokens retain Owner permissions on upgrade. New tokens default to ReadOnly. Changing role requires a fresh token. Generate a unique value with a password manager, keep it in a protected location and update clients when rotating. Only one token is active at a time. Never recycle an old value.
+
+To move from token-only access to a restricted token, first confirm there is an active Owner account with working credentials. Switch to hybrid access, then sign in as that Owner in a separate browser session. Verify access before replacing the service token. Check the client role with `GET /api/auth/me`. To revoke without replacing, leave the new token field blank and choose **Revoke token**. Signing out of a browser clears its copy only.
+
+Before enabling token-only access, verify an Owner token independently. Saving token-only mode ends all existing cookie sessions. Use the API token sign-in form on the access page to reconnect. Do not roll back by opening scoped-token state with an older image. Older versions treat every service token as Owner. Restore the matching pre-upgrade volume and review credentials before permitting client access.

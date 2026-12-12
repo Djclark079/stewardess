@@ -19,12 +19,16 @@ export async function POST(
 ) {
   const auth = getAuthContext(request);
   if (!auth.authorized) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Unauthorized" }, { status: auth.status });
   }
 
-  const actor = auth.user?.id ?? "service-token";
+  const actor = auth.user?.id ?? (auth.serviceId && "service:" + auth.serviceId);
   const { id } = await params;
-  const body = await request.json();
+  const body = await request.json().catch(() => null);
+  const current = getAuthContext(request);
+  if (!actor || !current.authorized || current.serviceId !== auth.serviceId || current.user?.id !== auth.user?.id) {
+    return NextResponse.json({ error: "Authorization changed" }, { status: 403 });
+  }
   const parsed = ActionSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
