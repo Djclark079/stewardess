@@ -2638,10 +2638,10 @@ class StateStore {
   }
 
   getControlPlaneHealth(): ControlPlaneHealth {
-    this.cleanupExpiredRuntimeLeases();
-    const leases = this.getRuntimeLeases();
+    const now = Date.now();
+    const leases = this.getRuntimeLeases().filter(lease => Date.parse(lease.expiresAt) > now);
     const longRunningThresholdMs = 5 * 60_000;
-    const longRunningCutoffIso = new Date(Date.now() - longRunningThresholdMs).toISOString();
+    const longRunningCutoffIso = new Date(now - longRunningThresholdMs).toISOString();
     const queueSnapshot = this.withAuditDbRecovery("StateStore.getControlPlaneHealth.queue", (auditDb) => {
       const rows = auditDb.prepare(`
         SELECT
@@ -2651,13 +2651,14 @@ class StateStore {
           MIN(CASE WHEN status = 'pending' THEN runAfter END) AS oldestPendingRunAfter,
           MIN(CASE WHEN status = 'processing' THEN updatedAt END) AS oldestProcessingUpdatedAt,
           MAX(updatedAt) AS newestUpdatedAt,
+          SUM(CASE WHEN status = 'pending' AND runAfter <= ? THEN 1 ELSE 0 END) AS overduePending,
           SUM(CASE WHEN status = 'processing' AND updatedAt <= ? THEN 1 ELSE 0 END) AS longRunningProcessing
         FROM durable_jobs
         WHERE kind <> 'action_log'
           AND status IN ('pending', 'processing')
         GROUP BY kind
         ORDER BY kind ASC
-      `).all(longRunningCutoffIso) as Array<Record<string, unknown>>;
+      `).all(longRunningCutoffIso, longRunningCutoffIso) as Array<Record<string, unknown>>;
 
       const queue = rows.map((row) => {
         const lane: ControlPlaneQueueLane = {
@@ -2680,6 +2681,7 @@ class StateStore {
 
       return {
         queue,
+        overduePending: rows.reduce((total, row) => total + Number(row.overduePending ?? 0), 0),
         longRunningProcessing: rows.reduce(
           (total, row) => total + Number(row.longRunningProcessing ?? 0),
           0,
@@ -2691,6 +2693,11 @@ class StateStore {
     const summary = {
       pending: queue.reduce((total, lane) => total + lane.pending, 0),
       processing: queue.reduce((total, lane) => total + lane.processing, 0),
+      overduePending: queueSnapshot.overduePending,
+      oldestPendingDelayMs: queue.reduce((delay, lane) => {
+        const due = Date.parse(lane.oldestPendingRunAfter ?? "");
+        return Number.isFinite(due) ? Math.max(delay, now - due) : delay;
+      }, 0),
       longRunningProcessing: queueSnapshot.longRunningProcessing,
     };
 

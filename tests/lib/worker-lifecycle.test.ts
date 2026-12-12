@@ -100,3 +100,16 @@ it("rejects stale acknowledgements, retries and key removal after leadership cha
   expect(stateStore.failDurableJob(third, "retry")).toBe(true);
   expect(stateStore.completeDurableJob(third)).toBe(false);
 });
+
+it("measures lateness from the scheduled time and reads leases without deleting them", () => {
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  stateStore.tryAcquireRuntimeLease("expired-fixture", "tester", 10000);
+  getDb().exec("UPDATE runtime_leases SET expiresAt='2000-01-01T00:00:00.000Z' WHERE name='expired-fixture'");
+  stateStore.enqueueDurableJob("fixture", {}, "late", new Date(now - 310000).toISOString());
+  stateStore.enqueueDurableJob("fixture", {}, "future", new Date(now + 600000).toISOString());
+  const health = stateStore.getControlPlaneHealth();
+  expect(health.summary).toMatchObject({ overduePending: 1, oldestPendingDelayMs: 310000 });
+  expect(health.leases.some(lease => lease.name === "expired-fixture")).toBe(false);
+  expect(stateStore.getRuntimeLease("expired-fixture")).not.toBeNull();
+});

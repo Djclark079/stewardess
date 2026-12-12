@@ -1428,6 +1428,8 @@ export interface ControlPlaneHealth {
   summary: {
     pending: number;
     processing: number;
+    overduePending: number;
+    oldestPendingDelayMs: number;
     longRunningProcessing: number;
   };
   lastSuccessfulScannerRun: ScannerRunRecord | null;

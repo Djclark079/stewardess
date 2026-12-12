@@ -14,7 +14,7 @@ Steward exposes JSON APIs for inventory, operations, settings, autonomy, and rem
 ### Health and state
 
 - `GET /api/health` returns public liveness only (`{"ok":true}`). Use authenticated `GET /api/vault` for vault status.
-- `GET /api/ready` requires Admin or Owner. It checks both SQLite connections, vault unlock and long-running work. A 503 indicates a failed check. Use the request ID for troubleshooting. The `workers` field reports `active` for an unexpired leader lease, `on-demand` when idle with boot startup disabled, or `unavailable` when startup is configured but no lease is current. The last condition returns 503. Check `leaderUpdatedAt` and recent job outcomes separately.
+- `GET /api/ready` requires Admin or Owner. It checks both SQLite connections, vault unlock and long-running work. A 503 indicates a failed check. Use the request ID for troubleshooting. The `workers` field reports `active` for an unexpired leader lease, `on-demand` when idle with boot startup disabled, or `unavailable` when startup is configured but no lease is current. The last condition returns 503. Check `leaderUpdatedAt` and recent job outcomes separately. The queue includes `overduePending` (at least five minutes past the scheduled time) and `oldestPendingDelayMs`. Overdue work returns 503 with `queue-overdue` in `reasons` when a leader is active. An idle on-demand instance reports the backlog without failing that check. Future retries contribute no delay.
 - `GET /api/state`
 - `GET /api/state/stream`
 - `POST /api/agent/run` returns 403 while `discoveryEnabled` is false (the default).

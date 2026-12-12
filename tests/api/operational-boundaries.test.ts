@@ -7,7 +7,7 @@ import { POST as run } from "@/app/api/agent/run/route";
 
 const fixture = vi.hoisted(() => ({
   boot: false, leases: [] as { name: string; expiresAt: string }[],
-  authorized: false, unlocked: false, stalled: 0,
+  authorized: false, unlocked: false, stalled: 0, overdue: 0,
   start: vi.fn(), schedule: vi.fn(), query: vi.fn(),
 }));
 vi.mock("@/lib/auth/guard", () => ({
@@ -24,7 +24,7 @@ vi.mock("@/lib/security/vault", () => ({
 vi.mock("@/lib/state/store", () => ({
   stateStore: {
     getRuntimeSettings: () => ({ discoveryEnabled: false, startWorkersOnBoot: fixture.boot }),
-    getControlPlaneHealth: () => ({ summary: { longRunningProcessing: fixture.stalled }, leases: fixture.leases }),
+    getControlPlaneHealth: () => ({ summary: { overduePending: fixture.overdue, longRunningProcessing: fixture.stalled }, leases: fixture.leases }),
   },
 }));
 vi.mock("@/lib/agent/loop", () => ({
@@ -88,4 +88,19 @@ it("requires a current leader lease when boot workers are requested", async () =
   expect((await ready(req)).status).toBe(503);
   lease.expiresAt = new Date(Date.now() + 60000).toISOString();
   expect(await (await ready(req)).json()).toMatchObject({ ready: true, workers: "active" });
+});
+
+it("flags overdue work on an active leader while reporting an idle on-demand queue separately", async () => {
+  const req = new NextRequest("https://example.test/api/ready");
+  fixture.authorized = fixture.unlocked = true;
+  fixture.boot = false;
+  fixture.overdue = 1;
+  fixture.leases = [];
+  try {
+    expect(await (await ready(req)).json()).toMatchObject({ ready: true, queue: { overduePending: 1 } });
+    fixture.leases = [{ name: "control-plane.leader", expiresAt: new Date(Date.now() + 60000).toISOString() }];
+    const stalled = await ready(req);
+    expect(stalled.status).toBe(503);
+    expect(await stalled.json()).toMatchObject({ reasons: ["queue-overdue"] });
+  } finally { fixture.overdue = 0; fixture.leases = []; }
 });

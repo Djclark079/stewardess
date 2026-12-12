@@ -21,9 +21,15 @@ export async function GET(request: NextRequest) {
     const settings = stateStore.getRuntimeSettings();
     const leader = health.leases.find(lease => lease.name === "control-plane.leader" && Date.parse(lease.expiresAt) > Date.now());
     const workers = leader ? "active" : settings.startWorkersOnBoot ? "unavailable" : "on-demand";
-    const ready = unlocked && workers !== "unavailable" && health.summary.longRunningProcessing === 0;
+    const reasons = [
+      ...(!unlocked ? ["vault-unavailable"] : []),
+      ...(workers === "unavailable" ? ["leader-missing"] : []),
+      ...(health.summary.longRunningProcessing > 0 ? ["processing-stalled"] : []),
+      ...(workers === "active" && health.summary.overduePending > 0 ? ["queue-overdue"] : []),
+    ];
+    const ready = reasons.length === 0;
     return NextResponse.json({
-      requestId, ready, database: "available", audit: "available",
+      requestId, ready, reasons, database: "available", audit: "available",
       vault: !initialized ? "not-initialized" : unlocked ? "unlocked" : "locked",
       queue: health.summary, activeLeases: health.leases.length,
       workers, startWorkersOnBoot: settings.startWorkersOnBoot, leaderUpdatedAt: leader?.updatedAt ?? null,
