@@ -40,6 +40,8 @@ async function disconnect(request: NextRequest) {
   if (!getProviderMeta(provider)) return NextResponse.json({ error: "Unknown provider." }, { status: 400 });
   if (!await vault.ensureUnlocked()) return NextResponse.json({ error: "Vault locked." }, { status: 409 });
 
+  if (!isAuthorized(request)) return NextResponse.json({ error: "Authorization changed." }, { status: 403 });
+
   // Disable before the vault write. If deletion fails, retry against the
   // disabled configuration without exposing a partially deleted token set.
   try {

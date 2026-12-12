@@ -56,7 +56,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  return serializeProviderWrite(() => saveProvider(request));
+  return serializeProviderWrite(async () => isAuthorized(request)
+    ? saveProvider(request)
+    : NextResponse.json({ error: "Authorization changed." }, { status: 403 }));
 }
 
 async function saveProvider(request: NextRequest) {
@@ -93,7 +95,9 @@ async function saveProvider(request: NextRequest) {
   const shouldEnable = data.enabled ?? existingConfig?.enabled ?? false;
   let modelToPersist = normalizedModel;
 
-  if (candidateModel || shouldEnable) {
+  const disableOnly = data.enabled === false && Object.keys(data).every(key => key === "provider" || key === "enabled");
+  if (!disableOnly && (candidateModel || shouldEnable)) {
+    if (!isAuthorized(request)) return NextResponse.json({ error: "Authorization changed." }, { status: 403 });
     try {
       const providerModels = await listProviderModelsFromApi(provider, {
         forceRefresh: true,
@@ -131,6 +135,7 @@ async function saveProvider(request: NextRequest) {
       );
     }
   }
+  if (!isAuthorized(request)) return NextResponse.json({ error: "Authorization changed." }, { status: 403 });
   let activeProvider: LLMProvider | undefined;
 
   if (data.apiKey) {
@@ -140,7 +145,12 @@ async function saveProvider(request: NextRequest) {
       return NextResponse.json({ error: "Could not store provider credentials." }, { status: 500 });
     }
   }
+  let revoked = false;
   try {
+    if (!isAuthorized(request)) {
+      revoked = true;
+      throw new Error("Authorization changed.");
+    }
     stateStore.updateProviderConfigs((configs) => {
       const existingIndex = configs.findIndex((c) => c.provider === provider);
       const existing = existingIndex >= 0 ? configs[existingIndex] : undefined;
@@ -177,13 +187,7 @@ async function saveProvider(request: NextRequest) {
           .filter((c) => c.enabled)
           .map((c) => c.provider);
 
-        const candidates = currentlyEnabled.length > 0
-          ? currentlyEnabled
-          : configs.map((c) => c.provider);
-
-        activeProvider =
-          providerOrder.find((candidate) => candidates.includes(candidate)) ??
-          candidates[0];
+        activeProvider = providerOrder.find(candidate => currentlyEnabled.includes(candidate));
       }
 
       configs = configs.map((config) => ({
@@ -195,9 +199,14 @@ async function saveProvider(request: NextRequest) {
     });
   } catch {
     if (data.apiKey) {
-      if (previousKey) await vault.setSecret(secret, previousKey);
-      else await vault.deleteSecret(secret);
+      try {
+        if (previousKey !== undefined) await vault.setSecret(secret, previousKey);
+        else await vault.deleteSecret(secret);
+      } catch {
+        return NextResponse.json({ error: "Settings unchanged. Credential recovery required. Review the provider before retrying." }, { status: 500 });
+      }
     }
+    if (revoked) return NextResponse.json({ error: "Authorization changed." }, { status: 403 });
     return NextResponse.json({ error: "Could not save provider settings." }, { status: 500 });
   }
 

@@ -754,6 +754,7 @@ export const buildLanguageModel = async (
 ): Promise<LanguageModel> => {
   const config = await getProviderConfig(provider);
   const meta = getProviderMeta(provider);
+  if (config?.enabled === false) throw new Error("This provider is disabled. Select an enabled provider in Settings.");
   const model = modelOverride ?? config?.model ?? meta?.defaultModel;
 
   if (!model) {

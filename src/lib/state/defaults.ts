@@ -286,11 +286,9 @@ function normalizeEnabledProviders(db: Database.Database): void {
     .filter((row) => Boolean(row.enabled))
     .map((row) => row.provider);
 
-  const candidates = enabledProviders.length > 0
-    ? enabledProviders
-    : rows.map((row) => row.provider);
-
-  const activeProvider = providerOrder.find((provider) => candidates.includes(provider)) ?? candidates[0];
+  // A disconnected installation may intentionally have no active provider.
+  if (enabledProviders.length <= 1) return;
+  const activeProvider = providerOrder.find((provider) => enabledProviders.includes(provider));
   if (!activeProvider) {
     return;
   }
@@ -332,10 +330,11 @@ export function ensureDefaults(db: Database.Database): void {
       WHERE provider = @provider
     `);
 
+    const freshProviders = !db.prepare("SELECT 1 FROM provider_configs LIMIT 1").get();
     for (const p of defaultProviderConfigs()) {
       insertProvider.run({
         provider: p.provider,
-        enabled: p.enabled ? 1 : 0,
+        enabled: freshProviders && p.enabled ? 1 : 0,
         model: p.model,
         oauthTokenSecret: p.oauthTokenSecret ?? null,
         oauthAuthUrl: p.oauthAuthUrl ?? null,

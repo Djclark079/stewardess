@@ -2,6 +2,8 @@ import { afterAll, expect, it, vi } from "vitest";
 import { getDb, getAuditDb, applyStateSchemaAndMigrations } from "@/lib/state/db";
 import { stateStore } from "@/lib/state/store";
 import { getProviderConfig } from "@/lib/llm/config";
+import Database from "better-sqlite3";
+import { ensureDefaults } from "@/lib/state/defaults";
 import { defaultProfile } from "@/lib/llm/request-profile";
 
 vi.mock("@/lib/state/db", async (original) => {
@@ -71,4 +73,20 @@ it("rolls back a multi-provider change when a later row cannot be written", asyn
   } finally {
     db.exec("DROP TRIGGER fail_save");
   }
+});
+
+it("retains disabled and non-default provider choices through startup backfill", () => {
+  const db = new Database(":memory:");
+  try {
+    applyStateSchemaAndMigrations(db);
+    ensureDefaults(db);
+    const active = () => db.prepare("SELECT provider FROM provider_configs WHERE enabled = 1").all();
+    expect(active()).toEqual([{ provider: "openai" }]);
+    db.exec("UPDATE provider_configs SET enabled=0");
+    ensureDefaults(db);
+    expect(active()).toEqual([]);
+    db.exec("DELETE FROM provider_configs WHERE provider='openai'; UPDATE provider_configs SET enabled=1 WHERE provider='custom'");
+    ensureDefaults(db);
+    expect(active()).toEqual([{ provider: "custom" }]);
+  } finally { db.close(); }
 });

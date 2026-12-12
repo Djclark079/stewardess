@@ -109,3 +109,7 @@ A chat send can include a UUID `deliveryId`. When the user message is persisted,
 ### Device policy
 
 Only an Admin or Owner can supply `environmentLabel` (prod, staging, dev, lab) or `autonomyTier` (1, 2, 3) on `POST /api/devices` or `PATCH /api/devices/{id}`. Omit both fields for ordinary inventory edits. Existing devices without a classification and newly discovered devices use production safeguards. Review these defaults before enabling automation. After upgrading, issue fresh approvals for pending work. A change to the device environment invalidates prior authorization.
+
+### Pausing a provider
+
+Send `{"provider":"custom","enabled":false}` to `POST /api/providers` to pause the provider without requiring a successful model lookup. If it was the last enabled provider, no provider is automatically selected on restart. New model requests to a disabled provider are rejected. This action preserves saved credentials and does not cancel calls already in progress. Use Disconnect to remove local credentials. Revoke access at the upstream provider separately when required.

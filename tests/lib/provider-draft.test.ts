@@ -20,6 +20,12 @@ describe("provider connection test", () => {
     fetchMock.mockImplementation(() => Promise.resolve(Response.json({ data: [{ id: "alias" }] })));
   });
   afterEach(() => vi.unstubAllGlobals());
+  it("stops disabled model use before reading any credentials", async () => {
+    mock.config.mockResolvedValue({ ...config, enabled: false });
+    await expect(buildLanguageModel("custom")).rejects.toThrow("provider is disabled");
+    expect(mock.getSecret).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
   it("requires administrator permissions and rejects credentials embedded in URLs", () => {
     expect(permissionForApiRoute("/api/providers/models", "POST")).toBe("admin");
     for (const url of ["https://user:key@example.org", "file:///tmp/x", baseUrl+"?key=x", baseUrl+"#key"]) {
