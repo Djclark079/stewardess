@@ -8,16 +8,19 @@ on:
       - "codex/**"
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   validate:
     runs-on: ubuntu-latest
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
           cache: npm
@@ -48,3 +51,67 @@ jobs:
 
       - name: Verify opt-in worker restart and locked vault behavior
         run: sh tests/docker/worker-smoke.sh stewardess:local
+
+  private-image:
+    needs: validate
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'Djclark079/stewardess' &&
+      github.ref == 'refs/heads/codex/stewardess-amd64-review' &&
+      contains(github.event.head_commit.message, '[private-amd64]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      IMAGE: ghcr.io/djclark079/stewardess-amd64-review
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac
+      - name: Require a new or private package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          status=$(curl -sS -o "$RUNNER_TEMP/package.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/users/Djclark079/packages/container/stewardess-amd64-review)
+          case "$status" in
+            404) ;;
+            200) jq -e '.visibility == "private"' "$RUNNER_TEMP/package.json" ;;
+            *) exit 1 ;;
+          esac
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build AMD64 with provenance and software bill of materials
+        id: publish
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:sha-${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          provenance: mode=max
+          sbom: true
+      - name: Verify private visibility, install by digest and sign tested image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: |
+          set -eu
+          test "$(gh api users/Djclark079/packages/container/stewardess-amd64-review --jq .visibility)" = private
+          ref="$IMAGE@$DIGEST"
+          docker pull --platform linux/amd64 "$ref"
+          sh tests/docker/browser-smoke.sh "$ref"
+          sh tests/docker/worker-smoke.sh "$ref"
+          cosign sign --yes "$ref"
+          cosign verify --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$ref" >/dev/null
+          echo "Verified Linux AMD64 image $ref" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        run: docker logout ghcr.io

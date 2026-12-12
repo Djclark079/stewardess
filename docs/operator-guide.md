@@ -158,3 +158,17 @@ Owners can set the service token in Settings under System. Use the least privile
 To move from token-only access to a restricted token, first confirm there is an active Owner account with working credentials. Switch to hybrid access, then sign in as that Owner in a separate browser session. Verify access before replacing the service token. Check the client role with `GET /api/auth/me`. To revoke without replacing, leave the new token field blank and choose **Revoke token**. Signing out of a browser clears its copy only.
 
 Before enabling token-only access, verify an Owner token independently. Saving token-only mode ends all existing cookie sessions. Use the API token sign-in form on the access page to reconnect. Do not roll back by opening scoped-token state with an older image. Older versions treat every service token as Owner. Restore the matching pre-upgrade volume and review credentials before permitting client access.
+
+### Private AMD64 review images
+
+Only a push to `codex/stewardess-amd64-review` in the fork with `[private-amd64]` in the tip commit message requests publication. CI runs validation first. The publish job checks GHCR visibility before building and after pushing, pulls the resulting index by digest and runs isolated browser and worker checks. Use only the digest from a successful signing and verification step. A failed job may leave an unsigned tag. Workflow logs and keyless signing metadata can be public even for private packages.
+
+On the Ubuntu host, authenticate Docker to GHCR with read access through your credential manager. Set the shell variable `ref` to the exact image reference including `@sha256:…` from the successful job summary, then verify and pull it.
+
+```sh
+cosign verify --certificate-identity 'https://github.com/Djclark079/stewardess/.github/workflows/ci.yml@refs/heads/codex/stewardess-amd64-review' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com "$ref"
+docker pull --platform linux/amd64 "$ref"
+```
+
+In Arcane, retain the existing project, vault mount, loopback ports and volume. Replace the local image reference with that exact digest and omit the build block. Keep the previous digest and verified backup for rollback.
