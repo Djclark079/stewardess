@@ -1606,7 +1606,7 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
     setRuntimeDraft((current) => ({
       ...current,
       [key]: Number.isFinite(value)
-        ? Math.max(key === "webResearchDeepReadPages" ? 0 : 1, Math.floor(value))
+        ? Math.max(key === "webResearchDeepReadPages" || key === "chatImageRetentionDays" ? 0 : 1, Math.floor(value))
         : current[key],
     }));
   };
@@ -2147,6 +2147,14 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
               </div>
 
               <div className="space-y-3 rounded-md border border-border/60 bg-muted/30 p-3">
+                <SettingsNumberField
+                  label="Keep new chat screenshots for this many days (0–3650)"
+                  value={runtimeDraft.chatImageRetentionDays}
+                  onChange={value => setDraftField("chatImageRetentionDays", Math.min(3650, value))}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Set zero to stop saving screenshots. Existing images keep their original deadlines.
+                </p>
                 <SettingsToggleRow
                   label="Start background workers on server restart"
                   checked={runtimeDraft.startWorkersOnBoot}

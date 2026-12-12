@@ -1163,6 +1163,8 @@ function createSchema(database: Database.Database): void {
   // Migrate columns before creating indexes that reference them
   ensureColumn(database, "chat_sessions", "deviceId", "TEXT REFERENCES devices(id) ON DELETE SET NULL");
   ensureColumn(database, "chat_sessions", "principal", "TEXT");
+  ensureColumn(database, "chat_images", "expiresAt", "TEXT");
+  database.exec("CREATE INDEX IF NOT EXISTS idx_chat_images_expiry ON chat_images(expiresAt)");
   ensureColumn(database, "chat_sessions", "missionId", "TEXT");
   ensureColumn(database, "chat_sessions", "subagentId", "TEXT");
   ensureColumn(database, "chat_sessions", "gatewayThreadId", "TEXT");

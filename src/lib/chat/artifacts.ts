@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AuthContext } from "@/lib/auth/guard";
+import { stateStore } from "@/lib/state/store";
 import { getDb } from "@/lib/state/db";
 
 export function artifactPrincipal(auth: AuthContext): string | undefined {
@@ -21,9 +22,13 @@ export function saveChatImage(scope: ArtifactScope | undefined, base64: string):
   const bytes = Buffer.from(base64, "base64");
   if (!imageType(bytes) || bytes.length > 8 * 1024 * 1024) return;
   try {
+    const days = stateStore.getRuntimeSettings().chatImageRetentionDays;
+    if (!days) return;
+    pruneExpiredChatImages();
+    const expiresAt = new Date(Date.now() + days * 86_400_000).toISOString();
     const id = randomUUID();
-    getDb().prepare("INSERT INTO chat_images(id, sessionId, principal, content) VALUES (?, ?, ?, ?)")
-      .run(id, scope.sessionId, scope.principal, bytes);
+    getDb().prepare("INSERT INTO chat_images(id, sessionId, principal, content, expiresAt) VALUES (?, ?, ?, ?, ?)")
+      .run(id, scope.sessionId, scope.principal, bytes, expiresAt);
     return id;
   } catch {
     // The transcript must never fall back to embedding the private image.
@@ -32,7 +37,18 @@ export function saveChatImage(scope: ArtifactScope | undefined, base64: string):
 }
 
 export function readChatImage(id: string, principal: string): Buffer | undefined {
-  const row = getDb().prepare("SELECT content FROM chat_images WHERE id = ? AND principal = ?")
-    .get(id, principal) as { content: Buffer } | undefined;
+  const row = getDb().prepare(`
+    SELECT content FROM chat_images WHERE id = ? AND principal = ?
+    AND (expiresAt IS NULL OR julianday(expiresAt) > julianday('now'))
+  `).get(id, principal) as { content: Buffer } | undefined;
   return row?.content;
+}
+
+export function pruneExpiredChatImages(): number {
+  // Keep each sweep small even if the instance was offline for months.
+  return getDb().prepare(`
+    DELETE FROM chat_images WHERE id IN (
+      SELECT id FROM chat_images WHERE expiresAt <= ? ORDER BY expiresAt LIMIT 16
+    )
+  `).run(new Date().toISOString()).changes;
 }

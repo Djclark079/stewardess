@@ -49,6 +49,7 @@ import { routeFinding } from "@/lib/findings/router";
 import { localToolRuntime } from "@/lib/local-tools/runtime";
 import { recordAssuranceResultMetric, recordDeviceLatencyMetric } from "@/lib/metrics/service";
 import { getAdoptionRecord, getDeviceAdoptionStatus } from "@/lib/state/device-adoption";
+import { pruneExpiredChatImages } from "@/lib/chat/artifacts";
 import { processNotificationJobs } from "@/lib/notifications/manager";
 import { pollGatewayBindings } from "@/lib/gateway/worker";
 import {
@@ -2634,6 +2635,7 @@ const runControlPlaneTick = async (): Promise<void> => {
     const settings = stateStore.getRuntimeSettings();
     ensureMissionBootstrap();
     expireStale();
+    pruneExpiredChatImages();
     stateStore.cleanupExpiredRuntimeLeases();
     stateStore.requeueStaleDurableJobs(scannerJobStaleMs(settings), {
       kinds: Array.from(SCANNER_JOB_KINDS),

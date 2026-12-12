@@ -1449,6 +1449,7 @@ export interface RuntimeSettings {
   llmDiscoveryLimit: number;
   incrementalFingerprintTargets: number;
   deepFingerprintTargets: number;
+  chatImageRetentionDays: number;
   startWorkersOnBoot: boolean;
   discoveryEnabled: boolean;
   enableMdnsDiscovery: boolean;

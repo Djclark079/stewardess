@@ -16,6 +16,7 @@ const schema = z.object({
   llmDiscoveryLimit: z.number().int().min(1).max(100),
   incrementalFingerprintTargets: z.number().int().min(1).max(100),
   deepFingerprintTargets: z.number().int().min(1).max(200),
+  chatImageRetentionDays: z.number().int().min(0).max(3650).optional(),
   startWorkersOnBoot: z.boolean().optional().default(false),
   discoveryEnabled: z.boolean().optional().default(false),
   enableMdnsDiscovery: z.boolean(),
@@ -152,6 +153,7 @@ export async function POST(request: NextRequest) {
 
   stateStore.setRuntimeSettings({
     ...data,
+    chatImageRetentionDays: data.chatImageRetentionDays ?? stateStore.getRuntimeSettings().chatImageRetentionDays,
     ignoredIncidentTypes: Array.from(new Set(data.ignoredIncidentTypes)),
   });
   await stateStore.addAction({

@@ -374,6 +374,7 @@ export function ensureDefaults(db: Database.Database): void {
     ensureMeta.run("runtime.llmDiscoveryLimit", String(runtimeDefaults.llmDiscoveryLimit));
     ensureMeta.run("runtime.incrementalFingerprintTargets", String(runtimeDefaults.incrementalFingerprintTargets));
     ensureMeta.run("runtime.deepFingerprintTargets", String(runtimeDefaults.deepFingerprintTargets));
+    ensureMeta.run("runtime.chatImageRetentionDays", String(runtimeDefaults.chatImageRetentionDays));
     ensureMeta.run("runtime.startWorkersOnBoot", String(runtimeDefaults.startWorkersOnBoot));
     ensureMeta.run("runtime.discoveryEnabled", String(runtimeDefaults.discoveryEnabled));
     ensureMeta.run("runtime.enableMdnsDiscovery", String(runtimeDefaults.enableMdnsDiscovery));

@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NextRequest } from "next/server";
 import { GET } from "@/app/api/chat/artifacts/route";
-import { getDb, getDataDir } from "@/lib/state/db";
-import { saveChatImage } from "@/lib/chat/artifacts";
+import { getDb, getDataDir, getAuditDb } from "@/lib/state/db";
+import { stateStore } from "@/lib/state/store";
+import { pruneExpiredChatImages, saveChatImage } from "@/lib/chat/artifacts";
 import { applyPromptFirewall, redactPreview } from "@/lib/llm/prompt-firewall";
 
 const auth = vi.hoisted(() => ({ authorized: true, role: "Operator", user: { id: "one" } }));
@@ -14,12 +15,15 @@ vi.mock("@/lib/state/db", async (original) => {
   const db = await original<typeof import("@/lib/state/db")>();
   const Database = (await import("better-sqlite3")).default;
   const state = new Database(":memory:");
+  const audit = new Database(":memory:");
   db.applyStateSchemaAndMigrations(state);
+  db.applyAuditSchemaAndMigrations(audit, { stateDatabase: state });
   const root = mkdtempSync(join(tmpdir(), "chat-test-"));
-  return { ...db, getDb: () => state, getDataDir: () => root };
+  return { ...db, getDb: () => state, getAuditDb: () => audit, getDataDir: () => root };
 });
 afterAll(() => {
   getDb().close();
+  getAuditDb().close();
   rmSync(getDataDir(), { recursive: true });
 });
 const png = Buffer.from("89504e470d0a1a0a", "hex");
@@ -63,4 +67,22 @@ it("masks structured and free-form credentials before preview truncation", () =>
   expect(applyPromptFirewall(raw).sanitized).not.toContain("hidden");
   expect(JSON.stringify({ raw, nested: { apiKey: "hidden", screenshotBase64: "hidden" } }, redactPreview))
     .not.toContain("hidden");
+});
+
+it("stops new captures at zero and denies expired images before physical cleanup", async () => {
+  const db = getDb();
+  db.exec("INSERT INTO chat_sessions(id,title,createdAt,updatedAt) VALUES ('retention','test','1','1')");
+  const scope = { principal: "user:one", sessionId: "retention" };
+  const settings = stateStore.getRuntimeSettings();
+  expect(settings.chatImageRetentionDays).toBe(30);
+  const id = saveChatImage(scope, png.toString("base64"));
+  expect(id).toBeTruthy();
+  stateStore.setRuntimeSettings({ ...settings, chatImageRetentionDays: 0 });
+  expect(saveChatImage(scope, png.toString("base64"))).toBeUndefined();
+  expect((await read(id!)).status).toBe(200);
+  db.prepare("UPDATE chat_images SET expiresAt = ? WHERE id = ?").run("2000-01-01T00:00:00.000Z", id);
+  expect((await read(id!)).status).toBe(404);
+  expect(pruneExpiredChatImages()).toBe(1);
+  expect(pruneExpiredChatImages()).toBe(0);
+  stateStore.setRuntimeSettings(settings);
 });

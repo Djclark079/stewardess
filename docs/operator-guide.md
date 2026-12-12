@@ -182,3 +182,9 @@ Checkboxes specify which kinds of requests the endpoint accepts. Uncheck unsuppo
 ### Confirming playbook decisions
 
 Open the review card in device chat or go to Jobs > Pending. Check the target and steps before choosing Approve or Deny. A natural-language response can display the review card. Telegram directs you back to the app. Neither channel records a decision from message text. Authenticated API clients with operate permission can still decide through the approvals endpoint.
+
+### Chat screenshot retention
+
+Runtime settings control how long new chat screenshots remain available. The default is 30 days. Set zero to stop saving new images. Changing this setting leaves existing deadlines unchanged. Images saved before the feature have no deadline and remain until their chat is deleted. Legacy filesystem artifacts require separate review.
+
+Expired screenshots become inaccessible immediately. The coordinator and subsequent image saves remove expired rows in batches. Logical deletion does not erase database pages, WAL files or previous backups. Protect and retire those copies separately.
