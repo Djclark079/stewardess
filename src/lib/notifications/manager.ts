@@ -228,6 +228,7 @@ export async function processNotificationJobs(limit = 25): Promise<NotificationW
   let failed = 0;
 
   for (const job of jobs) {
+    if (!stateStore.ownsDurableJob(job)) continue;
     const deliveryId = typeof job.payload.deliveryId === "string" ? job.payload.deliveryId : "";
     const channelId = typeof job.payload.channelId === "string" ? job.payload.channelId : "";
     const event = asRecord(job.payload.event) as unknown as NotificationEventInput;
@@ -244,13 +245,14 @@ export async function processNotificationJobs(limit = 25): Promise<NotificationW
           updatedAt: nowIso(),
         });
       }
-      stateStore.completeDurableJob(job.id);
+      stateStore.completeDurableJob(job);
       failed += 1;
       continue;
     }
 
     try {
       await deliverNotification(channel, event);
+      if (!stateStore.ownsDurableJob(job)) continue;
       stateStore.upsertNotificationDelivery({
         ...delivery,
         status: "delivered",
@@ -259,7 +261,7 @@ export async function processNotificationJobs(limit = 25): Promise<NotificationW
         deliveredAt: nowIso(),
         updatedAt: nowIso(),
       });
-      stateStore.completeDurableJob(job.id);
+      stateStore.completeDurableJob(job);
       delivered += 1;
 
       void stateStore.addAction({
@@ -274,6 +276,7 @@ export async function processNotificationJobs(limit = 25): Promise<NotificationW
         },
       });
     } catch (error) {
+      if (!stateStore.ownsDurableJob(job)) continue;
       const message = error instanceof Error ? error.message : String(error);
       stateStore.upsertNotificationDelivery({
         ...delivery,
@@ -282,7 +285,7 @@ export async function processNotificationJobs(limit = 25): Promise<NotificationW
         lastError: message,
         updatedAt: nowIso(),
       });
-      stateStore.failDurableJob(job.id, message, Math.min(15 * 60_000, 30_000 * Math.max(1, job.attempts + 1)));
+      stateStore.failDurableJob(job, message, Math.min(15 * 60_000, 30_000 * Math.max(1, job.attempts)));
       failed += 1;
     }
   }

@@ -104,3 +104,7 @@ Product behavior must not depend on environment variables.
 ### Independent SQLite updates
 
 Provider edits, incident changes, recommendation dismissals and inventory reconciliation use synchronous callbacks within immediate SQLite transactions. Provider edits write only changed provider rows. Inventory reconciliation updates device status and metadata and removes stale references. Playbook history is retained when a target is pruned. Unrelated edits no longer replace the policy, approval, lease or protocol message tables from a cached snapshot.
+
+### Worker handover
+
+The SQLite job queue increments the attempt number when claiming a pending job. Completion, retry and idempotency key release require the same attempt number and a processing job. A delayed worker cannot complete a replacement worker's attempt. This protects queue state. An external operation already in progress can still complete after lease loss, so uncertain playbook dispatches remain quarantined for review.

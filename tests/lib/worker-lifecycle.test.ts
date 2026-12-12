@@ -74,3 +74,29 @@ it("records dispatch before transport and rejects replay after completion", asyn
     expect(fixture.dispatch).toHaveBeenCalledOnce();
   } finally { device.mockRestore(); }
 });
+
+it("rejects stale acknowledgements, retries and key removal after leadership changes", () => {
+  const lane = { kinds: ["fixture.handover"] };
+  const enqueue = () => stateStore.enqueueDurableJob(lane.kinds[0], {}, "handover-key");
+  enqueue();
+  const [first] = stateStore.claimDurableJobs(1, lane);
+  expect(first.attempts).toBe(1);
+  expect(stateStore.ownsDurableJob(first)).toBe(true);
+  expect(stateStore.requeueProcessingDurableJobs(lane)).toBe(1);
+  expect(stateStore.ownsDurableJob(first)).toBe(false);
+  expect(stateStore.completeDurableJob(first)).toBe(false);
+  const [second] = stateStore.claimDurableJobs(1, lane);
+  expect(second.attempts).toBe(2);
+  expect(stateStore.completeDurableJob(first, { clearIdempotencyKey: true })).toBe(false);
+  expect(stateStore.failDurableJob(first, "late failure")).toBe(false);
+  expect(stateStore.ownsDurableJob(second)).toBe(true);
+  enqueue();
+  expect(stateStore.claimDurableJobs(1, lane)).toHaveLength(0);
+  expect(stateStore.completeDurableJob(second, { clearIdempotencyKey: true })).toBe(true);
+  expect(stateStore.failDurableJob(second, "duplicate failure")).toBe(false);
+  enqueue();
+  const [third] = stateStore.claimDurableJobs(1, lane);
+  expect(third.id).not.toBe(second.id);
+  expect(stateStore.failDurableJob(third, "retry")).toBe(true);
+  expect(stateStore.completeDurableJob(third)).toBe(false);
+});

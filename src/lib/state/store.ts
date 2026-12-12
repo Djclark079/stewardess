@@ -3178,7 +3178,7 @@ class StateStore {
         id: String(row.id),
         kind: String(row.kind),
         payload: JSON.parse(String(row.payload ?? "{}")) as Record<string, unknown>,
-        attempts: Number(row.attempts ?? 0),
+        attempts: Number(row.attempts) + 1,
         idempotencyKey: row.idempotencyKey ? String(row.idempotencyKey) : undefined,
       }));
     });
@@ -3230,40 +3230,39 @@ class StateStore {
     });
   }
 
-  completeDurableJob(id: string, options?: { clearIdempotencyKey?: boolean }): void {
-    this.withAuditDbRecovery("StateStore.completeDurableJob", (auditDb) => {
-      const completedAt = new Date().toISOString();
-      if (options?.clearIdempotencyKey) {
-        auditDb.prepare(`
-          UPDATE durable_jobs
-          SET status = 'completed', updatedAt = ?, idempotencyKey = NULL
-          WHERE id = ?
-        `).run(completedAt, id);
-        return;
-      }
-
-      auditDb.prepare(`
-        UPDATE durable_jobs
-        SET status = 'completed', updatedAt = ?
-        WHERE id = ?
-      `).run(completedAt, id);
-    });
-    this.maybePruneCompletedDurableJobs();
+  // attempts increments on each claim and survives requeue. A worker that has
+  // lost its claim cannot acknowledge, reschedule or clear a successor's key.
+  ownsDurableJob(claim: { id: string; attempts: number }): boolean {
+    return this.withAuditDbRecovery("StateStore.ownsDurableJob", db => Boolean(db.prepare(`
+      SELECT 1 FROM durable_jobs WHERE id = ? AND status = 'processing' AND attempts = ?
+    `).get(claim.id, claim.attempts)));
   }
 
-  failDurableJob(id: string, errorMessage: string, retryAfterMs = 60_000): void {
-    this.withAuditDbRecovery("StateStore.failDurableJob", (auditDb) => {
+  completeDurableJob(claim: { id: string; attempts: number }, options?: { clearIdempotencyKey?: boolean }): boolean {
+    const completed = this.withAuditDbRecovery("StateStore.completeDurableJob", db => db.prepare(`
+      UPDATE durable_jobs
+      SET status = 'completed', updatedAt = ?, lastError = NULL,
+          idempotencyKey = CASE WHEN ? THEN NULL ELSE idempotencyKey END
+      WHERE id = ? AND status = 'processing' AND attempts = ?
+    `).run(new Date().toISOString(), options?.clearIdempotencyKey ? 1 : 0, claim.id, claim.attempts).changes === 1);
+    if (completed) this.maybePruneCompletedDurableJobs();
+    return completed;
+  }
+
+  failDurableJob(claim: { id: string; attempts: number }, errorMessage: string, retryAfterMs = 60_000): boolean {
+    return this.withAuditDbRecovery("StateStore.failDurableJob", (auditDb) => {
       const now = Date.now();
-      auditDb.prepare(`
+      return auditDb.prepare(`
         UPDATE durable_jobs
         SET status = 'pending', lastError = ?, runAfter = ?, updatedAt = ?
-        WHERE id = ?
+        WHERE id = ? AND status = 'processing' AND attempts = ?
       `).run(
         errorMessage,
         new Date(now + Math.max(1_000, retryAfterMs)).toISOString(),
         new Date(now).toISOString(),
-        id,
-      );
+        claim.id,
+        claim.attempts,
+      ).changes === 1;
     });
   }
 

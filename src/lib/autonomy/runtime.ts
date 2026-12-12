@@ -1310,6 +1310,7 @@ export async function processAutonomyJobs(limit = 4): Promise<void> {
   });
 
   for (const [index, job] of jobs.entries()) {
+    if (!stateStore.ownsDurableJob(job)) continue;
     try {
       if (job.kind === MISSION_JOB_KIND) {
         const missionId = typeof job.payload.missionId === "string" ? job.payload.missionId : "";
@@ -1325,15 +1326,15 @@ export async function processAutonomyJobs(limit = 4): Promise<void> {
         await runGatewayDeliveryJob(job.payload);
       }
 
-      stateStore.completeDurableJob(job.id, {
+      stateStore.completeDurableJob(job, {
         clearIdempotencyKey: job.kind === INVESTIGATION_JOB_KIND,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       stateStore.failDurableJob(
-        job.id,
+        job,
         message,
-        Math.min(30 * 60_000, 60_000 * Math.max(1, job.attempts + 1)),
+        Math.min(30 * 60_000, 60_000 * Math.max(1, job.attempts)),
       );
     }
     if (index < jobs.length - 1) {

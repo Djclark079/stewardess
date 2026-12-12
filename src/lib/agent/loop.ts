@@ -2473,21 +2473,22 @@ const processScannerJobs = async (limit = 1): Promise<void> => {
     let scannerJobProcessed = false;
 
     for (const job of jobs) {
+      if (!stateStore.ownsDurableJob(job)) continue;
       try {
         if (scannerJobProcessed) {
-          stateStore.completeDurableJob(job.id);
+          stateStore.completeDurableJob(job);
           continue;
         }
         scannerJobProcessed = true;
         const trigger = job.payload.trigger === "manual" ? "manual" : "interval";
         await runScannerCycle(trigger);
-        stateStore.completeDurableJob(job.id);
+        stateStore.completeDurableJob(job);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         stateStore.failDurableJob(
-          job.id,
+          job,
           message,
-          Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts + 1)),
+          Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts)),
         );
       }
     }
@@ -2543,13 +2544,13 @@ const processDiscoveryEnrichmentJobs = async (limit = 4): Promise<void> => {
           schedulerSource: job.payload.schedulerSource === "scanner-cycle" ? "scanner-cycle" : "control-plane",
         } satisfies DiscoveryEnrichmentJobPayload;
         await executeDiscoveryEnrichmentJob(payload, runtimeSettings);
-        stateStore.completeDurableJob(job.id);
+        stateStore.completeDurableJob(job);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         stateStore.failDurableJob(
-          job.id,
+          job,
           message,
-          Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts + 1)),
+          Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts)),
         );
       }
       processed += 1;
@@ -2576,12 +2577,13 @@ const processRuntimeJobs = async (limit = 4): Promise<void> => {
     let agentWakeProcessed = false;
 
     for (const [index, job] of jobs.entries()) {
+      if (!stateStore.ownsDurableJob(job)) continue;
       try {
         if (job.kind === MONITOR_EXECUTE_JOB_KIND) {
           await runMonitorJob(job.payload, runtimeSettings);
         } else if (job.kind === AGENT_WAKE_JOB_KIND) {
           if (agentWakeProcessed) {
-            stateStore.completeDurableJob(job.id);
+            stateStore.completeDurableJob(job);
             continue;
           }
           agentWakeProcessed = true;
@@ -2591,13 +2593,13 @@ const processRuntimeJobs = async (limit = 4): Promise<void> => {
         } else if (job.kind === PLAYBOOK_EXECUTE_JOB_KIND) {
           await executeQueuedPlaybookRun(job.payload);
         }
-        stateStore.completeDurableJob(job.id);
+        stateStore.completeDurableJob(job);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         stateStore.failDurableJob(
-          job.id,
+          job,
           message,
-          Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts + 1)),
+          Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts)),
         );
       }
       if (index < jobs.length - 1) {
