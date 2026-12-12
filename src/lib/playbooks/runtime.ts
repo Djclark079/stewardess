@@ -1,3 +1,6 @@
+import { getAuthUserById } from "@/lib/auth/identity";
+import { roleHasPermission } from "@/lib/auth/rbac";
+import { approvalWithinDeadline } from "@/lib/playbooks/approval-utils";
 import { approvalScope } from "@/lib/playbooks/approval-scope";
 import { evaluatePolicy } from "@/lib/policy/engine";
 import { computeDeviceStateHash, executeOperationWithGates } from "@/lib/adapters/execution-kernel";
@@ -321,6 +324,17 @@ async function executeSequence(args: {
   return "passed";
 }
 
+function approverStillAuthorized(actor: string): boolean {
+  const mode = stateStore.getAuthSettings().mode;
+  if (actor.startsWith("service:")) {
+    const token = stateStore.getApiTokenRecord();
+    return mode !== "session" && !!token && actor === "service:" + token.id
+      && roleHasPermission(token.role, "operate");
+  }
+  const user = getAuthUserById(actor);
+  return mode !== "token" && !!user && !user.disabled && roleHasPermission(user.role, "operate");
+}
+
 /**
  * Execute a playbook run through the mandatory lifecycle:
  * preflight -> execute -> verify -> rollback/quarantine
@@ -336,10 +350,12 @@ export async function executePlaybook(
   const scoped = run.evidence.preSnapshot?.approvalScope;
   if (device.id !== run.deviceId || run.policyEvaluation.decision === "DENY" || decision.decision === "DENY"
     || ((manual || scoped !== undefined) && (!run.approvedAt || !run.approvedBy
-      || scoped !== approvalScope(run, device) || Object.keys(params).length > 0))) {
+      || !approvalWithinDeadline(run) || !(Date.parse(run.approvedAt) <= Date.now())
+      || scoped !== approvalScope(run, device) || Object.keys(params).length > 0
+      || !approverStillAuthorized(run.approvedBy)))) {
     return {
       ...run, status: "denied", deniedAt: new Date().toISOString(), deniedBy: "system",
-      denialReason: "Policy or approved operation scope changed. Request a new evaluation.",
+      denialReason: "Policy, approval deadline, operator authority or operation scope changed. Request a new evaluation.",
     };
   }
   const requiredProtocols = Array.from(

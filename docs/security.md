@@ -99,3 +99,9 @@ New conversations and onboarding transcripts belong to the signed-in user or iss
 ## Site delegation limits
 
 Use dedicated site grants for limited inventory access. Existing user and service roles are installation-wide. Never give a global account to a site-only delegate. Verify device placement before issuing grants, especially for legacy devices assigned to the default site. Treat device names as visible to delegates. Restoring an older database can restore a grant revoked after the snapshot. Review and revoke restored grants before reopening access. Shared workers, credentials and evidence still require isolation before hosting mutually untrusted tenants.
+
+### Playbook authorization on upgrade
+
+Reissue pending or waiting manual approvals from older releases. Version 2 binds the decision to the request, approver, deadline, site, device, policy inputs and ordered operations. Changes to these fields invalidate manual approval. The digest detects changes against the stored decision and does not protect against an administrator rewriting the database.
+
+The worker checks current operator authority, policy and deadline at dispatch and resume. Token replacement, account disablement, role loss and disabled authentication methods can invalidate queued work. The last fifth of the review window allows one reminder without extending the deadline. Missing or malformed deadlines expire. Reviewing an interrupted run must include checking device state before requesting a replacement.

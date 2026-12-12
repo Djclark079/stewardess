@@ -124,8 +124,8 @@ it("requires a session-capable Owner before restricting a legacy token-only inst
 it("records the deciding service identity and refuses a request revoked during body parsing", async () => {
   await rotate(key, "Operator");
   getDb().prepare(`INSERT INTO playbook_runs
-    (id, playbookId, family, name, deviceId, actionClass, status, evidence, createdAt, updatedAt)
-    VALUES ('review','test','test','test','dev','B','pending_approval','{"logs":[]}',datetime('now'),datetime('now'))`).run();
+    (id, playbookId, family, name, deviceId, actionClass, status, evidence, createdAt, updatedAt, expiresAt)
+    VALUES ('review','test','test','test','dev','B','pending_approval','{"logs":[]}',datetime('now'),datetime('now'),strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 hour'))`).run();
   const denial = (token: string) => new NextRequest("https://test.local/api/approvals/review", {
     method: "POST", headers: { authorization: "Bearer " + token, cookie },
     body: JSON.stringify({ action: "deny", reason: "Synthetic review" }),

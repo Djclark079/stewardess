@@ -10,12 +10,18 @@ vi.mock("@/lib/adoption/playbook-credentials", () => ({
   getMissingCredentialProtocolsForPlaybook: vi.fn(() => []),
 }));
 
+vi.mock("@/lib/auth/identity", () => ({
+  getAuthUserById: (id: string) => ({ id, disabled: id === "disabled", role: id === "viewer" ? "ReadOnly" : "Operator" }),
+}));
+
 vi.mock("@/lib/state/store", () => ({
   stateStore: {
     getRuntimeSettings: vi.fn(() => ({
       quarantineThresholdWindowMs: 60_000,
       quarantineThresholdCount: 3,
     })),
+    getAuthSettings: () => ({ mode: "hybrid" }),
+    getApiTokenRecord: () => ({ id: "current", role: "Operator" }),
     getPolicyRules: vi.fn(() => []),
     getMaintenanceWindows: vi.fn(() => []),
     getPlaybookRuns: vi.fn(() => []),
@@ -99,6 +105,7 @@ function buildRun(): PlaybookRun {
     },
     createdAt: now,
     updatedAt: now,
+    expiresAt: new Date(Date.now() + 60000).toISOString(),
     failureCount: 0,
   };
 }
@@ -125,6 +132,32 @@ describe("executePlaybook wait checkpoints", () => {
     run.steps[0].operation.timeoutMs = 10;
     expect((await executePlaybook(run, device)).status).toBe("denied");
     run.policyEvaluation.decision = "DENY";
+    run.evidence.preSnapshot = { approvalScope: approvalScope(run, device) };
+    expect((await executePlaybook(run, device)).status).toBe("denied");
+    expect(executeOperationWithGates).not.toHaveBeenCalled();
+  });
+
+  it.each(["disabled", "viewer", "service:replaced"])("blocks a revoked approval from %s", async actor => {
+    const run = buildRun();
+    run.policyEvaluation.decision = "REQUIRE_APPROVAL";
+    run.approvedAt = now;
+    run.approvedBy = actor;
+    run.evidence.preSnapshot = { approvalScope: approvalScope(run, device) };
+    expect((await executePlaybook(run, device)).status).toBe("denied");
+    expect(executeOperationWithGates).not.toHaveBeenCalled();
+  });
+
+  it("rejects expired resumptions and changes to the site, actor or expiry", async () => {
+    const run = buildRun();
+    run.status = "waiting";
+    run.policyEvaluation.decision = "REQUIRE_APPROVAL";
+    run.approvedAt = now;
+    run.approvedBy = "fixture-owner";
+    run.evidence.preSnapshot = { approvalScope: approvalScope(run, device) };
+    expect((await executePlaybook(run, { ...device, siteId: "other" })).status).toBe("denied");
+    expect((await executePlaybook({ ...run, approvedBy: "other" }, device)).status).toBe("denied");
+    expect((await executePlaybook({ ...run, expiresAt: "2099-01-01" }, device)).status).toBe("denied");
+    run.expiresAt = new Date(Date.now() - 1).toISOString();
     run.evidence.preSnapshot = { approvalScope: approvalScope(run, device) };
     expect((await executePlaybook(run, device)).status).toBe("denied");
     expect(executeOperationWithGates).not.toHaveBeenCalled();

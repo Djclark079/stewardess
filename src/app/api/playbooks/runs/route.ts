@@ -89,7 +89,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const run = buildPlaybookRun(playbook, {
+  let run = buildPlaybookRun(playbook, {
     deviceId: device.id,
     incidentId: parsed.data.incidentId,
     policyEvaluation: policyResult,
@@ -98,7 +98,7 @@ export async function POST(request: NextRequest) {
   });
 
   if (policyResult.decision === "REQUIRE_APPROVAL") {
-    createApproval(run, device);
+    run = createApproval(run, device);
   } else {
     stateStore.upsertPlaybookRun(run);
     queuePlaybookExecution(run, "auto");
