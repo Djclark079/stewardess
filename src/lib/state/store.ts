@@ -1932,6 +1932,14 @@ class StateStore {
     this.writeAction({ ...log, id: randomUUID(), at: new Date().toISOString() });
   }
 
+  recordInventoryChange(actor: string, siteId: string, deviceId: string, addressId: string, remove: boolean) {
+    this.writeAction({
+      id: randomUUID(), at: new Date().toISOString(), actor: "user", kind: "config",
+      message: remove ? "Removed inventory address" : "Attached inventory address",
+      context: { actor, siteId, deviceId, addressId },
+    });
+  }
+
   revokeSiteGrant(siteId: string, grantId: string, actor: string): boolean {
     const db = getDb();
     return db.transaction(() => {

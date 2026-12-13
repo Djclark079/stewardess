@@ -132,3 +132,9 @@ Runtime discovery settings include `discoveryAllow` and `discoveryExclude` array
 The administrator readiness response includes process-local provider observations from monitoring, adoption and discovery. A zero observed count means unknown. Counts reflect the latest result per provider since process start and may be stale. Provider failures do not stop core monitoring. Backup status describes the current policy version, with the last successful archive check across versions in Unix milliseconds. A verified archive still requires an independent recovery rehearsal.
 
 Delegates can request `GET /api/sites/{id}/inventory?view=summary` for total, online, offline and staleOrInvalid counts in one site snapshot. The last count overlaps status counts and includes observations older than five minutes, missing or invalid times and future timestamps. Both views record the grant ID, site, role and view before returning data. If recording fails, the endpoint returns 503 without inventory.
+
+### Dual-stack inventory annotations
+
+Only global Owners can use `/api/sites/{id}/addresses`. GET lists annotations. POST accepts an existing site member's `deviceId`, a lowercase `network` label and a literal `address`. DELETE takes the annotation `id` returned on creation. Use distinct labels for overlapping physical and overlay networks. IPv6 spellings normalize to one address per site and network. Zone suffixes, mapped IPv4, unspecified addresses, CIDRs and hostnames are rejected. Conflicting assignments return 409. Remove a stale assignment before reassigning it.
+
+Annotations do not change device identity, primary addresses, routing, discovery permissions or adapter targets. Site inventory grants cannot access them. Successful changes record the acting principal and resource identifiers in audit. Removing a device or site removes its annotations.

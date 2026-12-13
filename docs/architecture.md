@@ -129,3 +129,7 @@ The grant revocation and its pending audit event commit together in state SQLite
 | Connectivity | Preserve local observation order during a partition. On rejoin, deduplicate by site and event ID, refresh authority and reconcile incomplete results before another action. | Replay duplicates and out-of-order events. Record outage duration, recovery time and the maximum age of visible data by site. |
 
 Until those checks pass, site credentials remain limited to inventory. Use the [delegation API](api.md#delegated-site-inventory) and review [operational limits](security.md#site-delegation-limits) before issuing a grant.
+
+### Address families and overlapping networks
+
+The optional site inventory address table references a device by both site and device ID. Each network label identifies an address space within that site. Operators can associate multiple IPv4 and IPv6 inventory addresses with one stable ID without merging other devices by address. Schema setup creates an empty table on existing installations. No automatic inference from prior addresses occurs. Overlay transport selection, active IPv6 discovery and management over annotated addresses remain outside this inventory API.

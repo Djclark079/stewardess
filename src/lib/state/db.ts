@@ -1209,6 +1209,18 @@ function createSchema(database: Database.Database): void {
   database.exec(`
     CREATE INDEX IF NOT EXISTS idx_devices_ip ON devices(ip);
     CREATE INDEX IF NOT EXISTS idx_devices_siteId ON devices(siteId);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_site_identity ON devices(siteId, id);
+    CREATE TABLE IF NOT EXISTS site_inventory_addresses (
+      id TEXT PRIMARY KEY,
+      siteId TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      deviceId TEXT NOT NULL,
+      network TEXT NOT NULL,
+      family INTEGER NOT NULL CHECK(family IN (4,6)),
+      address TEXT NOT NULL,
+      createdAt TEXT NOT NULL,
+      FOREIGN KEY(siteId, deviceId) REFERENCES devices(siteId, id) ON DELETE CASCADE,
+      UNIQUE(siteId, network, address)
+    );
     CREATE INDEX IF NOT EXISTS idx_incidents_severity ON incidents(severity);
     CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
     CREATE INDEX IF NOT EXISTS idx_actions_kind ON actions(kind);
