@@ -61,6 +61,9 @@ jobs:
       - name: Verify opt-in worker restart and locked vault behavior
         run: sh tests/docker/worker-smoke.sh stewardess:local
 
+      - name: Rehearse scheduled encrypted backup and operator recovery
+        run: sh tests/docker/backup-smoke.sh stewardess:local
+
   private-image:
     needs: validate
     if: >-
