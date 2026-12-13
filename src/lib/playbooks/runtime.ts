@@ -1,3 +1,4 @@
+import { maskSecrets, auditContext } from "@/lib/llm/prompt-firewall";
 import { getAuthUserById } from "@/lib/auth/identity";
 import { roleHasPermission } from "@/lib/auth/rbac";
 import { approvalWithinDeadline } from "@/lib/playbooks/approval-utils";
@@ -134,7 +135,7 @@ function recordOperation(run: PlaybookRun, device: Device, step: PlaybookStep, o
     mode: step.operation?.mode ?? "read",
     input: {
       deviceId: device.id,
-      operation: step.operation ?? null,
+      kind: step.operation.kind,
     },
     output: step.output ?? "",
     ok,
@@ -301,13 +302,21 @@ async function executeSequence(args: {
       rollbackOverride ? true : approved,
     );
 
+    // Evaluate conditions on the actual response, then retain only masked evidence.
+    const saved: PlaybookStep = {
+      ...outcome.step,
+      output: maskSecrets(outcome.step.output ?? "").slice(0, 8000),
+      gateResults: outcome.step.gateResults?.map(gate => ({
+        ...gate, message: maskSecrets(gate.message), details: gate.details && auditContext(gate.details),
+      })),
+    };
     steps[index] = rollbackOverride && outcome.state === "passed"
-      ? { ...outcome.step, status: "rolled_back" }
-      : outcome.step;
+      ? { ...saved, status: "rolled_back" }
+      : saved;
     run.evidence.logs.push(`${phase === "verification" ? "Verification" : phase === "rollback" ? "Rollback" : "Step"} "${existing.label}": ${outcome.state}`);
 
-    if (outcome.step.gateResults) {
-      run.evidence.gateResults?.push(...outcome.step.gateResults);
+    if (saved.gateResults) {
+      run.evidence.gateResults?.push(...saved.gateResults);
     }
 
     recordOperation(run, device, steps[index], outcome.state === "passed", expectedStateHash);

@@ -115,3 +115,7 @@ Complete sign-in within ten minutes in the same browser and on the same applicat
 ### LDAP sign-in
 
 Before upgrading, verify local Owner access and configure a trusted LDAPS endpoint. Plain LDAP and StartTLS URLs are unsupported. Supply a server URL without embedded credentials, a separate base DN, and a filter containing `{{username}}`. Sign-in requires one matching entry. The connection test requests a base search, including when no bind DN is supplied. Allow the service identity to read that base.
+
+### Audit evidence
+
+New audit events and their replay copies mask recognized credential fields and omit raw command bodies, headers and output. The same filtering applies when reading historical audit events without altering stored history. Playbook receipts retain operation identifiers and bounded, masked output. Filters cannot identify arbitrary secrets in free text. Keep credentials out of commands and operator notes and restrict access to raw databases, historical exports and backups.

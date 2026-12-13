@@ -1,3 +1,4 @@
+import { auditContext, maskSecrets } from "@/lib/llm/prompt-firewall";
 import { randomUUID } from "node:crypto";
 import { requestProfileSchema } from "@/lib/llm/request-profile";
 import { TokenConflict } from "@/lib/auth/token";
@@ -197,8 +198,8 @@ function actionFromRow(row: Record<string, unknown>): ActionLog {
     at: row.at as string,
     actor: row.actor as ActionLog["actor"],
     kind: row.kind as ActionLog["kind"],
-    message: row.message as string,
-    context: JSON.parse(row.context as string) as Record<string, unknown>,
+    message: maskSecrets(String(row.message)),
+    context: auditContext(JSON.parse(row.context as string)),
   };
 }
 
@@ -1958,7 +1959,8 @@ class StateStore {
     return true;
   }
 
-  private writeAction(entry: ActionLog): void {
+  private writeAction(raw: ActionLog): void {
+    const entry = { ...raw, message: maskSecrets(raw.message), context: auditContext(raw.context) };
     this.withAuditDbRecovery("StateStore.addAction", (auditDb) => {
       const tx = auditDb.transaction(() => {
         auditDb.prepare(`

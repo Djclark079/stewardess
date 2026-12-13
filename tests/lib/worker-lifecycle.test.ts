@@ -127,3 +127,20 @@ it("respects lease TTL across process namespaces and fences the old holder", () 
     expect(stateStore.getRuntimeLease(name)?.holder).toBe("new");
   } finally { vi.useRealTimers(); }
 });
+
+it("masks new audit events, their replay copies and older exports without rewriting original events", async () => {
+  const marker = "sensitive-fixture";
+  await stateStore.addAction({
+    actor: "user", kind: "config", message: "password=" + marker,
+    context: { traceId: "keep", nested: [{ accessToken: marker, headers: { custom: marker }, stdout: marker }] },
+  });
+  const db = getAuditDb();
+  const event = db.prepare("SELECT * FROM audit_events WHERE context LIKE '%traceId%'").get() as { id: string };
+  expect(JSON.stringify(event)).not.toContain(marker);
+  const job = db.prepare("SELECT payload FROM durable_jobs WHERE id = ?").get("job:" + event.id);
+  expect(JSON.stringify(job)).toContain("keep");
+  expect(JSON.stringify(job)).not.toContain(marker);
+  db.prepare("UPDATE audit_events SET context = ? WHERE id = ?").run(JSON.stringify({ token: marker }), event.id);
+  expect(JSON.stringify(stateStore.getAuditEventsPage())).not.toContain(marker);
+  expect(JSON.stringify(db.prepare("SELECT context FROM audit_events WHERE id = ?").get(event.id))).toContain(marker);
+});

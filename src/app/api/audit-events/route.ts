@@ -19,7 +19,7 @@ const querySchema = z.object({
     "policy",
     "playbook",
     "approval",
-    "digest",
+    "digest", "notification", "mission", "investigation", "gateway", "pack",
   ]).optional(),
   since: z.string().datetime({ offset: true }).optional(),
   until: z.string().datetime({ offset: true }).optional(),
@@ -83,6 +83,7 @@ export async function GET(request: NextRequest) {
     const response = new NextResponse(body, {
       status: 200,
       headers: {
+        "Cache-Control": "no-store",
         "content-type": "application/x-ndjson; charset=utf-8",
       },
     });
@@ -98,5 +99,5 @@ export async function GET(request: NextRequest) {
     events: page.events,
     nextCursor,
     limit: query.limit ?? 100,
-  });
+  }, { headers: { "Cache-Control": "no-store" } });
 }
