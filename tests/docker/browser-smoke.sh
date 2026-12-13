@@ -204,10 +204,14 @@ async function smoke() {
     assert.equal(savedThread, 1);
     console.log("Passed partial stream cancellation and saved-turn reconciliation");
 
-    await page.route("**/api/chat", route => route.fulfill({ status: 503, body: "unavailable" }), { times: 1 });
+    const failedPost = page.waitForResponse(response =>
+      response.url() === base + "/api/chat" && response.request().method() === "POST");
+    await page.route("**/api/chat", route => route.fulfill({ status: 503, body: "unavailable" }));
     await composer.fill("Keep this draft");
     await page.getByRole("button", { name: "Send message" }).click();
+    assert.equal((await failedPost).status(), 503);
     await page.getByText(/Delivery could not be confirmed/).waitFor();
+    await page.unroute("**/api/chat");
     assert.equal(await composer.inputValue(), "Keep this draft");
     console.log("Passed failed-turn draft preservation");
 

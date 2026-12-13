@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { hasDeliveryReceipt } from "@/lib/chat/delivery";
+import { hasDeliveryReceipt, reconcileDelivery } from "@/lib/chat/delivery";
 import { chatMessageId } from "@/lib/chat/client-id";
 import { withClientApiToken } from "@/lib/auth/client-token";
 import type {
@@ -369,7 +369,9 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
 
       const request = (async (): Promise<ChatMessageRecord[]> => {
         try {
-          const res = await fetch(`/api/chat/sessions/${sessionId}`, withClientApiToken({ cache: "no-store" }));
+          const res = await fetch(`/api/chat/sessions/${sessionId}`, withClientApiToken({
+            cache: "no-store", signal: AbortSignal.timeout(8000),
+          }));
           const payload = await res.json().catch(() => null);
           if (res.status === 404) {
             pruneSessionState(sessionId);
@@ -572,18 +574,11 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
       attempts: number,
       options?: { allowInterrupted?: boolean; deliveryId?: string },
     ): Promise<ChatMessageRecord[]> => {
-      let syncedMessages: ChatMessageRecord[] = [];
-      for (let attempt = 0; attempt < attempts; attempt += 1) {
-        syncedMessages = await loadSessionMessages(sessionId, { silent: true });
-        if ((!options?.deliveryId || hasDeliveryReceipt(syncedMessages, options.deliveryId))
-          && isTerminalAssistantMessage(syncedMessages.at(-1), options)) {
-          return syncedMessages;
-        }
-        if (attempt < attempts - 1) {
-          await new Promise((resolve) => window.setTimeout(resolve, 300 * (attempt + 1)));
-        }
-      }
-      return syncedMessages;
+      return reconcileDelivery({
+        attempts, deliveryId: options?.deliveryId,
+        load: () => loadSessionMessages(sessionId, { silent: true }),
+        terminal: messages => isTerminalAssistantMessage(messages.at(-1), options),
+      });
     },
     [loadSessionMessages],
   );
