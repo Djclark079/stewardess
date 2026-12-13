@@ -12,12 +12,16 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
   const views = request.nextUrl.searchParams.getAll("view");
   if (views.length > 1 || (views.length && views[0] !== "summary")) return missing();
   const db = getDb();
-  const result = db.transaction(() => {
-    const grant = db.prepare(`
+  const lookup = db.prepare(`
       SELECT g.id, g.role FROM site_grants g JOIN sites s ON s.id = g.siteId
       WHERE g.tokenHash = ? AND g.siteId = ? AND g.revokedAt IS NULL
         AND julianday(g.issuedAt) <= julianday('now') AND julianday(g.expiresAt) > julianday('now')
-    `).get(hashApiToken(token), id) as { id: string; role: string } | undefined;
+    `);
+  const tokenHash = hashApiToken(token);
+  const authorize = () => stateStore.getAuthSettings().mode === "session" ? undefined
+    : lookup.get(tokenHash, id) as { id: string; role: string } | undefined;
+  const result = db.transaction(() => {
+    const grant = authorize();
     if (!grant || !["ReadOnly", "Auditor"].includes(grant.role)) return;
     if (views[0] === "summary") {
       const summary = db.prepare(`
@@ -45,5 +49,8 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
   } catch {
     return NextResponse.json({ error: "Audit unavailable" }, { status: 503, headers });
   }
+  // An audit outage can delay a response past revocation or a role change.
+  const current = db.transaction(authorize)();
+  if (!current || current.id !== result.grant.id || current.role !== result.grant.role) return missing();
   return NextResponse.json(result.body, { headers });
 }

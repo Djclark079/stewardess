@@ -82,6 +82,30 @@ it("limits delegated inventory by site, role and lifetime even with a global Own
       expect(getAuthContext(request(method, undefined, auditor.token, path)).authorized).toBe(false);
     }
   }
+  const second = await (await POST(request("POST", { role: "ReadOnly", hours: 1 }, undefined,
+    "sites/b/grants"), context("b"))).json();
+  const original = stateStore.addAction.bind(stateStore);
+  let resume!: () => void;
+  const blocked = new Promise<void>(resolve => { resume = resolve; });
+  const stalled = vi.spyOn(stateStore, "addAction").mockImplementationOnce(async action => {
+    await blocked;
+    return original(action);
+  });
+  try {
+    const pending = read(second.token, "b");
+    await vi.waitFor(() => expect(stalled).toHaveBeenCalled());
+    expect((await read(auditor.token)).status).toBe(200);
+    expect((await DELETE(request("DELETE", { grantId: second.id }, undefined,
+      "sites/b/grants"), context("b"))).status).toBe(200);
+    resume();
+    const response = await pending;
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Not found" });
+    expect((await read(second.token, "b")).status).toBe(404);
+  } finally {
+    resume();
+    stalled.mockRestore();
+  }
   const audit = getAuditDb();
   audit.exec("CREATE TRIGGER unavailable BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'unavailable'); END");
   const before = db.prepare("SELECT COUNT(*) AS n FROM site_grants").get();
@@ -113,5 +137,6 @@ it("limits delegated inventory by site, role and lifetime even with a global Own
   db.prepare("UPDATE site_grants SET expiresAt = '2000-01-01' WHERE id = ?").run(active.id);
   expect((await read(active.token)).status).toBe(404);
   db.exec("DELETE FROM sites WHERE id = 'a'");
-  expect(db.prepare("SELECT count(*) AS n FROM site_grants").get()).toEqual({ n: 0 });
+  expect(db.prepare("SELECT count(*) AS n FROM site_grants WHERE siteId='a'").get()).toEqual({ n: 0 });
+  expect((await read(second.token, "b")).status).toBe(404);
 });
