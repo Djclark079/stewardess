@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
+import { createHash, generateKeyPairSync, createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir, userInfo, hostname, homedir } from "node:os";
 import { join } from "node:path";
@@ -36,6 +36,23 @@ it("restores both databases and evidence, rotates only the wrapping key and reje
     }));
     mkdirSync(path("source/artifacts"));
     writeFileSync(path("source/artifacts/event"), "evidence");
+    const pair = generateKeyPairSync("rsa", { modulusLength: 3072 });
+    writeFileSync(path("recipient"), pair.publicKey.export({ type: "spki", format: "pem" }));
+    writeFileSync(path("private"), pair.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+    const pin = createHash("sha256").update(pair.publicKey.export({ type: "spki", format: "der" })).digest("hex");
+    const publish = (name: string, fingerprint: string, file = "recipient") => spawnSync(process.execPath, [
+      "tools/offline-state.mjs", "backup-public", path("source"), path(name), path(file), path("current"), fingerprint,
+    ]);
+    expect(publish("wrong-pin", "0".repeat(64)).status).not.toBe(0);
+    expect(publish("private-input", pin, "private").status).not.toBe(0);
+    expect(publish("sealed", pin).status).toBe(0);
+    const recover = (name: string, file = "private") => run("restore-private", "sealed/archive", name, file, "current");
+    expect(recover("public-only", "recipient").status).not.toBe(0);
+    expect(recover("recovered").status).toBe(0);
+    expect(readFileSync(path("recovered/state/artifacts/event"), "utf8")).toBe("evidence");
+    writeFileSync(path("sealed/archive/recipient.v1"), randomBytes(384));
+    expect(recover("tampered").status).not.toBe(0);
+    expect(existsSync(path("tampered/state"))).toBe(false);
     expect(run("backup", "source", "copy", "backup-key", "current").status).toBe(0);
     const restore = (name: string, ...keys: string[]) => run("restore", "copy/archive", name, "backup-key", ...keys);
     expect(restore("plain", "current").status).toBe(0);

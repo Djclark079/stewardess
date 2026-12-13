@@ -56,6 +56,7 @@ RUN mkdir -p /app/.steward && chown -R nextjs:nodejs /app/.steward /ms-playwrigh
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
+COPY tools/offline-state.mjs ./tools/offline-state.mjs
 
 USER nextjs
 EXPOSE 3000 3001

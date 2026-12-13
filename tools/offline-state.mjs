@@ -1,10 +1,10 @@
 // Offline only. Mount the source read-only and use a separate, private destination.
 // No environment configuration and no key material on the command line.
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
+import { createHash, createPublicKey, publicEncrypt, privateDecrypt, createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { open as openFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
-import { hostname, homedir, userInfo } from "node:os";
+import { tmpdir, hostname, homedir, userInfo } from "node:os";
 import { pipeline } from "node:stream/promises";
 import { DatabaseSync } from "node:sqlite";
 
@@ -228,18 +228,47 @@ async function restore(root, dest, key, vaultKey, nextKey) {
   }
 }
 
+const oaep = { oaepHash: "sha256", oaepLabel: Buffer.from("stewardess-backup-key-v1") };
+
+async function publicRecipient(file, fingerprint) {
+  const pem = (await readFile(file, "utf8")).trim();
+  assert(/^-----BEGIN PUBLIC KEY-----[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----$/.test(pem), "Expected public key");
+  const recipient = createPublicKey(pem);
+  assert(recipient.asymmetricKeyType === "rsa" && recipient.asymmetricKeyDetails.modulusLength >= 3072,
+    "RSA public key of at least 3072 bits required");
+  const actual = createHash("sha256").update(recipient.export({ type: "spki", format: "der" })).digest("hex");
+  assert(actual === fingerprint, "Backup recipient changed");
+  return recipient;
+}
+
+async function recoverArchiveKey(file, root) {
+  const info = await lstat(file);
+  assert(info.isFile() && info.nlink === 1 && !(info.mode & 0o077), "Private recovery file required");
+  const wrapped = join(root, "recipient.v1");
+  const metadata = await lstat(wrapped);
+  assert(metadata.isFile() && metadata.nlink === 1 && metadata.size <= 2048, "Invalid recipient record");
+  const key = privateDecrypt({ ...oaep, key: await readFile(file) }, await readFile(wrapped));
+  assert(key.length === 32, "Invalid archive key");
+  return key;
+}
+
 async function main() {
   const [mode, input, output, secret, wrapping, next, ...extra] = process.argv.slice(2);
-  assert(["backup", "migrate-linux", "restore", "recover-vault"].includes(mode) && wrapping && !extra.length && (!next || mode === "restore"),
+  const recipientMode = mode === "backup-public";
+  const restoreMode = mode === "restore" || mode === "restore-private";
+  assert((recipientMode || restoreMode || ["backup", "migrate-linux", "recover-vault"].includes(mode))
+    && wrapping && !extra.length && (recipientMode ? Boolean(next) : !next || restoreMode),
     "Usage: offline-state.mjs backup|migrate-linux|restore SOURCE NEW_DIRECTORY BACKUP_KEY_FILE VAULT_KEY_FILE [NEW_VAULT_KEY_FILE] or recover-vault SOURCE NEW_DIRECTORY PASSPHRASE_FILE NEW_VAULT_KEY_FILE");
   const root = await realpath(input);
   const dest = join(await realpath(dirname(resolve(output))), resolve(output).split(sep).at(-1));
   assert(root !== dest && !dest.startsWith(root + sep), "Destination must be outside the source");
-  for (const path of [secret, wrapping, next].filter(Boolean)) {
+  for (const path of [secret, wrapping, restoreMode && next].filter(Boolean)) {
     assert(!(await realpath(path)).startsWith(root + sep), "Keep keys outside the source");
   }
   assert(await realpath(secret) !== await realpath(wrapping), "Independent key files required");
-  const key = mode === "recover-vault" ? null : await readKey(secret);
+  const recipient = recipientMode ? await publicRecipient(secret, next) : null;
+  const key = recipient ? randomBytes(32) : mode === "restore-private" ? await recoverArchiveKey(secret, root)
+    : mode === "recover-vault" ? null : await readKey(secret);
   const vaultKey = await readKey(wrapping);
   assert(!key?.equals(vaultKey), "Use independent keys");
   // Reserve the new path exclusively. Never merge with or replace an existing installation.
@@ -250,13 +279,19 @@ async function main() {
       await recoverVault(root, stage, secret, vaultKey);
       await rename(stage, join(dest, "vault-only"));
       console.log("Verified vault only. State and audit data require separate migration.");
-    } else if (mode === "restore") {
+    } else if (restoreMode) {
       await restore(root, stage, key, vaultKey, next ? await readKey(next) : undefined);
       await rename(stage, join(dest, "state"));
       console.log("Verified restored state.");
     } else {
       await backup(root, stage, key, vaultKey, mode === "migrate-linux");
-      const check = await mkdtemp(join(dest, ".verify-"));
+      if (recipient) {
+        const wrapped = publicEncrypt({ ...oaep, key: recipient }, key);
+        await writeFile(join(stage, "recipient.v1"), wrapped, exclusive);
+        assert((await readFile(join(stage, "recipient.v1"))).equals(wrapped), "Recipient write failed");
+      }
+      // Plaintext verification must stay off the archive mount.
+      const check = await mkdtemp(join(recipient ? tmpdir() : dest, ".verify-"));
       try {
         await restore(stage, check, key, vaultKey);
       } finally {
@@ -268,6 +303,9 @@ async function main() {
   } catch (error) {
     await rm(stage, { recursive: true, force: true });
     throw error;
+  } finally {
+    key?.fill(0);
+    vaultKey.fill(0);
   }
 }
 main().catch(error => {

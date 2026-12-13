@@ -1,6 +1,7 @@
 # Only the application build inputs belong in a Docker context.
 **
 !Dockerfile
+!tools/offline-state.mjs
 !.dockerignore
 !LICENSE
 !package.json

@@ -212,3 +212,23 @@ Full backup and restore also check SQLite foreign keys. If either database conta
 Back up the vault and databases together before upgrading. When changing an OIDC issuer or client ID, or an LDAP server or bind DN, replace the saved credential or explicitly clear it with JSON null in the authentication settings API. An omitted credential stays unchanged.
 
 New credentials are staged under distinct encrypted vault entries. One SQLite transaction selects the matching settings and entries. If a save loses authorization or another save wins, reload before retrying. A crash or failed cleanup may leave unused encrypted entries. A successful response with `cleanupComplete` false means the new settings are active and old entries could remain. Revoke old credentials at the identity provider. Restore the complete pre-upgrade snapshot when downgrading.
+
+### Operator-held backup recovery key
+
+On a trusted offline workstation outside the repository, run the following in a new private directory. Keep the private key in protected operator storage. Export only the public file to the application host. Record its SHA-256 fingerprint independently.
+
+```sh
+umask 077
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out recovery.pem
+openssl pkey -in recovery.pem -pubout -out recipient.pem
+openssl pkey -pubin -in recipient.pem -outform DER | openssl dgst -sha256
+```
+
+The public backup command takes the 64 hexadecimal fingerprint characters as its last argument. Use a quiescent source. Each backup uses a fresh AES key wrapped with RSA-OAEP and SHA-256. Trial restoration uses temporary local storage. Keep the original vault wrapping key separately protected as well. Recovery requires **both** that wrapping key and the private recovery file.
+
+```sh
+node tools/offline-state.mjs backup-public SOURCE NEW_DIRECTORY recipient.pem VAULT_KEY_FILE FINGERPRINT
+node tools/offline-state.mjs restore-private NEW_DIRECTORY/archive NEW_RESTORE_DIRECTORY recovery.pem VAULT_KEY_FILE
+```
+
+Use a trusted, isolated recovery machine, a private key file with mode 0600 and an unused restore path. Verify the restored databases, evidence and vault before promotion. Keep the archive store access-controlled. Anyone with the public key can construct a new archive, so protect against substitution and deletion separately. Retain older recovery keys while their archives are needed.
