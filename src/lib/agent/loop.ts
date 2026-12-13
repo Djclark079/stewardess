@@ -1,5 +1,6 @@
 import { WorkerDrain } from "@/lib/agent/drain";
 import { randomUUID } from "node:crypto";
+import { failureCategory, workerLog } from "./worker-log";
 import { discoveryAuthorization } from "@/lib/discovery/authorization";
 import { getLocalIpv4Interfaces } from "@/lib/discovery/local";
 import { runDiscovery } from "@/lib/discovery/engine";
@@ -2393,10 +2394,10 @@ const runAgentWakeJob = async (
   } catch (error) {
     runRecord.completedAt = new Date().toISOString();
     runRecord.outcome = "error";
-    runRecord.summary = `Agent wake failed: ${error instanceof Error ? error.message : "unknown error"}`;
+    runRecord.summary = `Agent wake failed: ${failureCategory(error)}`;
     runRecord.details = {
       ...runRecord.details,
-      error: error instanceof Error ? error.stack ?? error.message : String(error),
+      error: failureCategory(error),
     };
     await stateStore.upsertAgentRun(runRecord);
     throw error;
@@ -2462,10 +2463,10 @@ const runAgentAssuranceJob = async (
   } catch (error) {
     runRecord.completedAt = new Date().toISOString();
     runRecord.outcome = "error";
-    runRecord.summary = `Agent assurance failed: ${error instanceof Error ? error.message : "unknown error"}`;
+    runRecord.summary = `Agent assurance failed: ${failureCategory(error)}`;
     runRecord.details = {
       ...runRecord.details,
-      error: error instanceof Error ? error.stack ?? error.message : String(error),
+      error: failureCategory(error),
     };
     await stateStore.upsertAgentRun(runRecord);
     throw error;
@@ -2496,7 +2497,7 @@ const processScannerJobs = async (limit = 1): Promise<void> => {
         await runScannerCycle(trigger);
         stateStore.completeDurableJob(job);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = failureCategory(error);
         stateStore.failDurableJob(
           job,
           message,
@@ -2510,7 +2511,7 @@ const processScannerJobs = async (limit = 1): Promise<void> => {
 };
 
 const reportBackgroundLaneFailure = (lane: string, error: unknown): void => {
-  console.error(`${lane} worker failed`, error);
+  workerLog("error", lane, "failed", error);
 };
 
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => {
@@ -2559,7 +2560,7 @@ const processDiscoveryEnrichmentJobs = async (limit = 4): Promise<void> => {
         await executeDiscoveryEnrichmentJob(payload, runtimeSettings);
         stateStore.completeDurableJob(job);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = failureCategory(error);
         stateStore.failDurableJob(
           job,
           message,
@@ -2606,7 +2607,7 @@ const processRuntimeJobs = async (limit = 4): Promise<void> => {
         }
         stateStore.completeDurableJob(job);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = failureCategory(error);
         stateStore.failDurableJob(
           job,
           message,
@@ -2791,11 +2792,11 @@ const scheduleLegacyInvestigationQueueCleanup = (): void => {
         LEGACY_INVESTIGATION_QUEUE_PURGE_BATCH_SIZE,
       );
       if (purgedLegacyInvestigationJobs > 0) {
-        console.warn(`Purged ${purgedLegacyInvestigationJobs} legacy investigation queue entries.`);
+        workerLog("info", "cleanup", "legacy_jobs_removed");
         scheduleLegacyInvestigationQueueCleanup();
       }
     } catch (error) {
-      console.error("Legacy investigation queue cleanup failed", error);
+      workerLog("error", "cleanup", "failed", error);
     }
   }, 0);
 };
@@ -2819,6 +2820,7 @@ const refreshLeadership = async (): Promise<void> => {
 
     if (!lease.acquired) {
       if (leaderActive) {
+        workerLog("warn", "leadership", "lease_lost");
         leaderActive = false;
         stopLeaderWorkers();
       }
@@ -2828,6 +2830,7 @@ const refreshLeadership = async (): Promise<void> => {
     const becameLeader = !leaderActive;
     leaderActive = true;
     if (becameLeader) {
+      workerLog("info", "leadership", "lease_acquired");
       stateStore.markStaleScannerRuns(cycleLeaseTtlMs("interval", settings));
       stateStore.markStaleAgentRuns(agentWakeLeaseTtlMs(settings));
       stateStore.requeueProcessingDurableJobs({
@@ -2984,10 +2987,10 @@ const runScannerCycle = async (
   } catch (error) {
     runRecord.completedAt = new Date().toISOString();
     runRecord.outcome = "error";
-    runRecord.summary = `Scanner cycle failed: ${error instanceof Error ? error.message : "unknown error"}`;
+    runRecord.summary = `Scanner cycle failed: ${failureCategory(error)}`;
     runRecord.details = {
       ...runRecord.details,
-      error: error instanceof Error ? error.stack ?? error.message : String(error),
+      error: failureCategory(error),
     };
 
     try {
@@ -3001,7 +3004,7 @@ const runScannerCycle = async (
         },
       });
     } catch (persistError) {
-      console.error("Failed to persist failed scanner run", persistError);
+      workerLog("error", "persistence", "failed", persistError);
     }
 
     throw error;
@@ -3043,13 +3046,13 @@ export const ensureStewardLoop = (): void => {
     currentLeadershipRefreshMs = refreshMs;
     leadershipHandle = setInterval(() => {
       void refreshLeadership().catch((error) => {
-        console.error("Steward leadership refresh failed", error);
+        workerLog("error", "leadership", "failed", error);
       });
     }, refreshMs);
   }
 
   void refreshLeadership().catch((error) => {
-    console.error("Steward leadership bootstrap failed", error);
+    workerLog("error", "leadership", "failed", error);
   });
 };
 
@@ -3069,9 +3072,9 @@ export const stopStewardLoop = (): void => {
     if (drained && !scannerCycleRunning) {
       stateStore.releaseRuntimeLease(LOOP_LEASE_NAME, PROCESS_HOLDER_ID);
     } else {
-      console.warn("Shutdown incomplete. Retaining worker lease until expiry.");
+      workerLog("warn", "shutdown", "drain_timeout");
     }
-  }).catch(() => console.error("Worker lease release failed"));
+  }).catch(() => workerLog("error", "shutdown", "failed"));
 };
 
 export const isStewardCycleRunning = (): boolean => {

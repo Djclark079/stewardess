@@ -2158,6 +2158,20 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
                 <p className="text-xs text-muted-foreground">
                   Set zero to stop saving screenshots. Existing images keep their original deadlines.
                 </p>
+                <label className="block text-sm">
+                  Worker log level
+                  <select className="ml-3 rounded border bg-background p-1" value={runtimeDraft.workerLogLevel ?? "warn"}
+                    onChange={event => {
+                      const level = event.target.value;
+                      if (level === "error" || level === "warn" || level === "info") {
+                        setRuntimeDraft(current => ({ ...current, workerLogLevel: level }));
+                      }
+                    }}>
+                    <option value="error">Errors only</option>
+                    <option value="warn">Warnings and errors</option>
+                    <option value="info">Include leadership changes</option>
+                  </select>
+                </label>
                 <SettingsToggleRow
                   label="Start background workers on server restart"
                   checked={runtimeDraft.startWorkersOnBoot}

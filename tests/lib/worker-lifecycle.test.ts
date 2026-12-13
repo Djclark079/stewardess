@@ -162,3 +162,26 @@ it("disables pre-scope discovery until explicit network authorization is stored"
   expect(stateStore.getRuntimeSettings()).toMatchObject({ discoveryEnabled: true, discoveryExclude: ["192.0.2.44/32"] });
   stateStore.setRuntimeSettings(settings);
 });
+
+it("persists worker verbosity and never emits raw exception or dynamic lane text", async () => {
+  const { workerLog } = await import("@/lib/agent/worker-log");
+  const prior = stateStore.getRuntimeSettings();
+  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(prior.workerLogLevel).toBe("warn");
+    workerLog("info", "leadership", "lease_acquired");
+    expect(info).not.toHaveBeenCalled();
+    stateStore.setRuntimeSettings({ ...prior, workerLogLevel: "info" });
+    workerLog("info", "leadership", "lease_acquired");
+    expect(info).toHaveBeenCalledOnce();
+    workerLog("error", "private-value", "failed", new Error("private-value"));
+    expect(JSON.parse(error.mock.calls[0][0])).toEqual({
+      level: "error", lane: "background", event: "failed", category: "operation_failed",
+    });
+  } finally {
+    info.mockRestore();
+    error.mockRestore();
+    stateStore.setRuntimeSettings(prior);
+  }
+});

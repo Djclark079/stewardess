@@ -1441,6 +1441,7 @@ export type WebResearchProvider = "brave_scrape" | "duckduckgo_scrape" | "brave_
 export type WebResearchFallbackStrategy = "prefer_non_key" | "key_only" | "selected_only";
 
 export interface RuntimeSettings {
+  workerLogLevel?: "error" | "warn" | "info";
   scannerIntervalMs: number;
   agentWakeIntervalMs: number;
   deepScanIntervalMs: number;

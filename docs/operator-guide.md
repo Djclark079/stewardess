@@ -270,3 +270,7 @@ The following contracts describe built-in definitions and synthetic runtime chec
 | SNMP | No built-in service recovery definition | Observation only for this matrix |
 
 The service checks ignore surrounding whitespace and case. A successful process exit alone cannot establish recovery. The runtime quarantines a failed run that would stop a service or container because it lacks proof of the prior stopped state. Review current health and the original change before taking further action. A successful retry, cleanup command or certificate query still requires independent outcome verification.
+
+### Worker diagnostics
+
+Settings offers a worker log level. The runtime API stores `workerLogLevel` in SQLite. The default `warn` includes leadership loss and incomplete drain warnings, `error` keeps only failures, and `info` adds lease acquisition and cleanup events. These levels apply to the background coordinator. Its structured console records use fixed event, lane and failure categories. Scanner and agent run failures retain a category instead of raw exception text. Audit records remain independent of this setting.

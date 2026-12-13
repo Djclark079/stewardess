@@ -1199,6 +1199,7 @@ class StateStore {
         asPositiveInt(raw.deepFingerprintTargets, defaults.deepFingerprintTargets),
       ),
       chatImageRetentionDays: Number(raw.chatImageRetentionDays) === 0 ? 0 : Math.min(3650, asPositiveInt(raw.chatImageRetentionDays, defaults.chatImageRetentionDays)),
+      workerLogLevel: raw.workerLogLevel === "error" || raw.workerLogLevel === "info" ? raw.workerLogLevel : "warn",
       startWorkersOnBoot: asBool(raw.startWorkersOnBoot, defaults.startWorkersOnBoot),
       enableMdnsDiscovery: asBool(raw.enableMdnsDiscovery, defaults.enableMdnsDiscovery),
       enableSsdpDiscovery: asBool(raw.enableSsdpDiscovery, defaults.enableSsdpDiscovery),
@@ -1549,6 +1550,7 @@ class StateStore {
       incrementalFingerprintTargets: map.get("runtime.incrementalFingerprintTargets"),
       deepFingerprintTargets: map.get("runtime.deepFingerprintTargets"),
       chatImageRetentionDays: map.get("runtime.chatImageRetentionDays"),
+      workerLogLevel: map.get("runtime.workerLogLevel"),
       startWorkersOnBoot: map.get("runtime.startWorkersOnBoot"),
       discoveryAllow: map.get("runtime.discoveryAllow"),
       discoveryExclude: map.get("runtime.discoveryExclude"),
@@ -2863,6 +2865,7 @@ class StateStore {
         put.run("runtime.incrementalFingerprintTargets", String(normalized.incrementalFingerprintTargets));
         put.run("runtime.deepFingerprintTargets", String(normalized.deepFingerprintTargets));
         put.run("runtime.chatImageRetentionDays", String(normalized.chatImageRetentionDays));
+        put.run("runtime.workerLogLevel", normalized.workerLogLevel ?? "warn");
         put.run("runtime.startWorkersOnBoot", String(normalized.startWorkersOnBoot));
         put.run("runtime.discoveryAllow", JSON.stringify(normalized.discoveryAllow));
         put.run("runtime.discoveryExclude", JSON.stringify(normalized.discoveryExclude));

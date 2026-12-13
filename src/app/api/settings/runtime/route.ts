@@ -19,6 +19,7 @@ const schema = z.object({
   incrementalFingerprintTargets: z.number().int().min(1).max(100),
   deepFingerprintTargets: z.number().int().min(1).max(200),
   chatImageRetentionDays: z.number().int().min(0).max(3650).optional(),
+  workerLogLevel: z.enum(["error", "warn", "info"]).optional(),
   startWorkersOnBoot: z.boolean().optional().default(false),
   discoveryAllow: z.array(z.string().trim()).max(128).default([]).transform(values => values.filter(Boolean)),
   discoveryExclude: z.array(z.string().trim()).max(128).default([]).transform(values => values.filter(Boolean)),
@@ -170,6 +171,7 @@ export async function POST(request: NextRequest) {
 
   stateStore.setRuntimeSettings({
     ...data,
+    workerLogLevel: data.workerLogLevel ?? stateStore.getRuntimeSettings().workerLogLevel,
     chatImageRetentionDays: data.chatImageRetentionDays ?? stateStore.getRuntimeSettings().chatImageRetentionDays,
     ignoredIncidentTypes: Array.from(new Set(data.ignoredIncidentTypes)),
   });
