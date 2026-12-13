@@ -71,6 +71,14 @@ jobs:
       - name: Rehearse scheduled encrypted backup and operator recovery
         run: sh tests/docker/backup-smoke.sh stewardess:local
 
+      - name: Upgrade the pinned AMD64 baseline and roll back from a stopped snapshot
+        run: |
+          set -eu
+          baseline=$(docker compose -f compose.review.yml config --images)
+          echo "$baseline" | grep -Eq '^ghcr.io/djclark079/stewardess@sha256:[a-f0-9]{64}$'
+          docker pull --platform linux/amd64 "$baseline"
+          sh tests/docker/rollback-smoke.sh "$baseline" stewardess:local
+
   private-image:
     needs: validate
     if: >-

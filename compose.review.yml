@@ -1,0 +1,28 @@
+# Review baseline d47ac76. No desktop, packet capture or scheduled backup mounts.
+services:
+  steward:
+    image: ghcr.io/djclark079/stewardess@sha256:ad1c70eee4ced57129a07912bc082cb8a906c83899e13ecfc421b25a9d674b24
+    platform: linux/amd64
+    secrets:
+      - steward_vault_key
+    init: true
+    ports:
+      - "127.0.0.1:3010:3000"
+    volumes:
+      - steward_state:/app/.steward
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
+    restart: unless-stopped
+
+volumes:
+  steward_state:
+
+secrets:
+  steward_vault_key:
+    file: /etc/steward/vault-key

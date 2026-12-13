@@ -252,3 +252,7 @@ Queued playbooks recheck the target and approval before each operation and persi
 ### HTTPS viewer proxy
 
 For direct access the browser connects to the same host on the next port, such as 3011 for port 3010. For a single external HTTPS port, proxy `/steward-viewer/` to the loopback bridge on port 3011, stripping the prefix and preserving the query and WebSocket upgrade. Disable access logs on that path. Keep the upstream bridge private. Enable the same-origin viewer option in System settings only after configuring the proxy. Change the upstream ports to match the host mappings of your installation. Proxy the main application separately with response buffering disabled for streaming routes.
+
+### Pinned upgrade baseline
+
+[compose.review.yml](../compose.review.yml) runs the signed d47ac76 Linux AMD64 review baseline for disposable upgrade exercises. It predates the latest branch changes. Use a separate project with an unused loopback port and a disposable vault key on an isolated host. Follow the signature verification procedure above using the image printed by `docker compose -f compose.review.yml config --images`. It omits desktop access, packet capture and backup storage. Never start this older image on state already migrated by a newer version.
