@@ -1,3 +1,4 @@
+import { llmHealthController } from "@/lib/llm/health";
 import { NextRequest } from "next/server";
 import { expect, it, vi } from "vitest";
 import { permissionForApiRoute, roleHasPermission } from "@/lib/auth/rbac";
@@ -23,6 +24,7 @@ vi.mock("@/lib/security/vault", () => ({
 }));
 vi.mock("@/lib/state/store", () => ({
   stateStore: {
+    backupPolicy: () => undefined,
     getRuntimeSettings: () => ({ discoveryEnabled: false, startWorkersOnBoot: fixture.boot }),
     getControlPlaneHealth: () => ({ summary: { overduePending: fixture.overdue, longRunningProcessing: fixture.stalled }, leases: fixture.leases }),
   },
@@ -103,4 +105,22 @@ it("flags overdue work on an active leader while reporting an idle on-demand que
     expect(stalled.status).toBe(503);
     expect(await stalled.json()).toMatchObject({ reasons: ["queue-overdue"] });
   } finally { fixture.overdue = 0; fixture.leases = []; }
+});
+
+it("reports only observed provider states and keeps monitoring ready during an outage", async () => {
+  fixture.authorized = fixture.unlocked = true;
+  fixture.boot = false;
+  fixture.stalled = fixture.overdue = 0;
+  const req = new NextRequest("https://example.test/api/ready");
+  const name = "sensitive-provider-label";
+  llmHealthController.getState(name);
+  expect(await (await ready(req)).json()).toMatchObject({
+    providers: { observed: 0, latestObservation: null }, backups: { status: "disabled" },
+  });
+  for (let i = 0; i < 5; i++) llmHealthController.reportFailure(name);
+  const result = await (await ready(req)).json();
+  expect(result).toMatchObject({ ready: true, providers: { observed: 1, counts: { UNAVAILABLE: 1 } } });
+  expect(JSON.stringify(result)).not.toContain(name);
+  llmHealthController.reportSuccess(name);
+  expect(llmHealthController.summary().counts).toMatchObject({ AVAILABLE: 1, UNAVAILABLE: 0 });
 });
