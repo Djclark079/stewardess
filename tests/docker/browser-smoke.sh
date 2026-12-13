@@ -44,6 +44,36 @@ const proxy = require("node:https").createServer({ cert, key: fs.readFileSync("/
   upstream.on("error", () => res.destroy());
   req.pipe(upstream);
 });
+// Synthetic guacd speaks only the handshake. It never opens a device connection.
+const net = require("node:net");
+const desktop = net.createServer(socket => {
+  socket.on("error", () => socket.destroy());
+  let buffer = "";
+  socket.on("data", chunk => {
+    buffer += chunk.toString();
+    const records = buffer.split(";");
+    buffer = records.pop();
+    for (const record of records) {
+      if (record.startsWith("6.select,")) socket.write("4.args,8.hostname;");
+      if (record.startsWith("7.connect,")) socket.write("5.ready,7.fixture;4.size,1.0,3.800,3.600;4.sync,1.1;");
+    }
+  });
+});
+let upgrades = 0;
+proxy.on("upgrade", (req, client, head) => {
+  if (!req.url.startsWith("/steward-viewer/?") || req.headers.origin !== base) return client.destroy();
+  const upstream = net.connect(3001, "127.0.0.1", () => {
+    upgrades++;
+    upstream.write("GET " + req.url + " HTTP/1.1\r\n" + Object.entries(req.headers)
+      .filter(([key]) => key !== "cookie").map(([key,value]) => key + ": " + value).join("\r\n") + "\r\n\r\n");
+    upstream.write(head);
+    client.pipe(upstream).pipe(client);
+  });
+  client.on("error", () => upstream.destroy());
+  client.on("close", () => upstream.destroy());
+  upstream.on("error", () => client.destroy());
+  upstream.on("close", () => client.destroy());
+});
 let sawStream = false;
 let rejectedParameter = false;
 const fake = http.createServer((req, res) => {
@@ -178,6 +208,35 @@ async function smoke() {
     assert.equal(await composer.inputValue(), "Keep this draft");
     console.log("Passed failed-turn draft preservation");
 
+    if (secure) {
+      await new Promise(resolve => desktop.listen(4822, "127.0.0.1", resolve));
+      const { DatabaseSync } = require("node:sqlite");
+      const db = new DatabaseSync("/app/.steward/steward_state.db");
+      db.exec("PRAGMA busy_timeout=5000; INSERT INTO devices(id,name,ip,type,status,autonomyTier,firstSeenAt,lastSeenAt,lastChangedAt,protocols) VALUES ('fixture-viewer','Fixture','192.0.2.1','server','online',1,datetime('now'),datetime('now'),datetime('now'),'[\"vnc\"]')");
+      db.close();
+      const grant = await page.evaluate(async () => {
+        const post = (path, body) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+        const { settings } = await (await fetch("/api/settings/system")).json();
+        if (!(await post("/api/settings/system", { ...settings, viewerProxyPath: true })).ok) throw Error("Proxy setting failed");
+        const result = await post("/api/remote-desktop/sessions", { deviceId: "fixture-viewer", mode: "observe", protocol: "vnc" });
+        if (!result.ok) throw Error("Viewer grant failed " + result.status);
+        return (await result.json()).viewerPath;
+      });
+      const viewer = await page.context().newPage();
+      viewer.setDefaultTimeout(15000);
+      try {
+        await viewer.goto(base + grant);
+        await viewer.locator('[data-steward-remote-status="connected"]').waitFor();
+        assert.equal(upgrades, 1);
+        await Promise.all([viewer.waitForEvent("load"), viewer.getByRole("button", { name: "Reconnect" }).click()]);
+        await viewer.locator('[data-steward-remote-status="connected"]').waitFor();
+        assert.equal(upgrades, 2);
+      } catch {
+        throw Error("Isolated viewer handshake failed after " + upgrades + " upgrades");
+      } finally { await viewer.close(); }
+      console.log("Passed HTTPS viewer upgrade and fresh reconnect against simulated guacd");
+    }
+
     const token = crypto.randomUUID();
     await page.goto(base + "/settings");
     await page.getByRole("tab", { name: "System", exact: true }).click();
@@ -225,5 +284,5 @@ async function smoke() {
 smoke().catch(e => {
   console.error(e.message.slice(0, 300));
   process.exitCode = 1;
-}).finally(() => { fake.close(); proxy.close(); proxy.closeAllConnections(); });
+}).finally(() => { fake.close(); desktop.close(); proxy.close(); proxy.closeAllConnections(); });
 JS

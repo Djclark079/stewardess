@@ -38,3 +38,18 @@ it("resolves only same-host bridge URLs and requires TLS for proxy paths", () =>
   expect(() => viewerSocketUrl("http://viewer.invalid", path)).toThrow();
   expect(() => viewerSocketUrl("https://viewer.invalid:65535", "")).toThrow();
 });
+
+it("consumes the exact bridge query once and checks the current lease before accepting a socket", async () => {
+  const { BridgeTickets } = await import("@/lib/remote-desktop/bridge-tickets");
+  const tickets = new BridgeTickets();
+  const query = "token=synthetic&mode=command";
+  tickets.issue(query, claims, now);
+  expect(tickets.consume("/?" + query + "&mode=observe", () => lease, now)).toBe(false);
+  expect(tickets.consume("/steward-viewer/?" + query, () => lease, now)).toBe(true);
+  expect(tickets.consume("/?" + query, () => lease, now)).toBe(false);
+  tickets.issue(query, claims, now);
+  expect(tickets.consume("/?" + query, () => null, now)).toBe(false);
+  expect(tickets.consume("/?" + query, () => lease, now)).toBe(false);
+  tickets.issue(query, { ...claims, exp: now + 60000 }, now);
+  expect(tickets.consume("/?" + query, () => ({ ...lease, expiresAt: new Date(now + 60000).toISOString() }), now + 30000)).toBe(false);
+});

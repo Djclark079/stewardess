@@ -1,3 +1,4 @@
+import { BridgeTickets } from "./bridge-tickets";
 import { requireViewerLease } from "./grants";
 import {
   createCipheriv,
@@ -72,6 +73,7 @@ interface GuacamoleLiteServer {
 }
 
 interface BridgeRuntimeState {
+  tickets: BridgeTickets;
   server: GuacamoleLiteServer | null;
   startPromise: Promise<void> | null;
   guacdHost: string | null;
@@ -435,6 +437,7 @@ function bridgeRuntime(): BridgeRuntimeState {
       server: null,
       startPromise: null,
       guacdHost: null,
+      tickets: new BridgeTickets(),
       viewerCounts: new Map<string, number>(),
       port: resolveInternalBridgePort(),
     };
@@ -675,6 +678,8 @@ async function ensureBridgeRuntime(): Promise<void> {
       {
         host: "0.0.0.0",
         port: runtime.port,
+        verifyClient: ({ req }: { req: { url?: string } }) =>
+          runtime.tickets.consume(req.url ?? "", id => stateStore.getProtocolSessionLeaseById(id)),
       },
       {
         host: bridgeHost,
@@ -818,6 +823,14 @@ export const remoteDesktopManager = {
 
     const bridge = await buildBridgeToken({ session, lease, claims });
     checkGrant();
+    const bridgeConnectQuery = new URLSearchParams({
+      token: bridge.token,
+      sessionId: session.id,
+      leaseId: lease.id,
+      mode: claims.mode,
+      ...(bridge.join ? { join: "1" } : {}),
+    }).toString();
+    bridgeRuntime().tickets.issue(bridgeConnectQuery, claims);
     const config = readRemoteDesktopSessionConfig(session);
     return {
       session,
@@ -825,13 +838,7 @@ export const remoteDesktopManager = {
       claims,
       bridgeWsUrl: !claims.holder.startsWith("automation:") && stateStore.getSystemSettings().viewerProxyPath
         ? "/steward-viewer/" : "",
-      bridgeConnectQuery: new URLSearchParams({
-        token: bridge.token,
-        sessionId: session.id,
-        leaseId: lease.id,
-        mode: claims.mode,
-        ...(bridge.join ? { join: "1" } : {}),
-      }).toString(),
+      bridgeConnectQuery,
       deviceName: device.name,
       protocol: session.protocol as RemoteDesktopProtocol,
       config,

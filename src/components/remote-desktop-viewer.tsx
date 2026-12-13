@@ -188,7 +188,6 @@ export function RemoteDesktopViewer({
   const [scaleMode, setScaleMode] = useState<"fit" | "actual">("fit");
   const [scale, setScale] = useState(1);
   const [remoteSize, setRemoteSize] = useState({ width: initialWidth, height: initialHeight });
-  const [connectNonce, setConnectNonce] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [keyboardCaptured, setKeyboardCaptured] = useState(false);
 
@@ -519,7 +518,7 @@ export function RemoteDesktopViewer({
         displayMount.replaceChildren();
       }
     };
-  }, [applyScale, bridgeConnectQuery, bridgeWsUrl, connectNonce, focusViewport]);
+  }, [applyScale, bridgeConnectQuery, bridgeWsUrl, focusViewport]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -637,7 +636,7 @@ export function RemoteDesktopViewer({
             onClick={() => {
               setStatus("connecting");
               setError(null);
-              setConnectNonce((current) => current + 1);
+              window.location.reload();
             }}
           >
             <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
