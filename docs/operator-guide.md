@@ -256,3 +256,17 @@ For direct access the browser connects to the same host on the next port, such a
 ### Pinned upgrade baseline
 
 [compose.review.yml](../compose.review.yml) runs the signed d47ac76 Linux AMD64 review baseline for disposable upgrade exercises. It predates the latest branch changes. Use a separate project with an unused loopback port and a disposable vault key on an isolated host. Follow the signature verification procedure above using the image printed by `docker compose -f compose.review.yml config --images`. It omits desktop access, packet capture and backup storage. Never start this older image on state already migrated by a newer version.
+
+### Remediation compatibility and limits
+
+The following contracts describe built-in definitions and synthetic runtime checks. Device certification is pending. Keep unattended changes off until the exact workflow has passed an isolated rehearsal with the intended account.
+
+| Surface | Evidence required for service recovery | Failure behavior |
+| --- | --- | --- |
+| Linux systemd over SSH | Successful execution with only `active` in the check output | Unconfirmed recovery goes to operator review |
+| Windows service over WinRM | Successful execution with only `Running` | Unconfirmed recovery goes to operator review |
+| Docker | Successful execution with only `true` from the running check | Unconfirmed recovery goes to operator review |
+| HTTP appliance | No generic service recovery contract | Verify any exported backup independently |
+| SNMP | No built-in service recovery definition | Observation only for this matrix |
+
+The service checks ignore surrounding whitespace and case. A successful process exit alone cannot establish recovery. The runtime quarantines a failed run that would stop a service or container because it lacks proof of the prior stopped state. Review current health and the original change before taking further action. A successful retry, cleanup command or certificate query still requires independent outcome verification.

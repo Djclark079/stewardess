@@ -239,6 +239,7 @@ it("resumes only rollback and quarantines a failed recovery immediately", async 
   expect(result.status).toBe("quarantined");
   expect(transport).toHaveBeenCalledOnce();
   expect(transport.mock.calls[0][0]).toBe(run.rollbackSteps[0].operation);
+  expect(transport.mock.calls[0][2]).toMatchObject({ policyDecision: "REQUIRE_APPROVAL", approved: true });
   expect(checkpoint).toHaveBeenCalledTimes(2);
 });
 
@@ -255,4 +256,35 @@ it("refuses an inconsistent rollback checkpoint before transport", async () => {
   const transport = vi.mocked(executeOperationWithGates).mockReset();
   expect((await executePlaybook(run, device)).status).toBe("quarantined");
   expect(transport).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["op:docker:running-check", "false", false],
+  ["op:docker:running-check", "true", true],
+  ["op:systemd:active-check", "inactive", false],
+  ["op:systemd:active-check", "active\n", true],
+  ["op:windows:service-running-check", "Not Running", false],
+  ["op:windows:service-running-check", "Running", true],
+])("checks the device result for %s returning %s before declaring recovery", async (operation, output, passed) => {
+  const run = rollbackFixture();
+  run.status = "approved";
+  delete run.evidence.waiting;
+  run.steps[0].status = "passed";
+  const check = structuredClone(run.steps[0]);
+  check.id = "check";
+  check.status = "pending";
+  check.operation.id = operation;
+  check.operation.args = {};
+  run.verificationSteps = [check];
+  run.rollbackSteps[0].status = "pending";
+  run.rollbackSteps[0].operation.kind = "service.stop";
+  run.evidence.preSnapshot = { approvalScope: approvalScope(run, device) };
+  const transport = vi.mocked(executeOperationWithGates).mockReset();
+  transport.mockResolvedValueOnce({
+    ok: true, status: "succeeded", phase: "executed", proof: "process", summary: "ok",
+    output, details: {}, gateResults: [], idempotencyKey: "check", startedAt: now, completedAt: now,
+  });
+  const result = await executePlaybook(run, device);
+  expect(result.status).toBe(passed ? "completed" : "quarantined");
+  expect(transport).toHaveBeenCalledOnce();
 });

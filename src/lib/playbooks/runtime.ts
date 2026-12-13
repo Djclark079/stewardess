@@ -169,6 +169,12 @@ function clearWaitingState(run: PlaybookRun): void {
   }
 }
 
+const serviceChecks = new Map([
+  ["op:systemd:active-check", "active"],
+  ["op:docker:running-check", "true"],
+  ["op:windows:service-running-check", "running"],
+]);
+
 async function executeStep(
   step: PlaybookStep,
   run: PlaybookRun,
@@ -200,6 +206,14 @@ async function executeStep(
   });
 
   const output = `${execution.output}\n[gates] ${summarizeGateResults(execution.gateResults)}`.trim();
+  const expected = serviceChecks.get(activeStep.operation.id);
+  if (expected && (!execution.ok || execution.phase !== "executed" || !["process", "response"].includes(execution.proof)
+    || execution.output.trim().toLowerCase() !== expected)) {
+    return {
+      state: "failed",
+      step: toTerminalStep(activeStep, "failed", "Running state was not confirmed by the device.", execution.gateResults),
+    };
+  }
   const waitCondition = waitConditionForStep(activeStep);
   if (!waitCondition) {
     return {
@@ -208,14 +222,14 @@ async function executeStep(
     };
   }
 
-  if (waitCondition.failureRegex?.test(output)) {
+  if (waitCondition.failureRegex?.test(execution.output)) {
     return {
       state: "failed",
       step: toTerminalStep(activeStep, "failed", `${output}\nWait condition matched failure regex.`, execution.gateResults),
     };
   }
 
-  const successMatched = execution.ok && (!waitCondition.successRegex || waitCondition.successRegex.test(output));
+  const successMatched = execution.ok && (!waitCondition.successRegex || waitCondition.successRegex.test(execution.output));
   if (successMatched) {
     return {
       state: "passed",
@@ -259,10 +273,9 @@ async function executeSequence(args: {
   params: Record<string, string>;
   idempotencyPrefix: string;
   approved: boolean;
-  rollbackOverride?: boolean;
   checkpoint?: Checkpoint;
 }): Promise<SequenceOutcomeState> {
-  const { run, device, steps, phase, expectedStateHash, params, idempotencyPrefix, approved, rollbackOverride } = args;
+  const { run, device, steps, phase, expectedStateHash, params, idempotencyPrefix, approved } = args;
   run.status = phase === "execution"
     ? "executing"
     : phase === "verification"
@@ -282,24 +295,14 @@ async function executeSequence(args: {
       }
       args.checkpoint(run);
     }
-    const effectiveRun: PlaybookRun = rollbackOverride
-      ? {
-        ...run,
-        policyEvaluation: {
-          ...run.policyEvaluation,
-          decision: "ALLOW_AUTO" as const,
-          reason: "Rollback override",
-        },
-      }
-      : run;
     const outcome = await executeStep(
       existing,
-      effectiveRun,
+      run,
       device,
       expectedStateHash,
       params,
       `${run.id}:${idempotencyPrefix}:${existing.id}`,
-      rollbackOverride ? true : approved,
+      approved,
     );
 
     // Evaluate conditions on the actual response, then retain only masked evidence.
@@ -310,7 +313,7 @@ async function executeSequence(args: {
         ...gate, message: maskSecrets(gate.message), details: gate.details && auditContext(gate.details),
       })),
     };
-    steps[index] = rollbackOverride && outcome.state === "passed"
+    steps[index] = phase === "rollback" && outcome.state === "passed"
       ? { ...saved, status: "rolled_back" }
       : saved;
     run.evidence.logs.push(`${phase === "verification" ? "Verification" : phase === "rollback" ? "Rollback" : "Step"} "${existing.label}": ${outcome.state}`);
@@ -528,6 +531,15 @@ export async function executePlaybook(
     return current;
   }
 
+  // Stopping a service is only an inverse when its prior stopped state is proven.
+  if (current.rollbackSteps.some(step => ["service.stop", "container.stop"].includes(step.operation.kind))) {
+    current.status = "quarantined";
+    current.completedAt = new Date().toISOString();
+    current.failureCount += 1;
+    clearWaitingState(current);
+    current.evidence.logs.push("Prior stopped state is unverified. Check service health before any stop.");
+    return current;
+  }
   if (current.rollbackSteps.length > 0) {
     current.evidence.logs.push("Initiating rollback sequence");
     const rollbackOutcome = await executeSequence({
@@ -539,8 +551,7 @@ export async function executePlaybook(
       params,
       idempotencyPrefix: "rollback",
       checkpoint,
-      approved: true,
-      rollbackOverride: true,
+      approved,
     });
     if (rollbackOutcome === "waiting") {
       return current;
