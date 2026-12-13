@@ -22,13 +22,30 @@ const childProgram = `
   });
 `;
 
+// Treat the shared socket as an input boundary even when the application
+// has already projected the device and verified the signed profile.
+function validRequest(bytes) {
+  try {
+    const request = JSON.parse(bytes.toString("utf8"));
+    if (!request || Object.keys(request).length !== 2 || typeof request.source !== "string"
+      || Buffer.byteLength(request.source) > 12288) return false;
+    const input = request.input;
+    if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+    return Object.entries(input).every(([key, value]) => ["type", "vendor", "os"].includes(key)
+      && typeof value === "string" && value.length <= (key === "type" ? 64 : 96));
+  } catch {
+    return false;
+  }
+}
+
 export function listen(socketPath) {
   rmSync(socketPath, { force: true });
   let busy = false;
   const server = createServer({ allowHalfOpen: true }, socket => {
     socket.on("error", () => socket.destroy());
-    socket.setTimeout(1500, () => socket.destroy());
     if (busy) return socket.destroy();
+    const deadline = setTimeout(() => socket.destroy(), 1500);
+    socket.once("close", () => clearTimeout(deadline));
     const chunks = [];
     let bytes = 0;
     socket.on("data", chunk => {
@@ -38,6 +55,8 @@ export function listen(socketPath) {
     });
     socket.on("end", () => {
       if (busy || socket.destroyed || !bytes) return socket.destroy();
+      const request = Buffer.concat(chunks);
+      if (!validRequest(request)) return socket.end();
       busy = true;
       // Fresh process per request. VM restrictions are defense in depth, not the container boundary.
       const child = spawn(process.execPath,
@@ -54,7 +73,7 @@ export function listen(socketPath) {
         busy = false;
         if (!socket.destroyed) socket.end(code === 0 ? output : "");
       });
-      child.stdin.end(Buffer.concat(chunks));
+      child.stdin.end(request);
     });
   });
   server.maxConnections = 4;
