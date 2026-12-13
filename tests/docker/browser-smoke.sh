@@ -46,7 +46,9 @@ const proxy = require("node:https").createServer({ cert, key: fs.readFileSync("/
 });
 // Synthetic guacd speaks only the handshake. It never opens a device connection.
 const net = require("node:net");
+let handshakes = 0;
 const desktop = net.createServer(socket => {
+  handshakes++;
   socket.on("error", () => socket.destroy());
   let buffer = "";
   socket.on("data", chunk => {
@@ -134,7 +136,8 @@ async function smoke() {
     "--host-resolver-rules=MAP steward.test 127.0.0.1", "--no-proxy-server",
   ] });
   try {
-    const page = await browser.newPage();
+    const context = await browser.newContext();
+    const page = await context.newPage();
     page.setDefaultTimeout(20000);
     const errors = [];
     page.on("pageerror", e => errors.push(e.name));
@@ -222,7 +225,7 @@ async function smoke() {
         if (!result.ok) throw Error("Viewer grant failed " + result.status);
         return (await result.json()).viewerPath;
       });
-      const viewer = await page.context().newPage();
+      const viewer = await context.newPage();
       viewer.setDefaultTimeout(15000);
       try {
         await viewer.goto(base + grant);
@@ -232,7 +235,7 @@ async function smoke() {
         await viewer.locator('[data-steward-remote-status="connected"]').waitFor();
         assert.equal(upgrades, 2);
       } catch {
-        throw Error("Isolated viewer handshake failed after " + upgrades + " upgrades");
+        throw Error("Isolated viewer handshake failed after " + upgrades + " upgrades and " + handshakes + " guacd connections");
       } finally { await viewer.close(); }
       console.log("Passed HTTPS viewer upgrade and fresh reconnect against simulated guacd");
     }
