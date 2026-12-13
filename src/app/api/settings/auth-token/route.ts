@@ -8,6 +8,7 @@ export const runtime = "nodejs";
 
 const schema = z.object({
   role: z.enum(["ReadOnly", "Auditor", "Operator", "Admin", "Owner"]).default("ReadOnly"),
+  expiresAt: z.string().datetime({ offset: true }).optional(),
   token: z.string().trim().min(16).max(256).regex(/^[!-~]+$/).nullable(),
 });
 
@@ -39,9 +40,12 @@ export async function POST(request: NextRequest) {
   if (token?.startsWith("st_site_")) {
     return NextResponse.json({ error: "Reserved site credential prefix" }, { status: 400 });
   }
-  const role = parsed.data.role;
+  const { role, expiresAt } = parsed.data;
+  if (expiresAt && (!token || !(Date.parse(expiresAt) > Date.now()))) {
+    return NextResponse.json({ error: "Expiration requires a new token and a future date" }, { status: 400 });
+  }
   try {
-    stateStore.setApiTokenHash(token ? hashApiToken(token) : null, { actor: "user", role, serviceId: auth.serviceId });
+    stateStore.setApiTokenHash(token ? hashApiToken(token) : null, { actor: "user", role, expiresAt, serviceId: auth.serviceId });
   } catch (error) {
     if (error instanceof TokenConflict) {
       return NextResponse.json({ error: error.message }, { status: 409 });
@@ -57,6 +61,7 @@ export async function POST(request: NextRequest) {
       changedBy: auth.user?.id ?? auth.serviceId,
       auth: {
         role: token ? role : null,
+        expiresAt: expiresAt ?? null,
         apiTokenEnabled: Boolean(token),
       },
     },

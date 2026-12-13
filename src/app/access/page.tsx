@@ -441,7 +441,7 @@ function AccessPageContent() {
                   onChange={e => setAuthSettings({ ...authSettings, mode: e.target.value as AuthSettings["mode"] })}>
                   <option value="hybrid">Sessions and API token</option>
                   <option value="session">Sessions only</option>
-                  <option value="token" disabled={!authSettings.apiTokenEnabled || authSettings.apiTokenRole !== "Owner"}>Owner token only</option>
+                  <option value="token" disabled={!authSettings.apiTokenEnabled || Boolean(authSettings.apiTokenExpiresAt) || authSettings.apiTokenRole !== "Owner"}>Owner token only</option>
                 </select>
                 {authSettings.mode === "token" && me.mode !== "token" && (
                   <p className="text-xs text-muted-foreground">Saving ends all sessions. Keep the Owner token available to sign back in.</p>

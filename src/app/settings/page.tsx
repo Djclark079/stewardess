@@ -1437,6 +1437,7 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
   const [feedback, setFeedback] = useState<{ type: "ok" | "error"; message: string } | null>(null);
   const [runtimeDraft, setRuntimeDraft] = useState(runtimeSettings);
   const [systemDraft, setSystemDraft] = useState(systemSettings);
+  const [tokenDeadline, setTokenDeadline] = useState("");
   const [tokenRole, setTokenRole] = useState<typeof authSettings.apiTokenRole>("ReadOnly");
   const [apiTokenDraft, setApiTokenDraft] = useState("");
   const [webResearchKeyStatus, setWebResearchKeyStatus] = useState<Record<WebResearchProvider, boolean>>({
@@ -1706,7 +1707,9 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
     setSavingToken(true);
     setFeedback(null);
     try {
-      await setApiToken(apiTokenDraft.trim() || null, tokenRole);
+      await setApiToken(apiTokenDraft.trim() || null, tokenRole,
+        apiTokenDraft.trim() && tokenDeadline ? new Date(tokenDeadline).toISOString() : undefined);
+      setTokenDeadline("");
       setTokenRole("ReadOnly");
       setApiTokenDraft("");
       setFeedback({
@@ -1718,7 +1721,7 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
     } finally {
       setSavingToken(false);
     }
-  }, [apiTokenDraft, tokenRole, setApiToken]);
+  }, [apiTokenDraft, tokenRole, tokenDeadline, setApiToken]);
 
   const content = (() => {
     switch (tab) {
@@ -2649,6 +2652,15 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
                     {authSettings.apiTokenEnabled ? authSettings.apiTokenRole : "Disabled"}
                   </Badge>
                 </div>
+                <label className="flex items-center justify-between gap-2 text-xs">
+                  New token expiration (optional, local time)
+                  <Input type="datetime-local" value={tokenDeadline}
+                    disabled={savingToken || authStatus?.role !== "Owner" || authSettings.mode === "token"}
+                    onChange={e => setTokenDeadline(e.target.value)} />
+                </label>
+                {authSettings.apiTokenExpiresAt && <p className="text-xs">
+                  Token deadline {new Date(authSettings.apiTokenExpiresAt).toLocaleString()}
+                </p>}
                 <label className="flex items-center justify-between gap-2 text-xs">
                   New token role
                   <select className="rounded-md border bg-background p-2" value={tokenRole}

@@ -1546,6 +1546,7 @@ export interface SystemSettings {
 
 export interface AuthSettings {
   apiTokenRole: UserRole;
+  apiTokenExpiresAt?: string;
   apiTokenEnabled: boolean;
   mode: AuthMode;
   sessionTtlHours: number;

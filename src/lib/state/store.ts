@@ -1428,6 +1428,7 @@ class StateStore {
       : {};
 
     return {
+      apiTokenExpiresAt: typeof raw.apiTokenExpiresAt === "string" ? raw.apiTokenExpiresAt : undefined,
       apiTokenRole: parseRole(raw.apiTokenRole, "ReadOnly"),
       apiTokenEnabled: parseBool(raw.apiTokenEnabled, defaults.apiTokenEnabled),
       mode: parseMode(raw.mode),
@@ -1614,16 +1615,21 @@ class StateStore {
     const snapshot = this.getLatestSettingsHistoryEntry<AuthSettings>(db, "auth", asOf);
     if (snapshot) {
       const settings = this.coerceAuthSettings(snapshot.payload);
-      if (!asOf) settings.apiTokenRole = this.readTokenRecord(db)?.role ?? "ReadOnly";
+      if (!asOf) {
+        const active = this.readTokenRecord(db);
+        settings.apiTokenEnabled = Boolean(active);
+        settings.apiTokenRole = active?.role ?? "ReadOnly";
+        settings.apiTokenExpiresAt = this.readTokenRecord(db, true)?.expiresAt;
+      }
       else if (snapshot.payload.apiTokenRole === undefined && settings.apiTokenEnabled) settings.apiTokenRole = "Owner";
       return settings;
     }
 
-    const hash = this.readSettingFromMetadata(db, "auth.apiTokenHash");
-    const enabledRaw = this.readSettingFromMetadata(db, "auth.apiTokenEnabled");
+    const active = this.readTokenRecord(db);
     return this.coerceAuthSettings({
-      apiTokenRole: this.readTokenRecord(db)?.role,
-      apiTokenEnabled: Boolean(hash) || enabledRaw === "true" || enabledRaw === "1",
+      apiTokenRole: active?.role,
+      apiTokenEnabled: Boolean(active),
+      apiTokenExpiresAt: this.readTokenRecord(db, true)?.expiresAt,
       mode: this.readSettingFromMetadata(db, "auth.mode"),
       sessionTtlHours: this.readSettingFromMetadata(db, "auth.sessionTtlHours"),
       oidc: {
@@ -2762,7 +2768,7 @@ class StateStore {
     return this.withDbRecovery("StateStore.getAuthSettings", (db) => this.readAuthSettings(db, asOf));
   }
 
-  private readTokenRecord(db: Database.Database) {
+  private readTokenRecord(db: Database.Database, includeExpired = false) {
     const row = db.prepare(`
       SELECT h.value AS hash, r.value AS role, i.value AS id
       FROM metadata h JOIN metadata r ON r.key = 'auth.apiTokenRole'
@@ -2771,7 +2777,15 @@ class StateStore {
     `).get() as { hash: string; role: AuthSettings["apiTokenRole"]; id: string } | undefined;
     if (!row?.id || !/^[a-f0-9]{64}$/.test(row.hash)
       || !["Owner", "Admin", "Operator", "Auditor", "ReadOnly"].includes(row.role)) return null;
-    return row;
+    // Keep the deadline with the identity so a missing metadata key cannot extend a grant.
+    const [id, deadline, extra] = row.id.split("|");
+    if (!id || extra !== undefined) return null;
+    if (deadline !== undefined) {
+      const ms = Date.parse(deadline);
+      if (!Number.isFinite(ms) || new Date(ms).toISOString() !== deadline
+        || (!includeExpired && ms <= Date.now())) return null;
+    }
+    return { ...row, id, expiresAt: deadline };
   }
 
   getApiTokenRecord() {
@@ -2914,7 +2928,7 @@ class StateStore {
 
   setApiTokenHash(
     hash: string | null,
-    options?: { actor?: SettingsHistoryEntry["actor"]; role?: AuthSettings["apiTokenRole"]; serviceId?: string },
+    options?: { actor?: SettingsHistoryEntry["actor"]; role?: AuthSettings["apiTokenRole"]; serviceId?: string; expiresAt?: string },
   ): void {
     this.withDbRecovery("StateStore.setApiTokenHash", (db) => {
       const write = db.transaction(() => {
@@ -2922,15 +2936,19 @@ class StateStore {
           throw new TokenConflict("This token has already been replaced");
         }
         const role = hash ? options?.role ?? "ReadOnly" : "ReadOnly";
-        if ((!hash || role !== "Owner") && (this.readAuthSettings(db).mode === "token"
+        const expiresAt = hash ? options?.expiresAt : undefined;
+        if (expiresAt !== undefined && !(Date.parse(expiresAt) > Date.now())) {
+          throw new TokenConflict("Choose a future expiration");
+        }
+        if ((!hash || role !== "Owner" || expiresAt !== undefined) && (this.readAuthSettings(db).mode === "token"
           || !db.prepare("SELECT 1 FROM auth_users WHERE role = 'Owner' AND disabled = 0").get())) {
           throw new TokenConflict("An active Owner account and session access are required");
         }
         if (hash) {
-          if (this.readTokenRecord(db)?.hash === hash) throw new TokenConflict("Use a new token when rotating");
+          if (db.prepare("SELECT 1 FROM metadata WHERE key = 'auth.apiTokenHash' AND value = ?").get(hash)) throw new TokenConflict("Use a new token when rotating");
           const put = db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)");
           put.run("auth.apiTokenRole", role);
-          put.run("auth.apiTokenId", randomUUID());
+          put.run("auth.apiTokenId", expiresAt ? randomUUID() + "|" + new Date(expiresAt).toISOString() : randomUUID());
           db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.apiTokenHash', ?)").run(hash);
           db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.apiTokenEnabled', 'true')").run();
         } else {
@@ -2961,9 +2979,13 @@ class StateStore {
     this.withDbRecovery("StateStore.setAuthSettings", (db) => {
       const write = db.transaction(() => {
         const normalized = this.coerceAuthSettings(settings);
-        normalized.apiTokenEnabled = Boolean(db.prepare("SELECT 1 FROM metadata WHERE key = 'auth.apiTokenHash' AND value <> ''").get());
-        normalized.apiTokenRole = this.readTokenRecord(db)?.role ?? "ReadOnly";
-        if (normalized.mode === "token" && normalized.apiTokenRole !== "Owner") throw new Error("Token-only mode requires an Owner token");
+        const active = this.readTokenRecord(db);
+        normalized.apiTokenEnabled = Boolean(active);
+        normalized.apiTokenRole = active?.role ?? "ReadOnly";
+        normalized.apiTokenExpiresAt = this.readTokenRecord(db, true)?.expiresAt;
+        if (normalized.mode === "token" && (active?.role !== "Owner" || active.expiresAt)) {
+          throw new TokenConflict("Token-only mode requires a non-expiring Owner token");
+        }
         if (normalized.mode === "session" && !db.prepare("SELECT 1 FROM auth_users WHERE role = 'Owner' AND disabled = 0").get()) {
           throw new Error("Session-only mode requires an active Owner");
         }

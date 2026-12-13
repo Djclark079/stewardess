@@ -59,8 +59,9 @@ export async function POST(request: NextRequest) {
   if (input.mode === "session" && !getDb().prepare("SELECT 1 FROM auth_users WHERE role = 'Owner' AND disabled = 0").get()) {
     return NextResponse.json({ error: "Create an active Owner before choosing session-only mode." }, { status: 409 });
   }
-  if (input.mode === "token" && stateStore.getApiTokenRecord()?.role !== "Owner") {
-    return NextResponse.json({ error: "Set an Owner API token before choosing token-only mode." }, { status: 409 });
+  const activeToken = stateStore.getApiTokenRecord();
+  if (input.mode === "token" && (activeToken?.role !== "Owner" || activeToken.expiresAt)) {
+    return NextResponse.json({ error: "Set a non-expiring Owner API token before choosing token-only mode." }, { status: 409 });
   }
   if ((current.oidc.clientSecretConfigured && (input.oidc.issuer !== current.oidc.issuer || input.oidc.clientId !== current.oidc.clientId)
        && input.oidc.clientSecret === undefined)

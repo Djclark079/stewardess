@@ -271,7 +271,7 @@ export interface StewardContextValue {
   deleteAdapterPackage: (id: string) => Promise<void>;
   saveRuntimeSettings: (settings: RuntimeSettings) => Promise<void>;
   saveSystemSettings: (settings: SystemSettings) => Promise<void>;
-  setApiToken: (token: string | null, role: UserRole) => Promise<void>;
+  setApiToken: (token: string | null, role: UserRole, expiresAt?: string) => Promise<void>;
   setDeviceAdoptionStatus: (id: string, status: DeviceAdoptionStatus) => Promise<void>;
   createPolicyRule: (
     input: Omit<PolicyRule, "id" | "createdAt" | "updatedAt">,
@@ -764,11 +764,11 @@ export function StewardProvider({ children }: { children: ReactNode }) {
     await loadState();
   }, [loadState]);
 
-  const setApiToken = useCallback(async (token: string | null, role: UserRole) => {
+  const setApiToken = useCallback(async (token: string | null, role: UserRole, expiresAt?: string) => {
     await fetchJson("/api/settings/auth-token", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ token, role }),
+      body: JSON.stringify({ token, role, expiresAt }),
     });
     if (authStatus?.source === "token") persistApiToken(token?.trim() || null);
     await loadState();

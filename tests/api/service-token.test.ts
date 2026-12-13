@@ -29,8 +29,8 @@ const cookie = "steward_session=synthetic";
 const request = (path: string, token: string, method = "GET") => new NextRequest("https://test.local/api/" + path, {
   method, headers: { authorization: "Bearer " + token, cookie },
 });
-const rotate = (token: string | null, role?: string) => POST(new NextRequest("https://test.local/api/settings/auth-token", {
-  method: "POST", headers: { cookie }, body: JSON.stringify({ token, role }),
+const rotate = (token: string | null, role?: string, expiresAt?: string) => POST(new NextRequest("https://test.local/api/settings/auth-token", {
+  method: "POST", headers: { cookie }, body: JSON.stringify({ token, role, expiresAt }),
 }));
 beforeEach(() => {
   const db = getDb();
@@ -180,4 +180,36 @@ it("isolates private chats from other principals, including Owners, and preserve
   } finally {
     releaseActiveChatStream(id, controller);
   }
+});
+
+it("rejects expired service credentials at the deadline and closes existing streams", async () => {
+  vi.useFakeTimers();
+  try {
+    const expiresAt = new Date(Date.now() + 1000).toISOString();
+    expect((await rotate(key, "Owner", expiresAt)).status).toBe(200);
+    expect(stateStore.getAuthSettings().apiTokenExpiresAt).toBe(expiresAt);
+    expect(() => stateStore.setAuthSettings({ ...stateStore.getAuthSettings(), mode: "token" })).toThrow();
+    const reader = (await streamState(request("state/stream", key))).body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(getAuthContext(request("state", key)).authorized).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getAuthContext(request("state", key)).status).toBe(401);
+    expect((await reader.read()).done).toBe(true);
+    expect(stateStore.getAuthSettings().apiTokenEnabled).toBe(false);
+    expect((await rotate(key)).status).toBe(409);
+    expect((await rotate(key + "2")).status).toBe(200);
+    expect(stateStore.getAuthSettings().apiTokenExpiresAt).toBeUndefined();
+  } finally { vi.useRealTimers(); }
+});
+
+it("preserves the last Owner credential on invalid or unsafe expirations", async () => {
+  await rotate(key, "Owner");
+  expect((await rotate(key + "2", "Owner", "invalid")).status).toBe(400);
+  expect((await rotate(key + "2", "Owner", new Date(0).toISOString())).status).toBe(400);
+  stateStore.setAuthSettings({ ...stateStore.getAuthSettings(), mode: "token" });
+  expect(() => stateStore.setApiTokenHash(hashApiToken(key + "2"), {
+    role: "Owner", expiresAt: new Date(Date.now() + 60000).toISOString(),
+  })).toThrow();
+  expect(getAuthContext(request("state", key)).authorized).toBe(true);
 });
