@@ -18,7 +18,10 @@ COPY package.json package-lock.json tsconfig.json next.config.ts postcss.config.
 COPY src ./src
 COPY public ./public
 ARG BUILD_HEAP_MB=4096
-RUN NODE_OPTIONS="--max-old-space-size=${BUILD_HEAP_MB}" npm run build
+# Compilation has no network access. Framework assets and fonts must already be present.
+RUN --network=none start=$(date +%s) \
+  && NODE_OPTIONS="--max-old-space-size=${BUILD_HEAP_MB}" npm run build \
+  && echo "Offline application compile seconds $(( $(date +%s) - start ))"
 
 FROM node:22-bookworm-slim AS runner
 LABEL org.opencontainers.image.title="Stewardess" \

@@ -30,3 +30,12 @@ it("deploys a pinned AMD64 review baseline with the existing state and key layou
   expect(compose).toContain("cap_drop: [ALL]");
   expect(compose).not.toMatch(/build:|privileged:|environment:|\/backups|3011/);
 });
+
+it("compiles with network access disabled after dependency installation on AMD64", () => {
+  const docker = read("Dockerfile");
+  expect(docker).toContain('test "$(dpkg --print-architecture)" = amd64');
+  const build = docker.split(" AS builder\n")[1].split("\nFROM ")[0];
+  expect(build).toContain("COPY --from=deps /app/node_modules");
+  expect(build.replaceAll("\\\n", " ")).toMatch(/^RUN --network=none .*npm run build/m);
+  expect(build).not.toMatch(/npm (ci|install)|apt-get|curl |wget /);
+});
