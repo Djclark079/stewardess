@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+image=${1:?Supply an image}
+test "$(docker image inspect "$image" --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
+docker run --rm --network none --read-only --cap-drop ALL -i --entrypoint node "$image" <<'JS'
+const fs = require("node:fs");
+const assert = require("node:assert/strict");
+assert.equal(process.arch, "x64");
+assert.equal(process.getuid(), 1001);
+assert.deepEqual(fs.readdirSync(".steward"), []);
+const files = fs.readdirSync(".", {recursive: true});
+let count = 0;
+for (const file of files) {
+  if (/(^|\/)(\.env(\..*)?|\.git|\.ssh|\.claude|\.docker|\.npmrc|vault\.(key|enc\.json|meta\.json)|SECURITY_AUDIT\.md)$|\.(db(-wal|-shm)?|sqlite3?|p12|pfx|key)$/i.test(file)) {
+    throw new Error("Unexpected private file in application image");
+  }
+  if (file.endsWith(".node")) {
+    const bytes = fs.readFileSync(file);
+    assert.equal(bytes.readUInt32BE(), 0x7f454c46);
+    assert.equal(bytes.readUInt16LE(18), 62);
+    count++;
+  }
+}
+assert(count > 0);
+console.log("Verified empty state and x86-64 native modules", count);
+JS

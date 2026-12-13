@@ -159,11 +159,15 @@ To move from token-only access to a restricted token, first confirm there is an 
 
 Before enabling token-only access, verify an Owner token independently. Saving token-only mode ends all existing cookie sessions. Use the API token sign-in form on the access page to reconnect. Do not roll back by opening scoped-token state with an older image. Older versions treat every service token as Owner. Restore the matching pre-upgrade volume and review credentials before permitting client access.
 
-### Private AMD64 review images
+### Public AMD64 review images
 
-Publication is disabled on public repositories. Both the repository and the existing GHCR package must be private. A missing package blocks the workflow. Only a push to `codex/stewardess-amd64-review` in the fork with `[private-amd64]` in the tip commit message requests publication. CI runs validation first. The publish job checks GHCR visibility before building and after pushing, pulls the resulting index by digest and runs isolated browser and worker checks. Use only the digest from a successful signing and verification step. A failed job may leave an unsigned tag. Workflow logs and keyless signing metadata can be public even for private packages.
+Use the signed digest from a successful public-image job on the review branch. The package is `ghcr.io/djclark079/stewardess`. Each candidate has a `sha-<full commit>` tag. Verify the digest before deployment. The tag can exist before signing completes. Test that an unauthenticated client can pull the digest before updating Arcane.
 
-On the Ubuntu host, authenticate Docker to GHCR with read access through your credential manager. Set the shell variable `ref` to the exact image reference including `@sha256:…` from the successful job summary, then verify and pull it.
+A push to `codex/stewardess-amd64-review` in this public fork requests publication only when the tip subject starts with `[public-amd64] `. The job uses an allowlist of committed sources, tests the exact Linux AMD64 image with disposable fixtures before registry login, then signs the digest and attaches an SPDX inventory of production npm dependencies. That inventory excludes OS and browser packages. The signing identity and commit are public.
+
+Review the staged diff and run `python3 tests/docker/release-context.py` on the release commit before pushing. Keep personal files, operator settings, credentials, the private assessment and backups outside the checkout. Automated checks catch common mistakes but cannot recognize all private content in valid source code. Never publish a running container snapshot.
+
+Set the shell variable `ref` to the exact reference including `@sha256:…` from the successful job summary, then verify and pull it.
 
 ```sh
 cosign verify --certificate-identity 'https://github.com/Djclark079/stewardess/.github/workflows/ci.yml@refs/heads/codex/stewardess-amd64-review' \
@@ -171,7 +175,7 @@ cosign verify --certificate-identity 'https://github.com/Djclark079/stewardess/.
 docker pull --platform linux/amd64 "$ref"
 ```
 
-In Arcane, retain the existing project, vault mount, loopback ports and volume. Replace the local image reference with that exact digest and omit the build block. Keep the previous digest and verified backup for rollback.
+In Arcane, retain the existing project, vault mount, loopback ports and volume. Replace the local image reference with that exact digest and omit the build block. Remove `pull_policy: never` for registry pulls. Keep the previous digest and verified backup for rollback.
 
 ### OpenAI-compatible provider profiles
 

@@ -240,6 +240,8 @@ First-time flow:
 
 ### Docker compose
 
+For a registry install, follow the [signed AMD64 image instructions](docs/operator-guide.md#public-amd64-review-images) and pin the verified digest. The Compose file below builds from source.
+
 Follow the [Linux AMD64 setup and recovery guide](docs/operator-guide.md#docker-on-ubuntu-x86_64) to provision the wrapping key before first use. Preserve existing vaults before upgrading.
 
 ```bash

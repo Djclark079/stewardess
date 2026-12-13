@@ -25,6 +25,9 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Test public build inputs
+        run: python3 tests/docker/release-context.py
+
       - name: Verify fail-closed registry checks
         run: sh tests/docker/private-package.sh
 
@@ -48,6 +51,9 @@ jobs:
 
       - name: Build Docker image
         run: docker compose -p stewardess-ci build steward
+
+      - name: Check clean state and native architecture
+        run: sh tests/docker/release-image.sh stewardess:local
 
       - name: Verify enrollment and HTTP chat in a network-isolated AMD64 container
         run: sh tests/docker/browser-smoke.sh stewardess:local
@@ -110,5 +116,64 @@ jobs:
           cosign verify --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com "$ref" >/dev/null
           echo "Verified Linux AMD64 image $ref" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        run: docker logout ghcr.io
+
+  public-image:
+    needs: validate
+    if: >-
+      github.event_name == 'push' &&
+      github.event.repository.private == false &&
+      github.repository == 'Djclark079/stewardess' &&
+      github.ref == 'refs/heads/codex/stewardess-amd64-review' &&
+      startsWith(github.event.head_commit.message, '[public-amd64] ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      IMAGE: ghcr.io/djclark079/stewardess
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac
+      - name: Build only approved committed inputs
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 scripts/release-context.py "$RUNNER_TEMP/source"
+          docker build --platform linux/amd64 --provenance=false \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$IMAGE:sha-$GITHUB_SHA" "$RUNNER_TEMP/source"
+      - name: Test the exact release image before registry login
+        run: |
+          set -eu
+          ref="$IMAGE:sha-$GITHUB_SHA"
+          sh tests/docker/release-image.sh "$ref"
+          sh tests/docker/browser-smoke.sh "$ref"
+          sh tests/docker/worker-smoke.sh "$ref"
+          npm sbom --package-lock-only --omit=dev --sbom-format=spdx > "$RUNNER_TEMP/packages.json"
+      - name: Publish, sign and verify the tested digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GH_TOKEN
+          ref="$IMAGE:sha-$GITHUB_SHA"
+          docker push "$ref" | tee "$RUNNER_TEMP/push.log"
+          digest=$(grep -oE 'digest: sha256:[0-9a-f]{64}' "$RUNNER_TEMP/push.log" | cut -d' ' -f2)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          pinned="$IMAGE@$digest"
+          docker pull --platform linux/amd64 "$pinned"
+          test "$(docker image inspect "$pinned" --format '{{.Id}}')" = "$(docker image inspect "$ref" --format '{{.Id}}')"
+          cosign sign --yes "$pinned"
+          cosign attest --yes --type spdxjson --predicate "$RUNNER_TEMP/packages.json" "$pinned"
+          cosign verify --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$pinned" >/dev/null
+          echo "Verified Linux AMD64 image $pinned" >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         run: docker logout ghcr.io

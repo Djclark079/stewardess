@@ -27,7 +27,7 @@ The test project upgraded from `2995d42e` through `648b2ea3` and `18083616` to `
 
 All three candidates passed worker startup, Chromium, token migration, isolated rollback, vault recovery and native module checks. All three pre-upgrade snapshot checksums passed. After replacement, all three services were healthy. Access and liveness returned HTTP 200. Anonymous state, vault and readiness returned 401. The relay remained loopback-only. The persistent instance had zero users, no enabled API token and required first enrollment.
 
-Private distribution remains pending. The validation workflow can run on the review branch. Publication requires a private repository, verified private package and an explicit release request.
+Public AMD64 review releases now use an explicit commit marker and a separate publication job. See the [registry procedure](../operator-guide.md#public-amd64-review-images). The earlier private-only job stays gated to a private repository.
 
 
 ## December 12, 2026 · Chat access

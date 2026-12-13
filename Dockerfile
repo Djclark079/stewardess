@@ -3,7 +3,7 @@ FROM node:22-bookworm-slim AS deps
 RUN test "$(dpkg --print-architecture)" = amd64 || { echo "Build with --platform linux/amd64" >&2; exit 1; }
 WORKDIR /app
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-COPY package*.json ./
+COPY package.json package-lock.json ./
 COPY scripts ./scripts
 RUN apt-get update \
   && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates nmap tshark snmp \
@@ -14,7 +14,9 @@ RUN apt-get update \
 FROM node:22-bookworm-slim AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
-COPY . .
+COPY package.json package-lock.json tsconfig.json next.config.ts postcss.config.mjs components.json ./
+COPY src ./src
+COPY public ./public
 ARG BUILD_HEAP_MB=4096
 RUN NODE_OPTIONS="--max-old-space-size=${BUILD_HEAP_MB}" npm run build
 

@@ -48,3 +48,22 @@ output/playwright/
 
 # Keep the local security assessment off release branches.
 /docs/stewardess/SECURITY_AUDIT.md
+
+# Local operator files and private deployment material
+.claude/settings.local.json
+/private/
+*.key
+*.p12
+*.pfx
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+vault.enc.json
+vault.meta.json
+*.tar
+*.tar.gz
+*.log
+.docker/
+.ssh/
