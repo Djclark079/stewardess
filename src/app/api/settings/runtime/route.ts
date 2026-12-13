@@ -1,4 +1,5 @@
-import { validScope } from "@/lib/discovery/authorization";
+import { getLocalIpv4Interfaces } from "@/lib/discovery/local";
+import { discoveryAuthorization, validScope } from "@/lib/discovery/authorization";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { isAuthorized } from "@/lib/auth/guard";
@@ -86,7 +87,16 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Invalid asOf timestamp" }, { status: 400 });
   }
 
-  return NextResponse.json({ settings: stateStore.getRuntimeSettings(asOf), asOf: asOf ?? null });
+  const settings = stateStore.getRuntimeSettings(asOf);
+  if (asOf) return NextResponse.json({ settings, asOf });
+  const preview = discoveryAuthorization({ ...settings, discoveryEnabled: true }, getLocalIpv4Interfaces());
+  return NextResponse.json({
+    settings, asOf: null,
+    discoveryPreview: {
+      usableIfEnabled: preview.usable,
+      allAttachedIfEnabled: preview.allAttached,
+    },
+  }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(request: NextRequest) {

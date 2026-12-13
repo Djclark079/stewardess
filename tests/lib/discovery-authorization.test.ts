@@ -31,3 +31,12 @@ it.each(["", "bad", "192.0.2.0/33", "192.0.2.0/24/0", "192.0.2.0/024", "0.0.0.0/
   "fails closed on malformed exclusion %s", cidr => {
     expect(discoveryAuthorization({ ...policy, discoveryExclude: [cidr] }, fixture).address("192.0.2.20")).toBe(false);
   });
+
+it("previews the effective grant after subtracting overlapping and adjacent exclusions", () => {
+  const denied = ["192.0.2.128/25", "192.0.2.0/26", "192.0.2.64/26", "192.0.2.0/27"];
+  expect(discoveryAuthorization({ ...policy, discoveryExclude: denied }, fixture).usable).toBe(false);
+  expect(discoveryAuthorization({ ...policy, discoveryExclude: denied.slice(1) }, fixture).usable).toBe(true);
+  expect(discoveryAuthorization({ ...policy, discoveryInterfaces: ["absent"] }, fixture).usable).toBe(false);
+  expect(discoveryAuthorization({ ...policy, discoveryAllow: ["198.51.100.0/24"] }, fixture).usable).toBe(false);
+  expect(discoveryAuthorization({ ...policy, discoveryEnabled: false }, fixture).usable).toBe(false);
+});

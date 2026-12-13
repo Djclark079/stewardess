@@ -992,6 +992,7 @@ export const runDiscovery = async (options: DiscoveryRunOptions = {}): Promise<D
   const settings = stateStore.getRuntimeSettings();
   if (!settings.discoveryEnabled || !validScope(settings)) throw Error("Discovery requires an authorized network scope");
   const authorization = discoveryAuthorization(settings, getLocalIpv4Interfaces());
+  if (!authorization.usable) throw Error("No attached network has an effective discovery grant");
   const localIps = getLocalInterfaceIdentity().ipSet;
   const isManagedCandidate = (candidate: DiscoveryCandidate): boolean =>
     authorization.address(candidate.ip) && isEligibleManagedIp(candidate.ip) && !localIps.has(candidate.ip);

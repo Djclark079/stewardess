@@ -38,7 +38,19 @@ export function discoveryAuthorization(scope: Scope, interfaces: LocalIpv4Interf
     return allow.some(contains) && attached.some(r => !!r && contains(r))
       && !denied.some(r => r.start <= target.end && target.start <= r.end);
   }
+  // Check interval coverage without expanding a CIDR or contacting any device.
+  const exclusions = denied.slice().sort((a, b) => a.start - b.start);
+  const usable = attached.some(local => local && allow.some(grant => {
+    let start = Math.max(local.start, grant.start);
+    const end = Math.min(local.end, grant.end);
+    for (const exclusion of exclusions) {
+      if (exclusion.start > start) break;
+      start = Math.max(start, exclusion.end + 1);
+    }
+    return start <= end;
+  }));
   return {
+    usable,
     permits,
     address: (ip: string) => isIPv4(ip) && permits(ip + "/32"),
     // Collectors without per-address controls must never run on a partial grant.
