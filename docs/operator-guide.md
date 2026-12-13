@@ -263,13 +263,13 @@ The following contracts describe built-in definitions and synthetic runtime chec
 
 | Surface | Evidence required for service recovery | Failure behavior |
 | --- | --- | --- |
-| Linux systemd over SSH | Successful execution with only `active` in the check output | Unconfirmed recovery goes to operator review |
-| Windows service over WinRM | Successful execution with only `Running` | Unconfirmed recovery goes to operator review |
-| Docker | Successful execution with only `true` from the running check | Unconfirmed recovery goes to operator review |
+| Linux systemd over SSH | Before restart, `failed` or `inactive`. After restart, `active`. | Unconfirmed recovery goes to operator review |
+| Windows service over WinRM | Before restart, `Stopped`. After restart, `Running`. | Unconfirmed recovery goes to operator review |
+| Docker | Before restart, `false`. After restart, `true`. | Unconfirmed recovery goes to operator review |
 | HTTP appliance | No generic service recovery contract | Verify any exported backup independently |
 | SNMP | No built-in service recovery definition | Observation only for this matrix |
 
-The service checks ignore surrounding whitespace and case. A successful process exit alone cannot establish recovery. The runtime quarantines a failed run that would stop a service or container because it lacks proof of the prior stopped state. Review current health and the original change before taking further action. A successful retry, cleanup command or certificate query still requires independent outcome verification.
+The service checks ignore surrounding whitespace and case. A successful process exit alone cannot establish recovery. Missing or ambiguous preflight output prevents a restart. Replace older queued service plans with fresh requests. A failed recovery goes to quarantine because even a prior stopped state cannot establish that stopping the service now is safe. Review current health and the original change before taking further action. A successful retry, cleanup command or certificate query still requires independent outcome verification.
 
 ### Worker diagnostics
 

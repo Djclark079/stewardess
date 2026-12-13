@@ -169,6 +169,12 @@ function clearWaitingState(run: PlaybookRun): void {
   }
 }
 
+const stoppedChecks = new Map([
+  ["op:systemd:stopped-check", ["failed", "inactive"]],
+  ["op:docker:stopped-check", ["false"]],
+  ["op:windows:stopped-check", ["stopped"]],
+]);
+
 const serviceChecks = new Map([
   ["op:systemd:active-check", "active"],
   ["op:docker:running-check", "true"],
@@ -206,6 +212,14 @@ async function executeStep(
   });
 
   const output = `${execution.output}\n[gates] ${summarizeGateResults(execution.gateResults)}`.trim();
+  const stopped = stoppedChecks.get(activeStep.operation.id);
+  if (stopped && (!execution.ok || execution.phase !== "executed" || !["process", "response"].includes(execution.proof)
+    || !stopped.includes(execution.output.trim().toLowerCase()))) {
+    return {
+      state: "failed",
+      step: toTerminalStep(activeStep, "failed", "Stopped state was not confirmed. No restart authorized.", execution.gateResults),
+    };
+  }
   const expected = serviceChecks.get(activeStep.operation.id);
   if (expected && (!execution.ok || execution.phase !== "executed" || !["process", "response"].includes(execution.proof)
     || execution.output.trim().toLowerCase() !== expected)) {
@@ -386,6 +400,15 @@ export async function executePlaybook(
       denialReason: "Policy, approval deadline, operator authority or operation scope changed. Request a new evaluation.",
     };
   }
+  // Older queued approvals did not include the device readback. Do not
+  // silently expand their scope, or reuse a preflight from a prior attempt.
+  const recovery = /^playbook:service-recovery:(systemd|docker|windows)$/.exec(run.playbookId);
+  if (recovery && run.steps.some(step => step.operation.mode === "mutate" && step.status !== "passed")
+    && (run.steps[0]?.operation.id !== "op:" + recovery[1] + ":stopped-check"
+      || run.steps[0].operation.mode !== "read" || run.steps[0].status !== "pending")) {
+    return { ...run, status: "denied", deniedBy: "system", deniedAt: new Date().toISOString(),
+      denialReason: "Request a fresh recovery plan with a stopped-state check." };
+  }
   const requiredProtocols = Array.from(
     new Set(
       run.steps
@@ -531,13 +554,20 @@ export async function executePlaybook(
     return current;
   }
 
-  // Stopping a service is only an inverse when its prior stopped state is proven.
+  if (recovery && current.steps[0]?.status === "failed" && stoppedChecks.has(current.steps[0].operation.id)) {
+    current.status = "failed";
+    current.completedAt = new Date().toISOString();
+    current.failureCount += 1;
+    current.evidence.logs.push("Stopped-state preflight failed. No recovery change was attempted.");
+    return current;
+  }
+  // A preflight does not prove a subsequent stop is still safe.
   if (current.rollbackSteps.some(step => ["service.stop", "container.stop"].includes(step.operation.kind))) {
     current.status = "quarantined";
     current.completedAt = new Date().toISOString();
     current.failureCount += 1;
     clearWaitingState(current);
-    current.evidence.logs.push("Prior stopped state is unverified. Check service health before any stop.");
+    current.evidence.logs.push("Recovery outcome is uncertain. Check service health before any stop.");
     return current;
   }
   if (current.rollbackSteps.length > 0) {

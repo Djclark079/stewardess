@@ -28,6 +28,21 @@ export const serviceRecoveryPlaybooks: PlaybookDefinition[] = [
     },
     steps: [
       {
+        id: "preflight:systemd:stopped",
+        label: "Confirm the service needs recovery",
+        operation: {
+          id: "op:systemd:stopped-check",
+          adapterId: "ssh",
+          kind: "shell.command",
+          mode: "read",
+          timeoutMs: 10_000,
+          brokerRequest: sshBrokerRequest("systemctl", "show", "--property=ActiveState", "--value", "{{service}}"),
+          commandTemplate: "ssh {{host}} 'systemctl show --property=ActiveState --value {{service}}'",
+          expectedSemanticTarget: "service:{{service}}",
+          safety: readSafety,
+        },
+      },
+      {
         id: "step:systemd:restart",
         label: "Restart the service",
         operation: {
@@ -92,6 +107,20 @@ export const serviceRecoveryPlaybooks: PlaybookDefinition[] = [
     },
     steps: [
       {
+        id: "preflight:docker:stopped",
+        label: "Confirm the container needs recovery",
+        operation: {
+          id: "op:docker:stopped-check",
+          adapterId: "docker",
+          kind: "shell.command",
+          mode: "read",
+          timeoutMs: 10_000,
+          commandTemplate: "ssh {{host}} 'docker inspect -f {{\"{{.State.Running}}\"}} {{container}}'",
+          expectedSemanticTarget: "container:{{container}}",
+          safety: readSafety,
+        },
+      },
+      {
         id: "step:docker:restart",
         label: "Restart the container",
         operation: {
@@ -151,6 +180,20 @@ export const serviceRecoveryPlaybooks: PlaybookDefinition[] = [
       requiredProtocols: ["winrm"],
     },
     steps: [
+      {
+        id: "preflight:windows:stopped",
+        label: "Confirm the service needs recovery",
+        operation: {
+          id: "op:windows:stopped-check",
+          adapterId: "winrm",
+          kind: "shell.command",
+          mode: "read",
+          timeoutMs: 10_000,
+          commandTemplate: "Invoke-Command -ComputerName {{host}} -ScriptBlock { (Get-Service -Name '{{service}}').Status }",
+          expectedSemanticTarget: "service:{{service}}",
+          safety: readSafety,
+        },
+      },
       {
         id: "step:win:restart",
         label: "Restart the service",
