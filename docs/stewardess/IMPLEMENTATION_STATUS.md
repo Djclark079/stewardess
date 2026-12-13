@@ -1,18 +1,20 @@
 # Stewardess implementation status
 
-## December 12, 2026 · AMD64 review candidate
+## December 13, 2026 · Isolated review
 
-This section supersedes earlier snapshots below. The review branch through df8e21e passed TypeScript, lint and 248 local tests. Release validation uses synthetic fixtures. The review image is intended for isolated evaluation. No ARM image is requested.
+The review branch through 93d5724 passed 281 local tests across 64 files, TypeScript and lint. The additional socket fixture exercised request limits and recovery after a timeout. The release input check verified 403 committed files. Treat older snapshots below as history. These results support isolated evaluation only.
 
-| Priority | Changes since d47ac76 | Evidence still needed |
+| Priority | Implemented and tested | Remaining acceptance work |
 | --- | --- | --- |
-| P0 | Expiring service tokens, OIDC browser binding, LDAPS validation, staged directory credentials, audit filtering, viewer lease checks and opt-in encrypted backup scheduling. | Independent legacy migration fixtures, complete egress and evidence review, advisory disposition and recovery under sustained writes. |
-| P1 | Graceful worker draining, durable operation receipts, current authority checks, phase-aware rollback and quarantine of uncertain service recovery. | Interrupted live provider streams, complex crash recovery and independent device readback. |
-| P2 | Same-origin viewer proxy setting, HTTPS browser and SSE rehearsal, approval tracing, passive provider observations, backup status and a pinned baseline for rollback. | Full viewer WebSocket rehearsal, release-wide software inventory, provenance and image scan, logging controls and target-host rollout. |
-| P3 | Explicit network grants, exclusion preview, guarded aging, service response checks and a simulated day of fleet replay. | Cancellation during transport, representative network modes, protocol fixtures with approved disposable targets and a sustained soak. |
-| P4 | Ed25519 validation and revocation-aware manifest reads, site-scoped dual-stack inventory annotations, audited delegated inventory and summary reads. | Isolated executable extensions, overlay transport and reviewed site boundaries for workers, credentials and partition recovery. |
+| P0 | Expiring service tokens, browser-bound OIDC, verified LDAPS, staged identity credentials, filtered audit and HTTP evidence, origin-bound HTTP and desktop credentials. Scheduled encrypted backup pins overlapping database snapshots. A test restores the pair while a fixture writes every two milliseconds. | Independent legacy migration fixtures, complete destination and evidence review, advisory disposition and extended recovery load tests. |
+| P1 | Worker drain and handover, durable operation receipts, current authority checks, phase-aware rollback and quarantine. Atomic chat delivery claims and synthetic interruption tests. Session updates retain active leases and history. | Additional provider and crash scenarios, including independent readback after an uncertain mutation. |
+| P2 | Linux AMD64 only. Signed digest workflow, HTTPS proxy setting, simulated viewer, approval tracing, worker log levels, passive readiness and upgrade rollback rehearsal. | Review package findings, reproducibility across rebuilds and deployment-specific proxy validation. |
+| P3 | Network grant and exclusion preview, guarded aging, preflight and verification fixtures for systemd, Windows and Docker. A replay covers 200 devices over 1,440 simulated minutes. | Transport cancellation, representative network modes, extended soak and physical-device certification. All compatibility claims here are limited to simulations. |
+| P4 | Signed profile v1 runs only in a separate networkless container. Site-bound dual-stack inventory, local execution boundaries, audited read-only delegation and revocation during a delayed response. | Custom operational extensions, overlay transport, independent isolation review, site-specific keys, worker isolation and partition recovery. |
 
-Backups remain disabled on fresh installs. The disposable recovery exercise uses generated keys and temporary storage. The operator-held recovery key and the vault wrapping key must be protected independently before enabling a real schedule. The [operator guide](../operator-guide.md) and [API guide](../api.md) describe current behavior.
+[Release validation](https://github.com/Djclark079/stewardess/actions/runs/49087394924) verified the Linux AMD64 digest, SPDX package inventory and signed build record. Application compilation took 48 seconds with networking disabled. The simulation produced 400 notifications across 288,000 observations, with 62.8 ms p95 for routing and persistence per round. This excludes device polling and real provider latency. HTTPS viewer reconnection, interrupted message delivery, encrypted recovery and baseline rollback checks passed. Grype reported matches at medium severity or higher. Treat package triage as a production blocker.
+
+Backups remain disabled by default. Recovery exercises use disposable keys and storage. Keep the operator recovery key and the vault wrapping key independent before enabling a real schedule. See the [operator guide](../operator-guide.md), [credential migration guidance](../security.md) and [profile contract](../packs-sdk.md#custom-javascript-profiles-v1).
 
 ## December 12, 2026 · Authorization, recovery and monitoring
 

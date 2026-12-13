@@ -255,7 +255,7 @@ For direct access the browser connects to the same host on the next port, such a
 
 ### Pinned upgrade baseline
 
-[compose.review.yml](../compose.review.yml) runs the signed d47ac76 Linux AMD64 review baseline for disposable upgrade exercises. It predates the latest branch changes. Use a separate project with an unused loopback port and a disposable vault key on an isolated host. Follow the signature verification procedure above using the image printed by `docker compose -f compose.review.yml config --images`. It omits desktop access, packet capture and backup storage. Never start this older image on state already migrated by a newer version.
+[compose.review.yml](../compose.review.yml) runs the signed 93d5724 Linux AMD64 review baseline for disposable upgrade exercises. The image scan flagged package matches at medium severity or higher. Keep this release isolated until those findings are reviewed. Use a separate project with an unused loopback port and a disposable vault key on an isolated host. Follow the signature verification procedure above using the image printed by `docker compose -f compose.review.yml config --images`. It omits desktop access, packet capture and backup storage. Never start this older image on state already migrated by a newer version.
 
 ### Remediation compatibility and limits
 
