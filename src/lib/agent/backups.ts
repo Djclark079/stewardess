@@ -62,7 +62,7 @@ async function createArchive(id: string, recipient: string) {
   const mounts = readFileSync("/proc/self/mountinfo", "utf8").split("\n");
   if (!mounts.some(line => line.split(" ")[4] === destination)) throw Error("Missing backup mount");
   await execute(process.execPath, [
-    "/app/tools/offline-state.mjs", "backup-public", getDataDir(), join(destination, id),
+    "/app/tools/offline-state.mjs", "snapshot-public", getDataDir(), join(destination, id),
     "/run/secrets/steward_backup_public", "/run/secrets/steward_vault_key", recipient,
   ], { timeout, killSignal: "SIGKILL", maxBuffer: 16_384 });
 }

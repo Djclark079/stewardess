@@ -1,4 +1,4 @@
-// Offline only. Mount the source read-only and use a separate, private destination.
+// Except for the scheduler-only snapshot mode, stop all writers. Mount the source read-only and use a separate, private destination.
 // No environment configuration and no key material on the command line.
 import { createHash, createPublicKey, publicEncrypt, privateDecrypt, createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -6,7 +6,7 @@ import { open as openFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, r
 import { dirname, join, resolve, sep } from "node:path";
 import { tmpdir, hostname, homedir, userInfo } from "node:os";
 import { pipeline } from "node:stream/promises";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, backup as copyDatabase } from "node:sqlite";
 
 const header = Buffer.from("steward-kek-v1:");
 const format = Buffer.from("stewardess-backup-v1");
@@ -125,8 +125,52 @@ async function inventory(root) {
   return result;
 }
 
-async function backup(root, dest, key, vaultKey, migrate) {
-  const before = await inventory(root);
+const databases = ["steward_state.db", "steward_audit.db"];
+
+// Pin two WAL read transactions. If state did not commit between the two
+// reads, the snapshots overlap at the instant the audit read began.
+async function snapshot(root, temp) {
+  const handles = [];
+  function reader(name) {
+    const db = new DatabaseSync(join(root, name), { readOnly: true });
+    handles.push(db);
+    db.exec("PRAGMA busy_timeout = 1000");
+    assert(db.prepare("PRAGMA journal_mode").get().journal_mode === "wal", "Expected WAL");
+    return db;
+  }
+  try {
+    const observer = reader(databases[0]);
+    const sources = databases.map(reader);
+    const version = observer.prepare("PRAGMA data_version");
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const start = version.get().data_version;
+      for (const db of sources) db.exec("BEGIN; SELECT count(*) FROM sqlite_schema");
+      if (start === version.get().data_version) {
+        for (const [i, db] of sources.entries()) await copyDatabase(db, join(temp, databases[i]));
+        return;
+      }
+      for (const db of sources) db.exec("ROLLBACK");
+    }
+    throw Error("Could not pin databases");
+  } finally {
+    for (const db of handles.reverse()) db.close();
+  }
+}
+
+async function backup(root, dest, key, vaultKey, migrate, temp) {
+  async function capture() {
+    const files = await inventory(root);
+    if (temp) for (const name of databases) {
+      assert(files.has(name), "Missing database");
+      // Allow SQLite writes but reject database replacement.
+      files.set(name, files.get(name).split(":").slice(0, 2).join(":"));
+      files.delete(name + "-shm");
+      files.delete(name + "-wal");
+    }
+    return files;
+  }
+  const before = await capture();
+  if (temp) await snapshot(root, temp);
   assert(!before.has("vault.meta.json"), "Passphrase vaults require separate recovery");
   const replacement = migrate ? seal(await legacyKey(root), vaultKey, header) : null;
   if (!migrate) await verifyVault(root, vaultKey);
@@ -135,7 +179,7 @@ async function backup(root, dest, key, vaultKey, migrate) {
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", key, iv);
     cipher.setAAD(Buffer.from(name));
-    const input = name === "vault.key" && replacement ? [replacement] : createReadStream(join(root, name));
+    const input = name === "vault.key" && replacement ? [replacement] : createReadStream(join(temp && databases.includes(name) ? temp : root, name));
     await pipeline(input, cipher,
       createWriteStream(join(dest, String(entries.length)), { flags: "wx", mode: 0o600 }));
     entries.push({ name, iv: iv.toString("hex"), tag: cipher.getAuthTag().toString("hex") });
@@ -144,7 +188,7 @@ async function backup(root, dest, key, vaultKey, migrate) {
   for (const file of ["steward_state.db", "steward_audit.db", "vault.key", "vault.enc.json"]) {
     assert(names.has(file), "Incomplete state. Both databases and an initialized mounted-key vault are required.");
   }
-  const after = await inventory(root);
+  const after = await capture();
   assert(after.size === before.size && [...before].every(([file, stamp]) => after.get(file) === stamp),
     "Source changed during backup");
   const manifest = JSON.stringify({ version: 1, at: new Date().toISOString(), entries });
@@ -254,7 +298,7 @@ async function recoverArchiveKey(file, root) {
 
 async function main() {
   const [mode, input, output, secret, wrapping, next, ...extra] = process.argv.slice(2);
-  const recipientMode = mode === "backup-public";
+  const recipientMode = mode === "backup-public" || mode === "snapshot-public";
   const restoreMode = mode === "restore" || mode === "restore-private";
   assert((recipientMode || restoreMode || ["backup", "migrate-linux", "recover-vault"].includes(mode))
     && wrapping && !extra.length && (recipientMode ? Boolean(next) : !next || restoreMode),
@@ -284,7 +328,12 @@ async function main() {
       await rename(stage, join(dest, "state"));
       console.log("Verified restored state.");
     } else {
-      await backup(root, stage, key, vaultKey, mode === "migrate-linux");
+      const temp = mode === "snapshot-public" ? await mkdtemp(join(tmpdir(), ".snapshot-")) : null;
+      try {
+        await backup(root, stage, key, vaultKey, mode === "migrate-linux", temp);
+      } finally {
+        if (temp) await rm(temp, { recursive: true, force: true });
+      }
       if (recipient) {
         const wrapped = publicEncrypt({ ...oaep, key: recipient }, key);
         await writeFile(join(stage, "recipient.v1"), wrapped, exclusive);

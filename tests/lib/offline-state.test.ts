@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir, userInfo, hostname, homedir } from "node:os";
@@ -6,7 +6,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { expect, it } from "vitest";
 
-it("restores both databases and evidence, rotates only the wrapping key and rejects damaged archives", () => {
+it("restores both databases and evidence, rotates only the wrapping key and rejects damaged archives", async () => {
   const root = mkdtempSync(join(tmpdir(), "offline-check-"));
   const path = (name: string) => join(root, name);
   const run = (...args: string[]) => spawnSync(process.execPath, [
@@ -70,6 +70,35 @@ it("restores both databases and evidence, rotates only the wrapping key and reje
       db.exec("INSERT INTO marker VALUES ('old'); INSERT INTO marker VALUES ('earlier')");
       db.pragma("wal_checkpoint(RESTART)");
       db.exec("INSERT INTO marker VALUES ('from wal')");
+      const audit = new Database(path("source/steward_audit.db"));
+      audit.pragma("journal_mode = WAL");
+      let writes = 0;
+      const timer = setInterval(() => {
+        db.prepare("INSERT INTO marker VALUES (?)").run(String(++writes));
+        audit.prepare("INSERT INTO marker VALUES (?)").run(String(writes));
+      }, 2);
+      try {
+        const child = spawn(process.execPath, [
+          "tools/offline-state.mjs", "snapshot-public", path("source"), path("online"),
+          path("recipient"), path("current"), pin,
+        ]);
+        expect(await new Promise((resolve, reject) => child.once("exit", resolve).once("error", reject))).toBe(0);
+        expect(writes).toBeGreaterThan(1);
+      } finally {
+        clearInterval(timer);
+        audit.close();
+      }
+      expect(run("restore-private", "online/archive", "live", "private", "current").status).toBe(0);
+      const latest = (name: string) => {
+        const copy = new Database(path("live/state/steward_" + name + ".db"), { readonly: true });
+        try {
+          return Number(copy.prepare("SELECT max(CAST(value AS INTEGER)) FROM marker").pluck().get());
+        } finally { copy.close(); }
+      };
+      expect(latest("audit")).toBeGreaterThan(0);
+      expect([0, 1]).toContain(latest("state") - latest("audit"));
+      db.pragma("wal_checkpoint(RESTART)");
+      db.exec("INSERT INTO marker VALUES ('after snapshot')");
       const log = readFileSync(path("source/steward_state.db-wal"));
       const stride = log.readUInt32BE(8) + 24;
       expect(log.readUInt32BE(40 + stride)).not.toBe(log.readUInt32BE(16));
