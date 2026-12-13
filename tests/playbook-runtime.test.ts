@@ -22,6 +22,7 @@ vi.mock("@/lib/state/store", () => ({
     })),
     getAuthSettings: () => ({ mode: "hybrid" }),
     getApiTokenRecord: () => ({ id: "current", role: "Operator" }),
+    getDeviceById: vi.fn(() => device),
     getPolicyRules: vi.fn(() => []),
     getMaintenanceWindows: vi.fn(() => []),
     getPlaybookRuns: vi.fn(() => []),
@@ -29,6 +30,7 @@ vi.mock("@/lib/state/store", () => ({
 }));
 
 import { executeOperationWithGates } from "@/lib/adapters/execution-kernel";
+import { stateStore } from "@/lib/state/store";
 import { approvalScope } from "@/lib/playbooks/approval-scope";
 import { executePlaybook } from "@/lib/playbooks/runtime";
 
@@ -208,4 +210,49 @@ describe("executePlaybook wait checkpoints", () => {
     expect(completedRun.evidence.waiting).toBeUndefined();
     expect(completedRun.steps[0]?.status).toBe("passed");
   });
+});
+
+function rollbackFixture() {
+  const run = buildRun();
+  run.policyEvaluation.decision = "REQUIRE_APPROVAL";
+  run.approvedAt = now;
+  run.approvedBy = "fixture-owner";
+  run.status = "waiting";
+  run.steps[0].status = "failed";
+  run.rollbackSteps = [{ ...structuredClone(run.steps[0]), id: "rollback", status: "waiting" }];
+  run.evidence.waiting = { phase: "rollback", stepId: "rollback", nextWakeAt: now, label: "restore", reason: "waiting" };
+  run.evidence.preSnapshot = { approvalScope: approvalScope(run, device) };
+  return run;
+}
+
+it("resumes only rollback and quarantines a failed recovery immediately", async () => {
+  const run = rollbackFixture();
+  run.rollbackSteps[0].operation.args = {};
+  run.evidence.preSnapshot = { approvalScope: approvalScope(run, device) };
+  const transport = vi.mocked(executeOperationWithGates).mockReset();
+  transport.mockResolvedValueOnce({
+    ok: false, status: "failed", phase: "executed", proof: "response", summary: "failed",
+    output: "failed", details: {}, gateResults: [], idempotencyKey: "rollback", startedAt: now, completedAt: now,
+  });
+  const checkpoint = vi.fn();
+  const result = await executePlaybook(run, device, {}, checkpoint);
+  expect(result.status).toBe("quarantined");
+  expect(transport).toHaveBeenCalledOnce();
+  expect(transport.mock.calls[0][0]).toBe(run.rollbackSteps[0].operation);
+  expect(checkpoint).toHaveBeenCalledTimes(2);
+});
+
+it("revalidates device scope before the next transport", async () => {
+  const transport = vi.mocked(executeOperationWithGates).mockReset();
+  vi.mocked(stateStore.getDeviceById).mockReturnValueOnce({ ...device, siteId: "moved" });
+  await expect(executePlaybook(rollbackFixture(), device, {}, vi.fn())).rejects.toThrow(/authority changed/);
+  expect(transport).not.toHaveBeenCalled();
+});
+
+it("refuses an inconsistent rollback checkpoint before transport", async () => {
+  const run = rollbackFixture();
+  run.steps[0].status = "pending";
+  const transport = vi.mocked(executeOperationWithGates).mockReset();
+  expect((await executePlaybook(run, device)).status).toBe("quarantined");
+  expect(transport).not.toHaveBeenCalled();
 });

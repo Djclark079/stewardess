@@ -159,13 +159,19 @@ export async function executeQueuedPlaybookRun(payload: Record<string, unknown>)
   });
   if (!stateStore.transitionPlaybookExecution(run, intent)) return staleResult();
 
+  let persisted = intent;
+  const checkpoint = (progress: PlaybookRun) => {
+    const next = runWithTimestamp(structuredClone(progress));
+    if (!stateStore.transitionPlaybookExecution(persisted, next)) throw Error("Execution changed");
+    persisted = next;
+  };
   let result: PlaybookRun;
   try {
-    result = runWithTimestamp(await executePlaybook(structuredClone({ ...intent, status: run.status }), device));
+    result = runWithTimestamp(await executePlaybook(structuredClone({ ...intent, status: run.status }), device, {}, checkpoint));
   } catch {
-    return quarantineInterruptedRun(intent);
+    return quarantineInterruptedRun(persisted);
   }
-  if (!stateStore.transitionPlaybookExecution(intent, result)) return staleResult();
+  if (!stateStore.transitionPlaybookExecution(persisted, result)) return staleResult();
   if (result.status === "waiting" && result.evidence.waiting?.nextWakeAt) {
     queuePlaybookExecution(result, "resume", result.evidence.waiting.nextWakeAt);
   }

@@ -244,3 +244,7 @@ Monitor lastVerified and free space. Timestamps in lastRun are Unix milliseconds
 ### Worker handover
 
 Allow at least ten seconds for normal container shutdown. On SIGTERM or SIGINT the worker stops taking jobs and waits up to eight seconds for active background tasks and protocol cleanup. If time runs out, a successor must wait for the SQLite leadership lease to expire. A process ID from another container does not prove its worker stopped. A hard exit can interrupt external work. Check uncertain results before approving a retry. Notification delivery remains at least once.
+
+### Interrupted playbooks
+
+Queued playbooks recheck the target and approval before each operation and persist progress on either side of dispatch. A waiting read resumes in its recorded phase. A rollback wait never restarts the failed forward action. Failed rollbacks, inconsistent checkpoints and uncertain interrupted work require review. Inspect the last saved receipt, independently verify device state, and authorize a fresh run if needed. A receipt alone cannot confirm the final state of an external device.

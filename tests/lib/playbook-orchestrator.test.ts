@@ -148,3 +148,20 @@ describe("durable dispatch", () => {
     expect(mocks.requestRuntimeJobProcessingMock).not.toHaveBeenCalled();
   });
 });
+
+it("keeps the last durable receipt when a later transport is interrupted", async () => {
+  vi.resetAllMocks();
+  mocks.current.mockReturnValue(buildRun());
+  mocks.transition.mockReturnValue(true);
+  mocks.dispatch.mockImplementation(async (run, _device, _params, checkpoint) => {
+    run.status = "executing";
+    run.evidence.logs.push("first receipt");
+    checkpoint(run);
+    run.evidence.logs.push("uncommitted");
+    throw Error("interrupted");
+  });
+  const result = await executeQueuedPlaybookRun({ playbookRunId: "run-1" });
+  expect(result.status).toBe("quarantined");
+  expect(result.run?.evidence.logs).toContain("first receipt");
+  expect(result.run?.evidence.logs).not.toContain("uncommitted");
+});

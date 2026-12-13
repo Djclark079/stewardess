@@ -259,6 +259,7 @@ async function executeSequence(args: {
   idempotencyPrefix: string;
   approved: boolean;
   rollbackOverride?: boolean;
+  checkpoint?: Checkpoint;
 }): Promise<SequenceOutcomeState> {
   const { run, device, steps, phase, expectedStateHash, params, idempotencyPrefix, approved, rollbackOverride } = args;
   run.status = phase === "execution"
@@ -273,6 +274,13 @@ async function executeSequence(args: {
       continue;
     }
 
+    if (args.checkpoint) {
+      const latest = stateStore.getDeviceById(device.id);
+      if (!latest || !permitted(run, latest, params) || approvalScope(run, latest) !== approvalScope(run, device)) {
+        throw new Error("Playbook authority changed");
+      }
+      args.checkpoint(run);
+    }
     const effectiveRun: PlaybookRun = rollbackOverride
       ? {
         ...run,
@@ -303,6 +311,7 @@ async function executeSequence(args: {
     }
 
     recordOperation(run, device, steps[index], outcome.state === "passed", expectedStateHash);
+    args.checkpoint?.(run);
 
     if (outcome.state === "waiting" && outcome.wait) {
       setWaitingState(run, phase, steps[index], outcome.wait);
@@ -335,6 +344,20 @@ function approverStillAuthorized(actor: string): boolean {
   return mode !== "token" && !!user && !user.disabled && roleHasPermission(user.role, "operate");
 }
 
+function permitted(run: PlaybookRun, device: Device, params: Record<string, string>): boolean {
+  const decision = evaluatePolicy(run.actionClass, device, stateStore.getPolicyRules(),
+    stateStore.getMaintenanceWindows(), run.policyEvaluation.inputs);
+  const manual = decision.decision === "REQUIRE_APPROVAL" || run.policyEvaluation.decision === "REQUIRE_APPROVAL";
+  const scoped = run.evidence.preSnapshot?.approvalScope;
+  return !(device.id !== run.deviceId || run.policyEvaluation.decision === "DENY" || decision.decision === "DENY"
+    || ((manual || scoped !== undefined) && (!run.approvedAt || !run.approvedBy
+      || !approvalWithinDeadline(run) || !(Date.parse(run.approvedAt) <= Date.now())
+      || scoped !== approvalScope(run, device) || Object.keys(params).length > 0
+      || !approverStillAuthorized(run.approvedBy))));
+}
+
+type Checkpoint = (progress: PlaybookRun) => void;
+
 /**
  * Execute a playbook run through the mandatory lifecycle:
  * preflight -> execute -> verify -> rollback/quarantine
@@ -343,16 +366,9 @@ export async function executePlaybook(
   run: PlaybookRun,
   device: Device,
   params: Record<string, string> = {},
+  checkpoint?: Checkpoint,
 ): Promise<PlaybookRun> {
-  const decision = evaluatePolicy(run.actionClass, device, stateStore.getPolicyRules(),
-    stateStore.getMaintenanceWindows(), run.policyEvaluation.inputs);
-  const manual = decision.decision === "REQUIRE_APPROVAL" || run.policyEvaluation.decision === "REQUIRE_APPROVAL";
-  const scoped = run.evidence.preSnapshot?.approvalScope;
-  if (device.id !== run.deviceId || run.policyEvaluation.decision === "DENY" || decision.decision === "DENY"
-    || ((manual || scoped !== undefined) && (!run.approvedAt || !run.approvedBy
-      || !approvalWithinDeadline(run) || !(Date.parse(run.approvedAt) <= Date.now())
-      || scoped !== approvalScope(run, device) || Object.keys(params).length > 0
-      || !approverStillAuthorized(run.approvedBy)))) {
+  if (!permitted(run, device, params)) {
     return {
       ...run, status: "denied", deniedAt: new Date().toISOString(), deniedBy: "system",
       denialReason: "Policy, approval deadline, operator authority or operation scope changed. Request a new evaluation.",
@@ -436,7 +452,27 @@ export async function executePlaybook(
     return current;
   }
 
-  const executionOutcome = await executeSequence({
+  // Resume the recorded phase only. In particular, a waiting rollback
+  // must never replay the failed action or a failed verification.
+  const wait = run.evidence.waiting;
+  const resume = wait?.phase;
+  const phaseSteps = resume === "rollback" ? current.rollbackSteps
+    : resume === "verification" ? current.verificationSteps : current.steps;
+  const waitingIndex = phaseSteps.findIndex(step => step.id === wait?.stepId && step.status === "waiting");
+  if ((run.status === "waiting" || wait) && (run.status !== "waiting" || !wait
+    || !["execution", "verification", "rollback"].includes(wait.phase) || waitingIndex < 0
+    || phaseSteps[waitingIndex].operation.mode !== "read"
+    || phaseSteps.slice(0, waitingIndex).some(step => !["passed", "rolled_back", "skipped"].includes(step.status))
+    || (resume === "verification" && current.steps.some(step => step.status !== "passed"))
+    || (resume === "rollback" && ![...current.steps, ...current.verificationSteps].some(step => step.status === "failed")))) {
+    current.status = "quarantined";
+    current.completedAt = new Date().toISOString();
+    current.failureCount += 1;
+    clearWaitingState(current);
+    current.evidence.logs.push("Inconsistent or unsafe wait checkpoint. Review the last operation.");
+    return current;
+  }
+  const executionOutcome = resume === "rollback" ? "failed" : resume === "verification" ? "passed" : await executeSequence({
     run: current,
     device,
     steps: current.steps,
@@ -444,6 +480,7 @@ export async function executePlaybook(
     expectedStateHash,
     params,
     idempotencyPrefix: "exec",
+    checkpoint,
     approved,
   });
   if (executionOutcome === "waiting") {
@@ -460,6 +497,7 @@ export async function executePlaybook(
       expectedStateHash,
       params,
       idempotencyPrefix: "verify",
+      checkpoint,
       approved,
     });
     if (verificationOutcome === "waiting") {
@@ -491,10 +529,18 @@ export async function executePlaybook(
       expectedStateHash,
       params,
       idempotencyPrefix: "rollback",
+      checkpoint,
       approved: true,
       rollbackOverride: true,
     });
     if (rollbackOutcome === "waiting") {
+      return current;
+    }
+    if (rollbackOutcome === "failed") {
+      current.status = "quarantined";
+      current.completedAt = new Date().toISOString();
+      current.failureCount += 1;
+      current.evidence.logs.push("Rollback failed. Verify device state before authorizing another run.");
       return current;
     }
   }
