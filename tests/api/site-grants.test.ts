@@ -45,6 +45,14 @@ it("limits delegated inventory by site, role and lifetime even with a global Own
   expect(result.status).toBe(201);
   const { token, id } = await result.json();
   applyStateSchemaAndMigrations(db);
+  const summary = (site: string) => inventory(request("GET", undefined, token,
+    "sites/" + site + "/inventory?view=summary"), context(site));
+  expect((await summary("b")).status).toBe(404);
+  expect(await (await summary("a")).json()).toEqual({
+    siteId: "a", summary: { total: 1, online: 1, offline: 0, staleOrInvalid: 1 },
+  });
+  const event = getAuditDb().prepare("SELECT context FROM audit_events WHERE message = 'Read delegated site inventory'").get() as { context: string };
+  expect(JSON.parse(event.context)).toEqual({ siteId: "a", grantId: id, role: "ReadOnly", view: "summary" });
   expect((await read(token, "b")).status).toBe(404);
   expect((await read(token + "x")).status).toBe(404);
   expect(await (await read(token)).json()).toEqual({ siteId: "a", devices: [
@@ -78,6 +86,9 @@ it("limits delegated inventory by site, role and lifetime even with a global Own
   audit.exec("CREATE TRIGGER unavailable BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'unavailable'); END");
   const before = db.prepare("SELECT COUNT(*) AS n FROM site_grants").get();
   try {
+    const denied = await read(auditor.token);
+    expect(denied.status).toBe(503);
+    expect(await denied.json()).toEqual({ error: "Audit unavailable" });
     await expect(issue("Auditor")).rejects.toThrow("unavailable");
     expect(db.prepare("SELECT COUNT(*) AS n FROM site_grants").get()).toEqual(before);
     const pending = await DELETE(request("DELETE", { grantId: auditor.id }), context("a"));
