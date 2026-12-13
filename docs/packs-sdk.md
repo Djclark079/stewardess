@@ -62,3 +62,9 @@ The public ecosystem should optimize for:
 - conformance-driven compatibility
 
 Steward intentionally prioritizes replay labs and fixtures over seeded demo content.
+
+### Managed manifest verification
+
+Register one Ed25519 public key in SPKI PEM form. Sign the canonical manifest and use padded base64. The API rejects extra manifest fields and accepts at most 256 resources with unique keys. A missing, disabled or replaced signer causes affected verified packs to appear disabled with failed verification in pack API reads. The stored installation record remains intact. Restoring the original signer can restore that projection.
+
+This check covers manifest metadata. It does not sandbox JavaScript modules or sign files referenced by a resource. Keep the adapters directory restricted to trusted operators and install no untrusted executable modules.

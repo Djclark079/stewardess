@@ -22,20 +22,20 @@ const ResourceSchema = z.object({
   key: z.string().min(2).max(120),
   title: z.string().min(2).max(160),
   description: z.string().max(400).optional(),
-});
+}).strict();
 
 export const PackManifestSchema = z.object({
   slug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   name: z.string().min(2).max(120),
   version: z.string().regex(/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/),
   description: z.string().min(4).max(500),
-  resources: z.array(ResourceSchema).min(1),
+  resources: z.array(ResourceSchema).min(1).max(256).refine(items => new Set(items.map(item => item.key)).size === items.length, "Duplicate resource key"),
   tags: z.array(z.string().min(1).max(40)).max(20).optional(),
   stewardCompatibility: z.object({
     minimumVersion: z.string().regex(/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/).optional(),
     maximumVersion: z.string().regex(/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/).optional(),
-  }).optional(),
-});
+  }).strict().optional(),
+}).strict();
 
 function compareVersionPart(a: number, b: number): number {
   if (a === b) {

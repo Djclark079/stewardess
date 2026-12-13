@@ -1,17 +1,19 @@
+import { currentPackTrust, validSignerKey } from "./signing";
 import type Database from "better-sqlite3";
 import { autonomyStore } from "@/lib/autonomy/store";
 import type { PackRecord, PackSignerRecord } from "@/lib/autonomy/types";
 import { getDb, recoverCorruptDatabase } from "@/lib/state/db";
 
 function packSignerFromRow(row: Record<string, unknown>): PackSignerRecord {
+  const valid = row.algorithm === "ed25519" && validSignerKey(String(row.publicKeyPem));
   return {
     id: String(row.id),
     slug: String(row.slug),
     name: String(row.name),
-    publicKeyPem: String(row.publicKeyPem),
+    publicKeyPem: valid ? String(row.publicKeyPem) : "",
     algorithm: "ed25519",
     trustScope: String(row.trustScope) as PackSignerRecord["trustScope"],
-    enabled: Boolean(row.enabled),
+    enabled: valid && Boolean(row.enabled),
     createdAt: String(row.createdAt),
     updatedAt: String(row.updatedAt),
   };
@@ -31,16 +33,21 @@ class PackRepository {
     }
   }
 
+  private checked<T extends PackRecord>(pack: T): T {
+    return currentPackTrust(pack, pack.signerId ? this.getSignerById(pack.signerId) : undefined);
+  }
+
   list(): PackRecord[] {
-    return autonomyStore.listPacks();
+    return autonomyStore.listPacks().map(pack => this.checked(pack));
   }
 
   listSummaries() {
-    return autonomyStore.listPackSummaries();
+    return autonomyStore.listPackSummaries().map(pack => this.checked(pack));
   }
 
   getById(id: string): PackRecord | undefined {
-    return autonomyStore.getPackById(id);
+    const pack = autonomyStore.getPackById(id);
+    return pack && this.checked(pack);
   }
 
   upsert(pack: PackRecord): PackRecord {
