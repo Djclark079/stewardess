@@ -23,6 +23,10 @@ export async function POST(request: NextRequest) {
   }
 
   const snapshot = await authSnapshot();
+  const latest = getAuthContext(request);
+  if (!latest.authorized || latest.user?.id !== auth.user?.id || latest.serviceId !== auth.serviceId || !snapshot.current()) {
+    return NextResponse.json({ error: "Access or settings changed." }, { status: 403 });
+  }
   const settings = snapshot.settings;
   if (!settings.ldap.enabled) {
     return NextResponse.json({ error: "LDAP is disabled." }, { status: 400 });
@@ -39,9 +43,9 @@ export async function POST(request: NextRequest) {
         bindPassword,
       );
       return NextResponse.json({ ok: true, mode: "user-auth", user: resolved });
-    } catch (error) {
+    } catch {
       return NextResponse.json(
-        { ok: false, error: error instanceof Error ? error.message : "LDAP user auth failed." },
+        { ok: false, error: "LDAP user auth failed." },
         { status: 400 },
       );
     }

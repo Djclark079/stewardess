@@ -31,9 +31,25 @@ function escapeLdapFilter(value: string): string {
 function buildUserFilter(template: string, username: string): string {
   const escaped = escapeLdapFilter(username);
   if (!template.includes("{{username}}")) {
-    return template.trim();
+    throw new Error("LDAP filter requires {{username}}.");
   }
-  return template.replaceAll("{{username}}", escaped).trim();
+  return template.replaceAll("{{username}}", () => escaped).trim();
+}
+
+export function validDirectoryUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "ldaps:" && Boolean(url.hostname) && !url.username && !url.password
+      && !value.includes("?") && !value.includes("#") && (!url.pathname || url.pathname === "/");
+  } catch { return false; }
+}
+
+function directoryClient(url: string) {
+  if (!validDirectoryUrl(url)) throw new Error("Use a valid LDAPS server URL.");
+  return new Client({
+    url, timeout: 8_000, connectTimeout: 8_000,
+    tlsOptions: { rejectUnauthorized: true, minVersion: "TLSv1.2" },
+  });
 }
 
 export async function authenticateViaLdap(
@@ -49,11 +65,8 @@ export async function authenticateViaLdap(
     throw new Error("LDAP password is required.");
   }
 
-  const client = new Client({
-    url: ldap.url,
-    timeout: 8_000,
-    connectTimeout: 8_000,
-  });
+  const filter = buildUserFilter(ldap.userFilter, username);
+  const client = directoryClient(ldap.url);
 
   try {
     if (ldap.bindDn) {
@@ -63,13 +76,13 @@ export async function authenticateViaLdap(
       await client.bind(ldap.bindDn, bindPassword);
     }
 
-    const filter = buildUserFilter(ldap.userFilter, username);
     const { searchEntries } = await client.search(ldap.baseDn, {
       filter,
       scope: "sub",
       attributes: [ldap.uidAttribute, "uid", "cn", "displayName", "mail"],
       sizeLimit: 2,
     });
+    if (searchEntries.length !== 1) throw new Error("LDAP requires one matching user.");
     const entry = searchEntries[0] as (Record<string, unknown> & { dn?: string }) | undefined;
     if (!entry) {
       throw new Error("LDAP user not found.");
@@ -104,11 +117,12 @@ export async function testLdapConnection(
     return { ok: false, error: "LDAP URL is required." };
   }
 
-  const client = new Client({
-    url: ldap.url,
-    timeout: 8_000,
-    connectTimeout: 8_000,
-  });
+  let client: Client;
+  try {
+    client = directoryClient(ldap.url);
+  } catch {
+    return { ok: false, error: "Use a valid LDAPS server URL." };
+  }
 
   try {
     if (ldap.bindDn) {
@@ -117,9 +131,10 @@ export async function testLdapConnection(
       }
       await client.bind(ldap.bindDn, bindPassword);
     }
+    await client.search(ldap.baseDn, { scope: "base", filter: "(objectClass=*)", attributes: ["1.1"], sizeLimit: 1 });
     return { ok: true };
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  } catch {
+    return { ok: false, error: "LDAP connection or base search failed. Check TLS, credentials and base DN." };
   } finally {
     await client.unbind().catch(() => {});
   }

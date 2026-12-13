@@ -111,3 +111,7 @@ The worker checks current operator authority, policy and deadline at dispatch an
 Configure the exact HTTPS issuer string from your provider, including any trailing slash. Discovery and code exchange reject redirects. The issuer must advertise HTTPS endpoints and return signed ID tokens with an expiration, issue time, subject and nonce. Multiple audiences require an authorized party matching the client ID.
 
 Complete sign-in within ten minutes in the same browser and on the same application origin. Starting another sign-in replaces the browser proof. Restart sign-in after an upgrade or changes to provider settings. Callback failures use fixed error codes to keep provider responses out of browser history.
+
+### LDAP sign-in
+
+Before upgrading, verify local Owner access and configure a trusted LDAPS endpoint. Plain LDAP and StartTLS URLs are unsupported. Supply a server URL without embedded credentials, a separate base DN, and a filter containing `{{username}}`. Sign-in requires one matching entry. The connection test requests a base search, including when no bind DN is supplied. Allow the service identity to read that base.

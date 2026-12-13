@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { getAuthContext } from "@/lib/auth/guard";
 import { getAuthSettingsWithSecretFlags, authSnapshot, saveAuthSnapshot, AuthSaveConflict } from "@/lib/auth/settings";
+import { validDirectoryUrl } from "@/lib/auth/ldap";
 import { getDb } from "@/lib/state/db";
 import { stateStore } from "@/lib/state/store";
 
@@ -57,6 +58,10 @@ export async function POST(request: NextRequest) {
   const current = snapshot.settings;
   const input = payload.data;
 
+  if (input.ldap.enabled && (!validDirectoryUrl(input.ldap.url) || !input.ldap.baseDn
+    || !input.ldap.userFilter.includes("{{username}}"))) {
+    return NextResponse.json({ error: "LDAP requires an LDAPS server, a base DN and a filter containing {{username}}." }, { status: 400 });
+  }
   if (input.mode === "session" && !getDb().prepare("SELECT 1 FROM auth_users WHERE role = 'Owner' AND disabled = 0").get()) {
     return NextResponse.json({ error: "Create an active Owner before choosing session-only mode." }, { status: 409 });
   }
