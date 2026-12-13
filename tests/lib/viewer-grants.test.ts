@@ -27,3 +27,14 @@ it.each([{ status: "released" }, { mode: "observe" }, { holder: "other" }, { exp
   "refuses mismatched or inactive grants without renewing them", changes => {
     expect(() => requireViewerLease({ ...lease, ...changes } as ProtocolSessionLease, claims, claims.holder, now)).toThrow();
   });
+
+import { viewerSocketUrl } from "@/lib/remote-desktop/viewer-url";
+it("resolves only same-host bridge URLs and requires TLS for proxy paths", () => {
+  const path = "/steward-viewer/";
+  expect(viewerSocketUrl("https://viewer.invalid", path)).toBe("wss://viewer.invalid/steward-viewer/");
+  expect(viewerSocketUrl("https://viewer.invalid:8443", path)).toBe("wss://viewer.invalid:8443/steward-viewer/");
+  expect(viewerSocketUrl("http://[::1]:3010", "")).toBe("ws://[::1]:3011/");
+  expect(() => viewerSocketUrl("https://viewer.invalid", "wss://elsewhere.invalid")).toThrow();
+  expect(() => viewerSocketUrl("http://viewer.invalid", path)).toThrow();
+  expect(() => viewerSocketUrl("https://viewer.invalid:65535", "")).toThrow();
+});

@@ -56,8 +56,6 @@ export default async function RemoteDesktopPage(
         : viewerPrincipal(getAuthContext(request)),
       sessionId,
       viewerToken,
-      hostHeader: headerList.get("x-forwarded-host") ?? headerList.get("host") ?? "127.0.0.1:3010",
-      requestProtocol: headerList.get("x-forwarded-proto") ?? "http",
     });
   } catch {
     errorMessage = "Viewer access is unavailable. Sign in and request a fresh viewer grant.";

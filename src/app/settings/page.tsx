@@ -2596,6 +2596,11 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
                   </Select>
                 </div>
                 <div className="space-y-1.5">
+                  <label className="flex items-center gap-2 text-xs">
+                    <input type="checkbox" checked={systemDraft.viewerProxyPath ?? false}
+                      onChange={e => setSystemDraft(current => ({ ...current, viewerProxyPath: e.target.checked }))} />
+                    Use the same HTTPS origin for the viewer at /steward-viewer/
+                  </label>
                   <Label className="text-xs text-muted-foreground">Daily digest schedule</Label>
                   <div className="flex items-center gap-3 rounded-md border px-3 py-2">
                     <label className="flex items-center gap-2 text-xs text-muted-foreground">

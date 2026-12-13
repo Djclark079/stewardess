@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Keyboard, Maximize2, Minimize2, Monitor, RefreshCw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { viewerSocketUrl } from "@/lib/remote-desktop/viewer-url";
 import { cn } from "@/lib/utils";
 import type { RemoteDesktopControlMode, RemoteDesktopProtocol } from "@/lib/remote-desktop/types";
 
@@ -401,7 +402,7 @@ export function RemoteDesktopViewer({
       }
       guacRef.current = Guacamole;
 
-      const tunnel = new Guacamole.WebSocketTunnel(bridgeWsUrl);
+      const tunnel = new Guacamole.WebSocketTunnel(viewerSocketUrl(window.location.origin, bridgeWsUrl));
       const client = new Guacamole.Client(tunnel);
       clientRef.current = client;
 

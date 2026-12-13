@@ -30,8 +30,6 @@ export async function POST(
       sessionId: id,
       viewerToken: parsed.data.viewerToken,
       principal: () => viewerPrincipal(getAuthContext(request)),
-      hostHeader: request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? "127.0.0.1:3010",
-      requestProtocol: request.headers.get("x-forwarded-proto") ?? "http",
     });
 
     return NextResponse.json({

@@ -248,3 +248,7 @@ Allow at least ten seconds for normal container shutdown. On SIGTERM or SIGINT t
 ### Interrupted playbooks
 
 Queued playbooks recheck the target and approval before each operation and persist progress on either side of dispatch. A waiting read resumes in its recorded phase. A rollback wait never restarts the failed forward action. Failed rollbacks, inconsistent checkpoints and uncertain interrupted work require review. Inspect the last saved receipt, independently verify device state, and authorize a fresh run if needed. A receipt alone cannot confirm the final state of an external device.
+
+### HTTPS viewer proxy
+
+For direct access the browser connects to the same host on the next port, such as 3011 for port 3010. For a single external HTTPS port, proxy `/steward-viewer/` to the loopback bridge on port 3011, stripping the prefix and preserving the query and WebSocket upgrade. Disable access logs on that path. Keep the upstream bridge private. Enable the same-origin viewer option in System settings only after configuring the proxy. Change the upstream ports to match the host mappings of your installation. Proxy the main application separately with response buffering disabled for streaming routes.

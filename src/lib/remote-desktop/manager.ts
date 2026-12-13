@@ -426,26 +426,6 @@ function viewerClaimsToExpiry(claims: RemoteDesktopViewerClaims): string {
   return new Date(claims.exp).toISOString();
 }
 
-function buildExternalBridgeWsUrl(hostHeader: string, requestProtocol: string): string {
-  const protocol = requestProtocol === "https" ? "wss" : "ws";
-  const internalAppPort = resolveInternalAppPort();
-  const internalBridgePort = resolveInternalBridgePort();
-  const delta = internalBridgePort - internalAppPort;
-  const normalizedHost = hostHeader.trim().length > 0 ? hostHeader.trim() : `127.0.0.1:${internalAppPort}`;
-  const parsed = new URL(`${requestProtocol}://${normalizedHost}`);
-  const currentPort = parsed.port.length > 0
-    ? Number(parsed.port)
-    : requestProtocol === "https"
-      ? 443
-      : 80;
-  parsed.protocol = `${protocol}:`;
-  parsed.port = String(currentPort + delta);
-  parsed.pathname = "/";
-  parsed.search = "";
-  parsed.hash = "";
-  return parsed.toString().replace(/\/$/, "");
-}
-
 function bridgeRuntime(): BridgeRuntimeState {
   const globalState = globalThis as typeof globalThis & {
     __stewardRemoteDesktopBridgeState?: BridgeRuntimeState;
@@ -814,8 +794,6 @@ export const remoteDesktopManager = {
     sessionId: string;
     viewerToken: string;
     principal: () => string | undefined;
-    hostHeader: string;
-    requestProtocol: string;
   }): Promise<RemoteDesktopViewerBootstrap> {
     const claims = await verifyViewerToken(args.viewerToken);
     if (claims.sessionId !== args.sessionId) {
@@ -845,7 +823,8 @@ export const remoteDesktopManager = {
       session,
       lease,
       claims,
-      bridgeWsUrl: buildExternalBridgeWsUrl(args.hostHeader, args.requestProtocol),
+      bridgeWsUrl: !claims.holder.startsWith("automation:") && stateStore.getSystemSettings().viewerProxyPath
+        ? "/steward-viewer/" : "",
       bridgeConnectQuery: new URLSearchParams({
         token: bridge.token,
         sessionId: session.id,

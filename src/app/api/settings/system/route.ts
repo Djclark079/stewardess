@@ -11,6 +11,7 @@ const schema = z.object({
   digestScheduleEnabled: z.boolean(),
   digestHourLocal: z.number().int().min(0).max(23),
   digestMinuteLocal: z.number().int().min(0).max(59),
+  viewerProxyPath: z.boolean().optional(),
   upgradeChannel: z.enum(["stable", "preview"]),
 });
 
@@ -47,7 +48,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
 
-  const data = parsed.data;
+  const data = { ...parsed.data, viewerProxyPath: parsed.data.viewerProxyPath ?? stateStore.getSystemSettings().viewerProxyPath ?? false };
   if (!isValidTimezone(data.timezone)) {
     return NextResponse.json({ error: "Invalid timezone" }, { status: 400 });
   }

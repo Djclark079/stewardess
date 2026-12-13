@@ -1542,6 +1542,7 @@ export interface SystemSettings {
   digestHourLocal: number;
   digestMinuteLocal: number;
   upgradeChannel: "stable" | "preview";
+  viewerProxyPath?: boolean;
 }
 
 export interface AuthSettings {

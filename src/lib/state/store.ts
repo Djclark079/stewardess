@@ -1378,6 +1378,7 @@ class StateStore {
       digestHourLocal: parseBoundedInt(raw.digestHourLocal, defaults.digestHourLocal, 0, 23),
       digestMinuteLocal: parseBoundedInt(raw.digestMinuteLocal, defaults.digestMinuteLocal, 0, 59),
       upgradeChannel,
+      viewerProxyPath: raw.viewerProxyPath === true || raw.viewerProxyPath === "true",
     };
   }
 
@@ -1608,6 +1609,7 @@ class StateStore {
       digestScheduleEnabled: this.readSettingFromMetadata(db, "system.digestScheduleEnabled"),
       digestHourLocal: this.readSettingFromMetadata(db, "system.digestHourLocal"),
       digestMinuteLocal: this.readSettingFromMetadata(db, "system.digestMinuteLocal"),
+      viewerProxyPath: this.readSettingFromMetadata(db, "system.viewerProxyPath"),
       upgradeChannel: this.readSettingFromMetadata(db, "system.upgradeChannel") as SystemSettings["upgradeChannel"] | undefined,
     });
   }
@@ -2921,6 +2923,7 @@ class StateStore {
         put.run("system.digestHourLocal", String(normalized.digestHourLocal));
         put.run("system.digestMinuteLocal", String(normalized.digestMinuteLocal));
         put.run("system.upgradeChannel", normalized.upgradeChannel);
+        put.run("system.viewerProxyPath", String(normalized.viewerProxyPath));
         this.appendSettingsHistory(
           db,
           "system",

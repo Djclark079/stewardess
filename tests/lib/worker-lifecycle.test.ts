@@ -144,3 +144,11 @@ it("masks new audit events, their replay copies and older exports without rewrit
   expect(JSON.stringify(stateStore.getAuditEventsPage())).not.toContain(marker);
   expect(JSON.stringify(db.prepare("SELECT context FROM audit_events WHERE id = ?").get(event.id))).toContain(marker);
 });
+
+it("persists the proxy viewer route in versioned system settings", () => {
+  const settings = stateStore.getSystemSettings();
+  expect(settings.viewerProxyPath).toBe(false);
+  stateStore.setSystemSettings({ ...settings, viewerProxyPath: true });
+  expect(stateStore.getSystemSettings().viewerProxyPath).toBe(true);
+  expect(stateStore.getSettingsHistory("system")[0].payload.viewerProxyPath).toBe(true);
+});
