@@ -2,6 +2,7 @@
 **
 !Dockerfile
 !tools/offline-state.mjs
+!tools/profile-runner.mjs
 !.dockerignore
 !LICENSE
 !package.json

@@ -6,7 +6,7 @@ from pathlib import Path
 
 REQUIRED = set("""
 Dockerfile .dockerignore LICENSE package.json package-lock.json tsconfig.json
-tools/offline-state.mjs
+tools/offline-state.mjs tools/profile-runner.mjs
 next.config.ts postcss.config.mjs components.json
 scripts/ensure-network-tools.mjs scripts/ensure-playwright.mjs
 scripts/ensure-remote-desktop-runtime.mjs

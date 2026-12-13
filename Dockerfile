@@ -50,12 +50,14 @@ RUN DEBIAN_FRONTEND=noninteractive node node_modules/playwright/cli.js install-d
   && if [ -x /usr/bin/dumpcap ]; then chgrp nodejs /usr/bin/dumpcap && chmod 750 /usr/bin/dumpcap && setcap cap_net_admin,cap_net_raw=eip /usr/bin/dumpcap; fi \
   && rm -rf /var/lib/apt/lists/*
 
+RUN mkdir -p /run/steward-profiles && chown nextjs:nodejs /run/steward-profiles
 RUN mkdir -p /app/.steward && chown -R nextjs:nodejs /app/.steward /ms-playwright
 
 # Keep the browser and OS layers reusable across source-only rebuilds.
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
+COPY tools/profile-runner.mjs ./tools/profile-runner.mjs
 COPY tools/offline-state.mjs ./tools/offline-state.mjs
 
 USER nextjs
