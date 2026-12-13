@@ -73,6 +73,14 @@ const fake = http.createServer((req, res) => {
         choices: [{ index: 0, message, finish_reason: "stop" }] }));
     }
     sawStream = true;
+    if (raw.includes("Hold this synthetic reply")) {
+      res.setHeader("Content-Type", "text/event-stream");
+      res.write("data: " + JSON.stringify({ ...meta, object: "chat.completion.chunk",
+        choices: [{ index: 0, delta: { role: "assistant", content: "Partial fixture" }, finish_reason: null }] }) + "\n\n");
+      const timer = setTimeout(() => res.end("data: [DONE]\n\n"), 15000);
+      res.on("close", () => clearTimeout(timer));
+      return;
+    }
     res.setHeader("Content-Type", "text/event-stream");
     for (const choice of [
       { index: 0, delta: message, finish_reason: null },
@@ -146,6 +154,23 @@ async function smoke() {
 
     // The old assistant response must not acknowledge a later failed turn.
     const composer = page.getByPlaceholder("Ask Stewardess anything about your environment...");
+    await composer.fill("Hold this synthetic reply");
+    await page.getByRole("button", { name: "Send message" }).click();
+    await page.getByText("Partial fixture", { exact: true }).first().waitFor();
+    const cancel = page.waitForResponse(r => r.url() === base + "/api/chat/cancel");
+    await page.getByRole("button", { name: "Interrupt response" }).click();
+    const stopped = await cancel;
+    assert.ok(stopped.ok());
+    await page.getByRole("button", { name: "Send message" }).waitFor();
+    assert.equal(await composer.inputValue(), "");
+    const savedThread = await page.evaluate(async id => {
+      const response = await fetch("/api/chat/sessions/" + encodeURIComponent(id));
+      const { messages } = await response.json();
+      return messages.filter(m => m.role === "user" && m.content === "Hold this synthetic reply").length;
+    }, stopped.request().postDataJSON().sessionId);
+    assert.equal(savedThread, 1);
+    console.log("Passed partial stream cancellation and saved-turn reconciliation");
+
     await page.route("**/api/chat", route => route.fulfill({ status: 503, body: "unavailable" }), { times: 1 });
     await composer.fill("Keep this draft");
     await page.getByRole("button", { name: "Send message" }).click();

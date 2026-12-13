@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { generateObject, generateText, stepCountIs, streamText } from "ai";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { hasDeliveryReceipt } from "@/lib/chat/delivery";
 import { chatAccess } from "@/lib/chat/access";
 import { getAuthContext } from "@/lib/auth/guard";
 import { artifactPrincipal, saveChatImage, type ArtifactScope } from "@/lib/chat/artifacts";
@@ -1299,14 +1298,14 @@ function persistEarlySessionError(args: {
   input: string;
   error: string;
   suppressUserMessage?: boolean;
-}): void {
+}): boolean {
   if (!args.sessionId) {
-    return;
+    return true;
   }
 
   const createdAt = new Date().toISOString();
   if (!args.suppressUserMessage) {
-    stateStore.addChatMessage({
+    const saved = stateStore.addChatMessage({
       id: randomUUID(),
       sessionId: args.sessionId,
       role: "user",
@@ -1315,6 +1314,7 @@ function persistEarlySessionError(args: {
       error: false,
       createdAt,
     });
+    if (!saved) return false;
   }
 
   stateStore.addChatMessage({
@@ -1326,6 +1326,7 @@ function persistEarlySessionError(args: {
     error: true,
     createdAt,
   });
+  return true;
 }
 
 function persistDirectAssistantResponse(args: {
@@ -1422,15 +1423,18 @@ export async function POST(request: NextRequest) {
   const attachedDeviceId = session?.deviceId ?? missionScopedDeviceId;
   const attachedDevice = attachedDeviceId ? stateStore.getDeviceById(attachedDeviceId) : null;
   const onboardingSession = isOnboardingSession(session);
-  const deliveryId = payload.data.deliveryId;
-  if (sessionId && deliveryId && hasDeliveryReceipt(stateStore.getChatMessages(sessionId), deliveryId)) {
-    return NextResponse.json({ error: "Message already recorded" }, { status: 409 });
+  if (payload.data.deliveryId && (!sessionId || payload.data.suppressUserMessage)) {
+    return NextResponse.json({ error: "Delivery IDs require a recorded user turn" }, { status: 400 });
+  }
+  const duplicate = () => NextResponse.json({ error: "Message already recorded" }, { status: 409 });
+  if (chatAccess(request)?.principal !== access.principal) {
+    return NextResponse.json({ error: "Authorization changed" }, { status: 403 });
   }
 
   if (attachedDeviceId && !onboardingSession) {
     const readiness = validateAttachedDeviceChatReadiness(attachedDeviceId);
     if (!readiness.ok) {
-      persistEarlySessionError({
+      const saved = persistEarlySessionError({
         deliveryId: payload.data.deliveryId,
         sessionId,
         provider,
@@ -1438,6 +1442,7 @@ export async function POST(request: NextRequest) {
         error: readiness.reason,
         suppressUserMessage: payload.data.suppressUserMessage,
       });
+      if (!saved) return duplicate();
       if (payload.data.stream) {
         return ndjsonStreamFromEvents([
           { type: "start", provider },
@@ -1450,7 +1455,7 @@ export async function POST(request: NextRequest) {
 
   // Persist the user message if we have a session
   if (sessionId && !payload.data.suppressUserMessage) {
-    stateStore.addChatMessage({
+    const saved = stateStore.addChatMessage({
       id: randomUUID(),
       sessionId,
       role: "user",
@@ -1459,6 +1464,7 @@ export async function POST(request: NextRequest) {
       error: false,
       createdAt: new Date().toISOString(),
     });
+    if (!saved) return duplicate();
   }
 
   try {

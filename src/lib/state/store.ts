@@ -4072,9 +4072,15 @@ class StateStore {
     });
   }
 
-  addChatMessage(message: ChatMessage): void {
-    this.withDbRecovery("StateStore.addChatMessage", (db) => {
+  addChatMessage(message: ChatMessage): boolean {
+    return this.withDbRecovery("StateStore.addChatMessage", (db) => {
       const tx = db.transaction(() => {
+        const deliveryId = message.role === "user" && message.metadata?.deliveryId;
+        if (deliveryId && db.prepare(`
+          SELECT 1 FROM chat_messages WHERE sessionId = ? AND role = 'user'
+            AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.deliveryId') END = ?
+          LIMIT 1
+        `).get(message.sessionId, deliveryId)) return false;
         db.prepare(`
           INSERT INTO chat_messages (id, sessionId, role, content, provider, error, createdAt, metadata)
           VALUES (@id, @sessionId, @role, @content, @provider, @error, @createdAt, @metadata)
@@ -4094,8 +4100,9 @@ class StateStore {
           message.createdAt,
           message.sessionId,
         );
+        return true;
       });
-      tx();
+      return tx.immediate();
     });
   }
 

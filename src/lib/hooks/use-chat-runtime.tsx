@@ -643,6 +643,24 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
     };
     setSessionMessages(sessionId, (prev) => [...prev, assistantDraft]);
 
+    const showInterrupted = (syncedMessages: ChatMessageRecord[], manuallyStopped: boolean) => {
+      if (!isTerminalAssistantMessage(syncedMessages.at(-1), { allowInterrupted: manuallyStopped })) {
+        setSessionMessages(sessionId, () => [
+          ...syncedMessages,
+          {
+            id: assistantId,
+            sessionId,
+            role: "assistant",
+            content: "Your message was saved. The reply was interrupted. Check the thread and any pending actions before sending again.",
+            provider: options.provider,
+            error: true,
+            createdAt: new Date().toISOString(),
+            metadata: { interrupted: true },
+          },
+        ]);
+      }
+    };
+
     try {
       const streamResult = await streamChat(
         {
@@ -759,21 +777,7 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
       );
 
       if (!streamResult.sawTerminalEvent && !accepted(syncedMessages)) return { ok: false, sessionId };
-      if (!streamResult.sawTerminalEvent && !isTerminalAssistantMessage(syncedMessages.at(-1), { allowInterrupted: manuallyStopped })) {
-        setSessionMessages(sessionId, () => [
-          ...syncedMessages,
-          {
-            id: assistantId,
-            sessionId,
-            role: "assistant",
-            content: "Your message was saved. The reply was interrupted. Check the thread and any pending actions before sending again.",
-            provider: options.provider,
-            error: true,
-            createdAt: new Date().toISOString(),
-            metadata: { interrupted: true },
-          },
-        ]);
-      }
+      if (!streamResult.sawTerminalEvent) showInterrupted(syncedMessages, manuallyStopped);
 
       const session = sessionsRef.current.find((item) => item.id === sessionId);
       if (options.autoTitle && session && session.title === "New Chat") {
@@ -800,15 +804,14 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
 
       return { ok: true, sessionId };
     } catch (error) {
+      const manuallyStopped = manuallyStoppedSessionIdsRef.current.delete(sessionId);
+      const syncedMessages = await reconcileSessionMessages(sessionId, manuallyStopped ? 2 : 6,
+        { allowInterrupted: manuallyStopped, deliveryId });
+      if (accepted(syncedMessages)) {
+        showInterrupted(syncedMessages, manuallyStopped);
+        return { ok: true, sessionId };
+      }
       if (isAbortError(error)) {
-        const manuallyStopped = manuallyStoppedSessionIdsRef.current.delete(sessionId);
-        if (!manuallyStopped) {
-          const syncedMessages = await reconcileSessionMessages(sessionId, 6, { deliveryId });
-          if (accepted(syncedMessages)) {
-            return { ok: true, sessionId };
-          }
-        }
-
         setSessionMessages(sessionId, (prev) =>
           prev.map((message) =>
             message.id === assistantId
@@ -825,11 +828,6 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
           ),
         );
         return { ok: false, sessionId };
-      }
-
-      const syncedMessages = await reconcileSessionMessages(sessionId, 6, { deliveryId });
-      if (accepted(syncedMessages)) {
-        return { ok: true, sessionId };
       }
 
       setSessionMessages(sessionId, (prev) =>
