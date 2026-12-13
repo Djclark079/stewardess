@@ -1597,10 +1597,10 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
   }, [runAgentCycle]);
 
   type RuntimeNumberField = {
-    [K in keyof RuntimeSettings]: RuntimeSettings[K] extends number ? K : never;
+    [K in keyof RuntimeSettings]-?: RuntimeSettings[K] extends number ? K : never;
   }[keyof RuntimeSettings];
   type RuntimeBooleanField = {
-    [K in keyof RuntimeSettings]: RuntimeSettings[K] extends boolean ? K : never;
+    [K in keyof RuntimeSettings]-?: RuntimeSettings[K] extends boolean ? K : never;
   }[keyof RuntimeSettings];
 
   const setDraftField = (key: RuntimeNumberField, value: number) => {
@@ -2168,13 +2168,24 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
                   Changes take effect on restart. Manual actions can still start workers.
                 </p>
                 <SettingsToggleRow
-                  label="Allow discovery on attached networks"
+                  label="Allow discovery within authorized networks"
                   checked={runtimeDraft.discoveryEnabled}
                   onChange={(checked) => setRuntimeToggleField("discoveryEnabled", checked)}
                 />
                 <p className="text-xs text-muted-foreground">
-                  Leave off unless every attached network is authorized. Disabling stops new scanner cycles, not work already in progress.
+                  Enter one value per line. Exclusions take precedence. Changes apply to new work. A Docker bridge sees its own interfaces.
                 </p>
+                {(["discoveryInterfaces", "discoveryAllow", "discoveryExclude"] as const).map(field => (
+                  <label key={field} className="block text-xs">
+                    {{ discoveryInterfaces: "Authorized interface names", discoveryAllow: "Allowed IPv4 CIDRs", discoveryExclude: "Excluded IPv4 CIDRs" }[field]}
+                    <textarea rows={2} className="block w-full rounded border bg-background p-2 font-mono"
+                      value={(runtimeDraft[field] ?? []).join("\n")}
+                      onChange={e => {
+                        const lines = e.target.value.split("\n");
+                        setRuntimeDraft(current => ({ ...current, [field]: lines }));
+                      }} />
+                  </label>
+                ))}
                 <SettingsToggleRow
                   label="Enable mDNS discovery"
                   checked={runtimeDraft.enableMdnsDiscovery}

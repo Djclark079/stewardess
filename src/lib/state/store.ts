@@ -1,3 +1,4 @@
+import { validScope } from "@/lib/discovery/authorization";
 import { auditContext, maskSecrets } from "@/lib/llm/prompt-firewall";
 import { randomUUID } from "node:crypto";
 import { requestProfileSchema } from "@/lib/llm/request-profile";
@@ -1172,7 +1173,15 @@ class StateStore {
       return fallback;
     };
 
+    const scope = {
+      discoveryAllow: asStringArray(raw.discoveryAllow, raw.discoveryAllow === undefined ? [] : ["!invalid"]),
+      discoveryExclude: asStringArray(raw.discoveryExclude, raw.discoveryExclude === undefined ? [] : ["!invalid"]),
+      discoveryInterfaces: asStringArray(raw.discoveryInterfaces, raw.discoveryInterfaces === undefined ? [] : ["!invalid"]),
+      discoveryEnabled: asBool(raw.discoveryEnabled, defaults.discoveryEnabled),
+    };
     return {
+      ...scope,
+      discoveryEnabled: scope.discoveryEnabled && validScope(scope),
       scannerIntervalMs: asPositiveInt(raw.scannerIntervalMs ?? legacyAgentIntervalMs, defaults.scannerIntervalMs),
       agentWakeIntervalMs: asPositiveInt(raw.agentWakeIntervalMs, defaults.agentWakeIntervalMs),
       deepScanIntervalMs: asPositiveInt(raw.deepScanIntervalMs, defaults.deepScanIntervalMs),
@@ -1191,7 +1200,6 @@ class StateStore {
       ),
       chatImageRetentionDays: Number(raw.chatImageRetentionDays) === 0 ? 0 : Math.min(3650, asPositiveInt(raw.chatImageRetentionDays, defaults.chatImageRetentionDays)),
       startWorkersOnBoot: asBool(raw.startWorkersOnBoot, defaults.startWorkersOnBoot),
-      discoveryEnabled: asBool(raw.discoveryEnabled, defaults.discoveryEnabled),
       enableMdnsDiscovery: asBool(raw.enableMdnsDiscovery, defaults.enableMdnsDiscovery),
       enableSsdpDiscovery: asBool(raw.enableSsdpDiscovery, defaults.enableSsdpDiscovery),
       enableSnmpProbe: asBool(raw.enableSnmpProbe, defaults.enableSnmpProbe),
@@ -1542,6 +1550,9 @@ class StateStore {
       deepFingerprintTargets: map.get("runtime.deepFingerprintTargets"),
       chatImageRetentionDays: map.get("runtime.chatImageRetentionDays"),
       startWorkersOnBoot: map.get("runtime.startWorkersOnBoot"),
+      discoveryAllow: map.get("runtime.discoveryAllow"),
+      discoveryExclude: map.get("runtime.discoveryExclude"),
+      discoveryInterfaces: map.get("runtime.discoveryInterfaces"),
       discoveryEnabled: map.get("runtime.discoveryEnabled"),
       enableMdnsDiscovery: map.get("runtime.enableMdnsDiscovery"),
       enableSsdpDiscovery: map.get("runtime.enableSsdpDiscovery"),
@@ -2845,6 +2856,9 @@ class StateStore {
         put.run("runtime.deepFingerprintTargets", String(normalized.deepFingerprintTargets));
         put.run("runtime.chatImageRetentionDays", String(normalized.chatImageRetentionDays));
         put.run("runtime.startWorkersOnBoot", String(normalized.startWorkersOnBoot));
+        put.run("runtime.discoveryAllow", JSON.stringify(normalized.discoveryAllow));
+        put.run("runtime.discoveryExclude", JSON.stringify(normalized.discoveryExclude));
+        put.run("runtime.discoveryInterfaces", JSON.stringify(normalized.discoveryInterfaces));
         put.run("runtime.discoveryEnabled", String(normalized.discoveryEnabled));
         put.run("runtime.enableMdnsDiscovery", String(normalized.enableMdnsDiscovery));
         put.run("runtime.enableSsdpDiscovery", String(normalized.enableSsdpDiscovery));

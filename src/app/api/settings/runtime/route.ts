@@ -1,3 +1,4 @@
+import { validScope } from "@/lib/discovery/authorization";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { isAuthorized } from "@/lib/auth/guard";
@@ -18,6 +19,9 @@ const schema = z.object({
   deepFingerprintTargets: z.number().int().min(1).max(200),
   chatImageRetentionDays: z.number().int().min(0).max(3650).optional(),
   startWorkersOnBoot: z.boolean().optional().default(false),
+  discoveryAllow: z.array(z.string().trim()).max(128).default([]).transform(values => values.filter(Boolean)),
+  discoveryExclude: z.array(z.string().trim()).max(128).default([]).transform(values => values.filter(Boolean)),
+  discoveryInterfaces: z.array(z.string().trim()).max(128).default([]).transform(values => values.filter(Boolean)),
   discoveryEnabled: z.boolean().optional().default(false),
   enableMdnsDiscovery: z.boolean(),
   enableSsdpDiscovery: z.boolean(),
@@ -96,6 +100,9 @@ export async function POST(request: NextRequest) {
   }
 
   const data = parsed.data;
+  if (!validScope(data)) {
+    return NextResponse.json({ error: "Check network CIDRs and interface names. Discovery needs both an allowed network and an interface." }, { status: 400 });
+  }
   if (data.agentWakeIntervalMs < data.scannerIntervalMs) {
     return NextResponse.json(
       { error: "agentWakeIntervalMs must be greater than or equal to scannerIntervalMs" },

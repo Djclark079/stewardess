@@ -152,3 +152,13 @@ it("persists the proxy viewer route in versioned system settings", () => {
   expect(stateStore.getSystemSettings().viewerProxyPath).toBe(true);
   expect(stateStore.getSettingsHistory("system")[0].payload.viewerProxyPath).toBe(true);
 });
+
+it("disables pre-scope discovery until explicit network authorization is stored", () => {
+  const settings = stateStore.getRuntimeSettings();
+  stateStore.setRuntimeSettings({ ...settings, discoveryEnabled: true, discoveryAllow: [], discoveryInterfaces: [] });
+  expect(stateStore.getRuntimeSettings().discoveryEnabled).toBe(false);
+  stateStore.setRuntimeSettings({ ...settings, discoveryEnabled: true, discoveryAllow: ["192.0.2.0/24"],
+    discoveryExclude: ["192.0.2.44/32"], discoveryInterfaces: ["fixture"] });
+  expect(stateStore.getRuntimeSettings()).toMatchObject({ discoveryEnabled: true, discoveryExclude: ["192.0.2.44/32"] });
+  stateStore.setRuntimeSettings(settings);
+});

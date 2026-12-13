@@ -14,6 +14,7 @@ import type { DiscoveryCandidate } from "@/lib/discovery/types";
 import type { ServiceFingerprint } from "@/lib/state/types";
 
 export interface ActiveDiscoveryOptions {
+  authorization?: Pick<ReturnType<typeof import("./authorization").discoveryAuthorization>, "address" | "permits">;
   deepScan?: boolean;
   targetOffset?: number;
   maxTargets?: number;
@@ -409,6 +410,8 @@ export const collectActiveCandidates = async (
   seedIps: string[] = [],
   options: ActiveDiscoveryOptions = {},
 ): Promise<DiscoveryCandidate[]> => {
+  const authorization = options.authorization;
+  if (!authorization) return [];
   const targetOffset = options.targetOffset ?? 0;
   const deepScan = options.deepScan ?? false;
   const maxTargets = options.maxTargets ?? (deepScan ? 256 : 32);
@@ -427,11 +430,11 @@ export const collectActiveCandidates = async (
       ? localInterfaces.map((entry) => entry.ip)
       : await tryGetLocalIps(),
   );
-  const isRemoteIp = (ip: string): boolean => !localIps.has(ip);
+  const isRemoteIp = (ip: string): boolean => !localIps.has(ip) && authorization.address(ip);
   const nmapSubnets = uniqueSubnetsFromIps([
     ...seedIps,
     ...localIps,
-  ], localInterfaces).slice(0, maxNmapSubnets);
+  ], localInterfaces).filter(authorization.permits).slice(0, maxNmapSubnets);
 
   if (deepScan && hasNmap.ok && hasNmap.stdout && nmapSubnets.length > 0) {
     const targetArgs = nmapSubnets.join(" ");

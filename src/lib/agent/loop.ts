@@ -1,5 +1,7 @@
 import { WorkerDrain } from "@/lib/agent/drain";
 import { randomUUID } from "node:crypto";
+import { discoveryAuthorization } from "@/lib/discovery/authorization";
+import { getLocalIpv4Interfaces } from "@/lib/discovery/local";
 import { runDiscovery } from "@/lib/discovery/engine";
 import { candidateToDevice } from "@/lib/discovery/classify";
 import { dedupeObservations, evaluateDiscoveryEvidence } from "@/lib/discovery/evidence";
@@ -988,6 +990,7 @@ const discoverPhase = async (
     discovered += 1;
   }
 
+  const scope = discoveryAuthorization(stateStore.getRuntimeSettings(), getLocalIpv4Interfaces());
   let prunedDeviceIds: string[] = [];
   stateStore.reconcileInventory((current) => {
     const nowMs = Date.now();
@@ -1008,7 +1011,13 @@ const discoverPhase = async (
         ? Math.floor(priorMissCountRaw)
         : 0;
 
-      if (seenIps.has(device.ip)) {
+      // Absence outside the current grant is not evidence of a missing device.
+      const addresses = [device.ip, ...(device.secondaryIps ?? [])];
+      if (!addresses.every(scope.address)) {
+        nextDevices.push(device);
+        continue;
+      }
+      if (addresses.some(ip => seenIps.has(ip))) {
         device.metadata.discovery = {
           ...discoveryMeta,
           missCount: 0,

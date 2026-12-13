@@ -1,0 +1,50 @@
+import { isIPv4 } from "node:net";
+import { ipv4ToInt, subnetCidrForIp, type LocalIpv4Interface } from "./local";
+
+type Scope = {
+  discoveryEnabled: boolean;
+  discoveryAllow?: string[];
+  discoveryExclude?: string[];
+  discoveryInterfaces?: string[];
+};
+
+function range(value: string) {
+  if (typeof value !== "string") return null;
+  const [ip, prefix, extra] = value.split("/");
+  if (extra !== undefined || !isIPv4(ip) || !/^(?:[0-9]|[12][0-9]|3[0-2])$/.test(prefix)) return null;
+  const start = ipv4ToInt(ip)!;
+  const size = 2 ** (32 - Number(prefix));
+  return start % size ? null : { start, end: start + size - 1 };
+}
+
+export function validScope(scope: Scope) {
+  const { discoveryAllow: allow = [], discoveryExclude: deny = [], discoveryInterfaces: interfaces = [] } = scope;
+  return [allow, deny, interfaces].every(list => Array.isArray(list) && list.length <= 128)
+    && (!scope.discoveryEnabled || (allow.length > 0 && interfaces.length > 0))
+    && [...allow, ...deny].every(value => !!range(value))
+    && interfaces.every(value => typeof value === "string" && /^[\w.: -]{1,64}$/.test(value) && value.trim() !== "");
+}
+
+export function discoveryAuthorization(scope: Scope, interfaces: LocalIpv4Interface[]) {
+  const enabled = scope.discoveryEnabled && validScope(scope);
+  const allow = enabled ? (scope.discoveryAllow ?? []).map(value => range(value)!) : [];
+  const denied = enabled ? (scope.discoveryExclude ?? []).map(value => range(value)!) : [];
+  const attached = interfaces.filter(item => scope.discoveryInterfaces?.includes(item.name) && item.netmask)
+    .map(item => subnetCidrForIp(item.ip, item.netmask)).map(cidr => cidr && range(cidr)).filter(Boolean);
+  function permits(cidr: string) {
+    const target = range(cidr);
+    if (!target || !enabled) return false;
+    const contains = (r: NonNullable<ReturnType<typeof range>>) => r.start <= target.start && target.end <= r.end;
+    return allow.some(contains) && attached.some(r => !!r && contains(r))
+      && !denied.some(r => r.start <= target.end && target.start <= r.end);
+  }
+  return {
+    permits,
+    address: (ip: string) => isIPv4(ip) && permits(ip + "/32"),
+    // Collectors without per-address controls must never run on a partial grant.
+    allAttached: interfaces.length > 0 && interfaces.every(item => {
+      const cidr = item.netmask && subnetCidrForIp(item.ip, item.netmask);
+      return !!cidr && !!scope.discoveryInterfaces?.includes(item.name) && permits(cidr);
+    }),
+  };
+}

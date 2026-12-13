@@ -126,3 +126,5 @@ Only an Owner can use `/api/settings/backups`. GET returns the current policy, v
 Use a whole interval of 1–168 hours. To stop future runs, send the current version and `{"enabled":false}` as the policy. Running jobs finish normally. The API accepts no paths or private key material.
 
 Approval decisions return a server-generated `X-Request-Id` even on errors. Use it to correlate browser failures with the decision audit record, queued job and playbook evidence. After a server error refresh the run before trying again. The decision may already be durable.
+
+Runtime discovery settings include `discoveryAllow` and `discoveryExclude` arrays of canonical IPv4 CIDRs plus `discoveryInterfaces` containing interface names visible to the server. Enabling requires an allowed network and interface. Each list accepts up to 128 entries. No new network is contacted by saving settings. Existing work can continue while queued work checks the current scope.

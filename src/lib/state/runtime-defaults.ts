@@ -14,6 +14,7 @@ export const defaultRuntimeSettings = (): RuntimeSettings => ({
   chatImageRetentionDays: 30,
   startWorkersOnBoot: false,
   discoveryEnabled: false,
+  discoveryAllow: [], discoveryExclude: [], discoveryInterfaces: [],
   enableMdnsDiscovery: true,
   enableSsdpDiscovery: true,
   enableSnmpProbe: true,

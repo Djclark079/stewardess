@@ -1454,6 +1454,9 @@ export interface RuntimeSettings {
   chatImageRetentionDays: number;
   startWorkersOnBoot: boolean;
   discoveryEnabled: boolean;
+  discoveryAllow?: string[];
+  discoveryExclude?: string[];
+  discoveryInterfaces?: string[];
   enableMdnsDiscovery: boolean;
   enableSsdpDiscovery: boolean;
   enableSnmpProbe: boolean;
