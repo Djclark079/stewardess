@@ -1,3 +1,4 @@
+import { desktopScope } from "@/lib/remote-desktop/credential-scope";
 import { isIPv4 } from "node:net";
 import { randomUUID } from "node:crypto";
 import {
@@ -109,6 +110,7 @@ function bindHttpOrigin(device: { ip: string; siteId?: string }, scope: Record<s
 }
 
 function scopeIdentityKey(protocol: string, scope?: Record<string, unknown>): string {
+  if (protocol === "rdp" || protocol === "vnc") return JSON.stringify([scope?.siteId, scope?.origin]);
   if (protocol !== "http-api") {
     return "";
   }
@@ -157,6 +159,9 @@ export async function storeDeviceCredential(input: StoreDeviceCredentialInput): 
   }
   const scopeJson = mergeCredentialScope(protocol, undefined, input.scopeJson);
   if (protocol === "http-api") bindHttpOrigin(device, scopeJson);
+  if (protocol === "rdp" || protocol === "vnc") {
+    Object.assign(scopeJson, desktopScope(device, protocol, scopeJson.desktopPort));
+  }
   const accountLabel = input.accountLabel?.trim() || undefined;
   if (protocol === "http-api" && requiresHttpApiAccountLabel(scopeJson) && !accountLabel) {
     throw new Error("HTTP Basic credentials require an accountLabel username.");
@@ -310,7 +315,14 @@ export async function updateDeviceCredential(input: UpdateDeviceCredentialInput)
     if (input.secret === undefined && (existing.protocol !== nextProtocol || existing.scopeJson.origin !== nextScope.origin
       || existing.scopeJson.siteId !== nextScope.siteId)) throw Error("Re-enter the secret to authorize this HTTPS origin");
   }
-  if (existing.protocol === "http-api" && nextProtocol !== existing.protocol && input.secret === undefined) {
+  if (nextProtocol === "rdp" || nextProtocol === "vnc") {
+    Object.assign(nextScope, desktopScope(device, nextProtocol, nextScope.desktopPort));
+    if (input.secret === undefined && (existing.scopeJson.origin !== nextScope.origin
+      || existing.scopeJson.siteId !== nextScope.siteId || existing.accountLabel !== nextAccountLabel)) {
+      throw Error("Re-enter the secret to authorize this desktop target");
+    }
+  }
+  if (nextProtocol !== existing.protocol && input.secret === undefined) {
     throw Error("Re-enter the secret to change protocol");
   }
   if (nextProtocol === "http-api" && requiresHttpApiAccountLabel(nextScope) && !nextAccountLabel) {

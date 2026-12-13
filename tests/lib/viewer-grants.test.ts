@@ -53,3 +53,23 @@ it("consumes the exact bridge query once and checks the current lease before acc
   tickets.issue(query, { ...claims, exp: now + 60000 }, now);
   expect(tickets.consume("/?" + query, () => ({ ...lease, expiresAt: new Date(now + 60000).toISOString() }), now + 30000)).toBe(false);
 });
+
+import { desktopScope, matchesDesktopCredential } from "@/lib/remote-desktop/credential-scope";
+import type { DeviceCredential } from "@/lib/state/types";
+
+it("binds desktop credentials to the enrolled site, device, protocol, address and port", () => {
+  const device = { id: "fixture", ip: "192.0.2.1" };
+  const scopeJson = desktopScope(device, "rdp", undefined);
+  const credential: DeviceCredential = { deviceId: device.id, protocol: "rdp", scopeJson, status: "provided",
+    id: "test", vaultSecretRef: "fixture", createdAt: "now", updatedAt: "now" };
+  expect(matchesDesktopCredential(credential, device, "rdp", 3389)).toBe(true);
+  expect(matchesDesktopCredential(credential, device, "rdp", 3390)).toBe(false);
+  expect(matchesDesktopCredential(credential, device, "vnc", 3389)).toBe(false);
+  for (const patch of [{ id: "other" }, { siteId: "other" }, { ip: "192.0.2.2" }]) {
+    expect(matchesDesktopCredential(credential, { ...device, ...patch }, "rdp", 3389)).toBe(false);
+  }
+  for (const patch of [{ scopeJson: {} }, { status: "invalid" }, { status: "pending" }]) {
+    expect(matchesDesktopCredential({ ...credential, ...patch } as DeviceCredential, device, "rdp", 3389)).toBe(false);
+  }
+  expect(() => desktopScope(device, "vnc", -1)).toThrow();
+});

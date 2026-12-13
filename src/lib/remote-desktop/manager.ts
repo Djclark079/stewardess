@@ -1,3 +1,4 @@
+import { matchesDesktopCredential } from "./credential-scope";
 import { isLocalDevice } from "@/lib/state/site";
 import { BridgeTickets } from "./bridge-tickets";
 import { requireViewerLease } from "./grants";
@@ -188,7 +189,7 @@ function readRemoteDesktopSessionConfig(session: ProtocolSessionRecord): RemoteD
     width: clampInt(raw.width, 640, 4096, DEFAULT_WIDTH),
     height: clampInt(raw.height, 480, 4096, DEFAULT_HEIGHT),
     dpi: clampInt(raw.dpi, 72, 300, DEFAULT_DPI),
-    ignoreCertificateErrors: raw.ignoreCertificateErrors !== false,
+    ignoreCertificateErrors: false,
     colorDepth: clampInt(raw.colorDepth, 8, 32, DEFAULT_COLOR_DEPTH),
     readOnlyDefault: raw.readOnlyDefault === true,
     liveConnectionId: typeof raw.liveConnectionId === "string" && raw.liveConnectionId.trim().length > 0
@@ -309,22 +310,14 @@ async function resolveGuacdHost(): Promise<string> {
   );
 }
 
-function selectCredential(deviceId: string, protocol: RemoteDesktopProtocol, credentialId?: string): DeviceCredential | undefined {
-  const candidates = stateStore.getDeviceCredentials(deviceId)
-    .filter((credential) => normalizeCredentialProtocol(credential.protocol) === protocol);
-  if (credentialId) {
-    return candidates.find((credential) => credential.id === credentialId);
-  }
-
-  const priority = ["validated", "provided", "invalid", "pending"] as const;
-  return [...candidates].sort((left, right) => {
-    const leftPriority = priority.indexOf(left.status as (typeof priority)[number]);
-    const rightPriority = priority.indexOf(right.status as (typeof priority)[number]);
-    if (leftPriority !== rightPriority) {
-      return (leftPriority === -1 ? 99 : leftPriority) - (rightPriority === -1 ? 99 : rightPriority);
-    }
-    return right.updatedAt.localeCompare(left.updatedAt);
-  })[0];
+function selectCredential(device: Device, protocol: RemoteDesktopProtocol, port: number, credentialId?: string): DeviceCredential | undefined {
+  const candidates = stateStore.getDeviceCredentials(device.id)
+    .filter(credential => normalizeCredentialProtocol(credential.protocol) === protocol);
+  const eligible = candidates.filter(credential => matchesDesktopCredential(credential, device, protocol, port));
+  if (credentialId) return eligible.find(credential => credential.id === credentialId);
+  if (candidates.length && !eligible.length) throw Error("Re-enter the desktop credential for this target.");
+  return eligible.sort((a, b) => Number(b.status === "validated") - Number(a.status === "validated")
+    || b.updatedAt.localeCompare(a.updatedAt))[0];
 }
 
 function resolveProtocolForDevice(device: Device, requested?: RemoteDesktopProtocol): RemoteDesktopProtocol {
@@ -473,7 +466,7 @@ function buildRdpConnectionSettings(args: {
     height: args.config.height,
     dpi: args.config.dpi,
     timezone: stateStore.getSystemSettings().timezone,
-    security: "any",
+    security: "nla",
     "ignore-cert": args.config.ignoreCertificateErrors,
     "enable-wallpaper": false,
     "enable-theming": false,
@@ -516,11 +509,15 @@ async function buildBridgeToken(args: {
 }): Promise<{ token: string; join: boolean }> {
   const session = args.session;
   const config = readRemoteDesktopSessionConfig(session);
+  const device = stateStore.getDeviceById(session.deviceId);
+  const protocol = normalizeRemoteDesktopProtocol(session.protocol);
+  if (!device || !isLocalDevice(device) || config.host !== device.ip || !protocol) throw Error("Desktop target changed");
   const credential = config.credentialId
-    ? stateStore.getDeviceCredentialById(config.credentialId)
-    : undefined;
+    ? selectCredential(device, protocol, config.port, config.credentialId) : undefined;
+  if (config.credentialId && !credential) throw Error("Desktop credential no longer available");
   const secret = credential ? await vault.getSecret(credential.vaultSecretRef) : undefined;
-  const username = config.accountLabel ?? credential?.accountLabel ?? undefined;
+  if (credential && !secret) throw Error("Desktop credential unavailable");
+  const username = credential?.accountLabel;
   const readOnly = args.claims.mode === "observe" || config.readOnlyDefault;
   const join = typeof config.liveConnectionId === "string"
     && config.liveConnectionId.length > 0
@@ -558,13 +555,14 @@ async function buildBridgeToken(args: {
 function upsertRemoteDesktopSession(args: OpenSessionArgs): ProtocolSessionRecord {
   if (!isLocalDevice(args.device)) throw Error("Remote site viewer unavailable");
   const protocol = resolveProtocolForDevice(args.device, args.protocol);
-  const credential = selectCredential(args.device.id, protocol, args.credentialId);
+  if (args.host && args.host !== args.device.ip) throw Error("Desktop target changed");
+  const port = clampInt(args.port, 1, 65535, defaultPort(protocol));
+  const credential = selectCredential(args.device, protocol, port, args.credentialId);
   if (args.credentialId && !credential) {
     throw new Error(`Stored ${protocol.toUpperCase()} credential ${args.credentialId} is not available for ${args.device.name}.`);
   }
 
   const host = typeof args.host === "string" && args.host.trim().length > 0 ? args.host.trim() : args.device.ip;
-  const port = clampInt(args.port, 1, 65535, defaultPort(protocol));
   const sessionId = args.sessionId ?? buildSessionId({
     deviceId: args.device.id,
     protocol,
@@ -583,7 +581,7 @@ function upsertRemoteDesktopSession(args: OpenSessionArgs): ProtocolSessionRecor
     width: clampInt(args.width, 640, 4096, existingConfig?.width ?? DEFAULT_WIDTH),
     height: clampInt(args.height, 480, 4096, existingConfig?.height ?? DEFAULT_HEIGHT),
     dpi: clampInt(args.dpi, 72, 300, existingConfig?.dpi ?? DEFAULT_DPI),
-    ignoreCertificateErrors: existingConfig?.ignoreCertificateErrors ?? true,
+    ignoreCertificateErrors: false,
     colorDepth: existingConfig?.colorDepth ?? DEFAULT_COLOR_DEPTH,
     readOnlyDefault: existingConfig?.readOnlyDefault ?? false,
     liveConnectionId: existingConfig?.liveConnectionId,
