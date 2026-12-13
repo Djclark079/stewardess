@@ -46,6 +46,10 @@ jobs:
       - name: Test
         run: npm run test
 
+      - name: Replay one day of synthetic monitoring before public releases
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, '[public-amd64] ')
+        run: npx --no-install vitest run tests/lib/fleet-replay.test.ts --config vitest.fleet.mts --reporter=verbose --silent=false
+
       - name: Build
         run: npm run build
 
@@ -117,7 +121,9 @@ jobs:
           ref="$IMAGE@$DIGEST"
           docker pull --platform linux/amd64 "$ref"
           sh tests/docker/browser-smoke.sh "$ref"
+          sh tests/docker/browser-smoke.sh "$ref" https
           sh tests/docker/worker-smoke.sh "$ref"
+          sh tests/docker/backup-smoke.sh "$ref"
           cosign sign --yes "$ref"
           cosign verify --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com "$ref" >/dev/null
@@ -160,7 +166,9 @@ jobs:
           ref="$IMAGE:sha-$GITHUB_SHA"
           sh tests/docker/release-image.sh "$ref"
           sh tests/docker/browser-smoke.sh "$ref"
+          sh tests/docker/browser-smoke.sh "$ref" https
           sh tests/docker/worker-smoke.sh "$ref"
+          sh tests/docker/backup-smoke.sh "$ref"
           npm sbom --package-lock-only --omit=dev --sbom-format=spdx > "$RUNNER_TEMP/packages.json"
       - name: Publish, sign and verify the tested digest
         env:

@@ -141,3 +141,9 @@ Prioritize the remaining P0 authorization, recovery and evidence gaps, then P1 h
 P4.3 begins with [delegated site inventory](../api.md#delegated-site-inventory). Two SQLite sites with overlapping device addresses exercise role projections, global endpoint denial, token expiry, site deletion and revocation. No delegated writes, site-level vaults, partition recovery or cross-site worker isolation are claimed. Global identities retain installation-wide access.
 
 P2.4 updates the UI, package identity, local image and MIT attribution. The P2.1 private review job requires a private repository, a verified existing private package and a marked push and verifies a Linux AMD64 digest. Local workflow syntax checks do not establish that the hosted job or registry verification succeeded.
+
+## December 12, 2026 · Monitoring replay and release checks
+
+At 5b6a616 the extended SQLite replay processed 200 synthetic devices for 1,440 simulated minutes. Two outages per device yielded 400 notifications through a mock transport, including a database reopen and a backward clock step. Routing and persistence per round took 32.6 ms at p95 and 124.9 ms maximum on the local Apple Silicon development machine with Node 22.24. This excludes notification delivery and device collection. The test ran for 43 seconds and does not measure sustained production uptime or discovery freshness.
+
+Public release validation now runs the extended replay. The exact release image must also pass HTTPS chat and disposable backup recovery before registry login. The hosted validation job for 9704bd7 passed the HTTPS proxy and recovery checks on Linux AMD64.
