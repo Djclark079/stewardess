@@ -1,3 +1,4 @@
+import { isLocalDevice } from "@/lib/state/site";
 import { discoveryAuthorization } from "./authorization";
 import { getLocalIpv4Interfaces } from "./local";
 import { candidateToDevice } from "@/lib/discovery/classify";
@@ -126,7 +127,7 @@ const normalizeEnrichedDevice = (previous: Device, candidate: DiscoveryCandidate
 const eligibleDevicesForEnrichment = (devices: Device[]): Device[] => {
   const nowMs = Date.now();
   return devices.filter((device) => {
-    if (!device.ip || device.status === "offline") {
+    if (!isLocalDevice(device) || !device.ip || device.status === "offline") {
       return false;
     }
     const lastSeenAtMs = Date.parse(device.lastSeenAt);
@@ -429,7 +430,7 @@ export const executeDiscoveryEnrichmentJob = async (
   const previousDevices = requestedIds
     .map((deviceId) => stateStore.getDeviceById(deviceId))
     .filter((device): device is Device => Boolean(device))
-    .filter(device => scope.address(device.ip));
+    .filter(device => isLocalDevice(device) && scope.address(device.ip));
   if (previousDevices.length === 0) {
     return {
       summary: `Discovery enrichment ${payload.phase} skipped: target devices no longer exist.`,

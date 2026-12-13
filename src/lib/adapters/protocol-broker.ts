@@ -1,3 +1,4 @@
+import { isLocalDevice } from "@/lib/state/site";
 import net from "node:net";
 import { interpolateOperationValue } from "@/lib/adapters/execution-template";
 import {
@@ -2884,6 +2885,10 @@ export async function executeBrokerOperation(
   params: Record<string, string>,
   context: BrokerExecutionContext,
 ): Promise<BrokerExecutionResult> {
+  if (!isLocalDevice(device)) {
+    return brokerResult({ status: "blocked", phase: "blocked", proof: "none",
+      summary: "No authorized remote site route", output: "" });
+  }
   if (!operation.brokerRequest) {
     return brokerResult({
       handled: false,

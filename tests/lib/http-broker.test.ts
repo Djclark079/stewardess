@@ -69,3 +69,11 @@ it.each(["ssh", "winrm", "powershell-ssh"])("withholds invalid %s credentials be
   expect(result.ok).toBe(false);
   expect(mock.read).not.toHaveBeenCalled();
 });
+
+it("rejects remote-site inventory before selecting a credential or starting a transport", async () => {
+  const result = await executeBrokerOperation({ id: "fixture" } as OperationSpec,
+    { id: "d", siteId: "remote", ip: "192.0.2.10" } as Device, {}, { actor: "user" });
+  expect(result).toMatchObject({ ok: false, handled: true, phase: "blocked" });
+  expect(mock.credentials).not.toHaveBeenCalled();
+  expect(mock.request).not.toHaveBeenCalled();
+});

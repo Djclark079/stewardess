@@ -1,3 +1,4 @@
+import { isLocalDevice } from "@/lib/state/site";
 import { randomUUID } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
@@ -60,7 +61,7 @@ export async function POST(request: NextRequest) {
   }
 
   const state = await stateStore.getState();
-  const existing = state.devices.find((item) => item.ip === payload.data.ip);
+  const existing = state.devices.find((item) => isLocalDevice(item) && item.ip === payload.data.ip);
   const now = new Date().toISOString();
 
   const device = {

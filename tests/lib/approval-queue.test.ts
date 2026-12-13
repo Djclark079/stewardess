@@ -79,7 +79,8 @@ it("preserves device policy across stale observations and invalidates approvals 
   const other = { ...device, id: "env", ip: "192.0.2.2", siteId: "west" };
   const saved = await stateStore.upsertDevice(other, { environmentLabel: "dev", autonomyTier: 2 });
   expect(saved.environmentLabel).toBe("dev");
-  const refreshed = await stateStore.upsertDevice({ ...other, siteId: undefined, name: "Observed" });
+  await expect(stateStore.upsertDevice({ ...other, siteId: undefined, name: "Unscoped" })).rejects.toThrow(/different site/);
+  const refreshed = await stateStore.upsertDevice({ ...other, name: "Observed" });
   expect(refreshed).toMatchObject({ environmentLabel: "dev", autonomyTier: 2, siteId: "west", name: "Observed" });
   expect(stateStore.getDeviceById(other.id)).toMatchObject({ environmentLabel: "dev", autonomyTier: 2 });
   expect(approvalScope(run, device)).not.toBe(approvalScope(run, { ...device, environmentLabel: "dev" }));

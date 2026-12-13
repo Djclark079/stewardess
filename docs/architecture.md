@@ -133,3 +133,5 @@ Until those checks pass, site credentials remain limited to inventory. Use the [
 ### Address families and overlapping networks
 
 The optional site inventory address table references a device by both site and device ID. Each network label identifies an address space within that site. Operators can associate multiple IPv4 and IPv6 inventory addresses with one stable ID without merging other devices by address. Schema setup creates an empty table on existing installations. No automatic inference from prior addresses occurs. Overlay transport selection, active IPv6 discovery and management over annotated addresses remain outside this inventory API.
+
+Local discovery reconciles addresses, MACs and missing devices only in the default site. Stored device updates must match the existing site. A missing site on input means the local site and cannot overwrite a remote row. The execution kernel, protocol broker and remote desktop manager reject nonlocal devices. This is a local routing safeguard. A remote execution route and site-level credential delegation still require isolation review.

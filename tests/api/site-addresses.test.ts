@@ -1,3 +1,4 @@
+import { stateStore } from "@/lib/state/store";
 import { afterAll, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { getDb, getAuditDb, applyStateSchemaAndMigrations } from "@/lib/state/db";
@@ -27,6 +28,9 @@ it("binds dual-stack inventory to stable site, network and device identities", a
     const req = new NextRequest("https://test.invalid/api/sites/" + id + "/addresses", { method, body: JSON.stringify(body) });
     return (method === "GET" ? GET : method === "POST" ? POST : DELETE)(req, { params: Promise.resolve({ id }) });
   }
+  const first = stateStore.getDeviceById("a")!;
+  await expect(stateStore.upsertDevice({ ...first, siteId: "b", name: "Changed" })).rejects.toThrow(/different site/);
+  expect(stateStore.getDeviceById("a")?.name).toBe("A");
   const data = { deviceId: "a", network: "overlay", address: "2001:0db8::1" };
   role = "Admin";
   expect((await call("a", "POST", data)).status).toBe(404);

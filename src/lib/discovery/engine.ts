@@ -1,3 +1,4 @@
+import { isLocalDevice } from "@/lib/state/site";
 import { discoveryAuthorization, validScope } from "./authorization";
 import { collectActiveCandidates } from "@/lib/discovery/active";
 import { mergeDiscoveryCandidates } from "@/lib/discovery/classify";
@@ -1117,7 +1118,7 @@ export const runDiscovery = async (options: DiscoveryRunOptions = {}): Promise<D
 
   const allCandidates = [...passive, ...multicastCandidates, ...active, ...adapterCandidates];
   const state = await stateStore.getState();
-  let merged = hydrateCandidatesFromDevices(mergeDiscoveryCandidates(allCandidates), state.devices);
+  let merged = hydrateCandidatesFromDevices(mergeDiscoveryCandidates(allCandidates), state.devices.filter(isLocalDevice));
 
   // Passive packet intelligence (Wireshark-style metadata via tshark)
   if (authorization.allAttached && settings.enablePacketIntel) {

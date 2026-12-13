@@ -1,3 +1,4 @@
+import { isLocalDevice } from "@/lib/state/site";
 import { BridgeTickets } from "./bridge-tickets";
 import { requireViewerLease } from "./grants";
 import {
@@ -555,6 +556,7 @@ async function buildBridgeToken(args: {
 }
 
 function upsertRemoteDesktopSession(args: OpenSessionArgs): ProtocolSessionRecord {
+  if (!isLocalDevice(args.device)) throw Error("Remote site viewer unavailable");
   const protocol = resolveProtocolForDevice(args.device, args.protocol);
   const credential = selectCredential(args.device.id, protocol, args.credentialId);
   if (args.credentialId && !credential) {
@@ -817,7 +819,7 @@ export const remoteDesktopManager = {
 
     await ensureBridgeRuntime();
     const device = stateStore.getDeviceById(session.deviceId);
-    if (!device) {
+    if (!device || !isLocalDevice(device)) {
       throw new Error("Device for this remote desktop session is no longer available.");
     }
 

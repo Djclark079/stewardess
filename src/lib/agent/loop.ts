@@ -1,3 +1,4 @@
+import { isLocalDevice } from "@/lib/state/site";
 import { WorkerDrain } from "@/lib/agent/drain";
 import { randomUUID } from "node:crypto";
 import { failureCategory, workerLog } from "./worker-log";
@@ -907,9 +908,10 @@ const discoverPhase = async (
   const state = await stateStore.getState();
 
   // Build lookup maps: primary IP, secondary IPs, and MAC -> device
-  const existingByIp = new Map(state.devices.map((device) => [device.ip, device]));
+  const localDevices = state.devices.filter(isLocalDevice);
+  const existingByIp = new Map(localDevices.map((device) => [device.ip, device]));
   const existingByMac = new Map<string, Device>();
-  for (const device of state.devices) {
+  for (const device of localDevices) {
     if (device.mac) {
       existingByMac.set(device.mac.toLowerCase(), device);
     }
@@ -1014,7 +1016,7 @@ const discoverPhase = async (
 
       // Absence outside the current grant is not evidence of a missing device.
       const addresses = [device.ip, ...(device.secondaryIps ?? [])];
-      if (!addresses.every(scope.address)) {
+      if (!isLocalDevice(device) || !addresses.every(scope.address)) {
         nextDevices.push(device);
         continue;
       }
@@ -1141,7 +1143,7 @@ const discoverPhase = async (
   return {
     discovered,
     updatedDevices: updated,
-    devices: nextState.devices,
+    devices: nextState.devices.filter(isLocalDevice),
     deepScan: snapshot.scanMode === "deep",
     scanMode: snapshot.scanMode,
     activeTargets: snapshot.activeTargets,

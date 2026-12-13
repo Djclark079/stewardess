@@ -2051,6 +2051,7 @@ class StateStore {
           lastSeenAt = excluded.lastSeenAt,
           lastChangedAt = excluded.lastChangedAt,
           metadata = excluded.metadata
+        WHERE devices.siteId = excluded.siteId
         RETURNING *
       `).get({
         newTier: policy.autonomyTier ?? null, newEnvironment: policy.environmentLabel ?? null,
@@ -2065,6 +2066,7 @@ class StateStore {
         lastSeenAt: device.lastSeenAt, lastChangedAt: device.lastChangedAt,
         metadata: JSON.stringify(device.metadata),
       });
+      if (!saved) throw Error("Cannot update a device assigned to a different site");
       return deviceFromRow(saved as Record<string, unknown>);
     });
   }
