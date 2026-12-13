@@ -105,3 +105,9 @@ Use dedicated site grants for limited inventory access. Existing user and servic
 Reissue pending or waiting manual approvals from older releases. Version 3 binds the decision to the request, approver, deadline, site, device, environment, tier, policy inputs and ordered operations. Changes to these fields invalidate manual approval. The digest detects changes against the stored decision and does not protect against an administrator rewriting the database.
 
 The worker checks current operator authority, policy and deadline at dispatch and resume. Token replacement, account disablement, role loss and disabled authentication methods can invalidate queued work. The last fifth of the review window allows one reminder without extending the deadline. Missing or malformed deadlines expire. Reviewing an interrupted run must include checking device state before requesting a replacement.
+
+### OIDC sign-in
+
+Configure the exact HTTPS issuer string from your provider, including any trailing slash. Discovery and code exchange reject redirects. The issuer must advertise HTTPS endpoints and return signed ID tokens with an expiration, issue time, subject and nonce. Multiple audiences require an authorized party matching the client ID.
+
+Complete sign-in within ten minutes in the same browser and on the same application origin. Starting another sign-in replaces the browser proof. Restart sign-in after an upgrade or changes to provider settings. Callback failures use fixed error codes to keep provider responses out of browser history.

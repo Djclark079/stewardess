@@ -397,6 +397,7 @@ export function createOidcState(input: {
   expiresAt: string;
 }): void {
   const db = getDb();
+  db.prepare("DELETE FROM auth_oidc_states WHERE expiresAt <= ?").run(new Date().toISOString());
   db.prepare(`
     INSERT INTO auth_oidc_states (id, codeVerifier, nonce, redirectUri, createdAt, expiresAt)
     VALUES (?, ?, ?, ?, ?, ?)
@@ -420,9 +421,8 @@ export function consumeOidcState(id: string): {
 } | null {
   const db = getDb();
   const row = db.prepare(`
-    SELECT id, codeVerifier, nonce, redirectUri, createdAt, expiresAt
-    FROM auth_oidc_states
-    WHERE id = ?
+    DELETE FROM auth_oidc_states WHERE id = ?
+    RETURNING id, codeVerifier, nonce, redirectUri, createdAt, expiresAt
   `).get(id) as {
     id: string;
     codeVerifier: string;
@@ -432,11 +432,7 @@ export function consumeOidcState(id: string): {
     expiresAt: string;
   } | undefined;
 
-  db.prepare("DELETE FROM auth_oidc_states WHERE id = ?").run(id);
-
   if (!row) return null;
-  if (Date.parse(row.expiresAt) <= Date.now()) {
-    return null;
-  }
+  if (!(Date.parse(row.expiresAt) > Date.now())) return null;
   return row;
 }
