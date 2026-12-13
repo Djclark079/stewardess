@@ -1,8 +1,22 @@
 # Stewardess implementation status
 
+## December 12, 2026 · AMD64 review candidate
+
+This section supersedes earlier snapshots below. The review branch through df8e21e passed TypeScript, lint and 248 local tests. Release validation uses synthetic fixtures. The review image is intended for isolated evaluation. No ARM image is requested.
+
+| Priority | Changes since d47ac76 | Evidence still needed |
+| --- | --- | --- |
+| P0 | Expiring service tokens, OIDC browser binding, LDAPS validation, staged directory credentials, audit filtering, viewer lease checks and opt-in encrypted backup scheduling. | Independent legacy migration fixtures, complete egress and evidence review, advisory disposition and recovery under sustained writes. |
+| P1 | Graceful worker draining, durable operation receipts, current authority checks, phase-aware rollback and quarantine of uncertain service recovery. | Interrupted live provider streams, complex crash recovery and independent device readback. |
+| P2 | Same-origin viewer proxy setting, HTTPS browser and SSE rehearsal, approval tracing, passive provider observations, backup status and a pinned baseline for rollback. | Full viewer WebSocket rehearsal, release-wide software inventory, provenance and image scan, logging controls and target-host rollout. |
+| P3 | Explicit network grants, exclusion preview, guarded aging, service response checks and a simulated day of fleet replay. | Cancellation during transport, representative network modes, protocol fixtures with approved disposable targets and a sustained soak. |
+| P4 | Ed25519 validation and revocation-aware manifest reads, site-scoped dual-stack inventory annotations, audited delegated inventory and summary reads. | Isolated executable extensions, overlay transport and reviewed site boundaries for workers, credentials and partition recovery. |
+
+Backups remain disabled on fresh installs. The disposable recovery exercise uses generated keys and temporary storage. The operator-held recovery key and the vault wrapping key must be protected independently before enabling a real schedule. The [operator guide](../operator-guide.md) and [API guide](../api.md) describe current behavior.
+
 ## December 12, 2026 · Authorization, recovery and monitoring
 
-The review branch has 189 passing tests across 52 files on Node 22.24, with TypeScript and lint clean. These checks use synthetic inputs.
+The earlier baseline had 189 passing tests across 52 files on Node 22.24, with TypeScript and lint clean. These checks use synthetic inputs.
 
 | Work | Implemented and exercised | Remaining limits |
 | --- | --- | --- |
@@ -132,7 +146,7 @@ sh tests/docker/browser-smoke.sh stewardess:local
 
 The GitHub workflow includes this check. No hosted run was initiated.
 
-## Remaining roadmap
+## Earlier roadmap snapshot
 
 Prioritize the remaining P0 authorization, recovery and evidence gaps, then P1 handover, crash reconciliation, provider capability profiles and interrupted chat delivery. P2 still needs signed release artifacts, proxy and viewer verification, rollback exercises, public branding and broader diagnostics. P3 adapter certification and sustained monitoring benchmarks and P4 extension isolation, IPv6 and multi-site tenancy remain future work. No release was published.
 
