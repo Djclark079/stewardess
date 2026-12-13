@@ -113,3 +113,17 @@ it("measures lateness from the scheduled time and reads leases without deleting 
   expect(health.leases.some(lease => lease.name === "expired-fixture")).toBe(false);
   expect(stateStore.getRuntimeLease("expired-fixture")).not.toBeNull();
 });
+
+it("respects lease TTL across process namespaces and fences the old holder", () => {
+  vi.useFakeTimers();
+  try {
+    const name = "fixture.leader";
+    const claim = (id: string) => stateStore.tryAcquireRuntimeLease(name, id, 5000, { pid: 99999999 }).acquired;
+    expect(claim("old")).toBe(true);
+    expect(claim("new")).toBe(false);
+    vi.advanceTimersByTime(5000);
+    expect(claim("new")).toBe(true);
+    expect(stateStore.releaseRuntimeLease(name, "old")).toBe(false);
+    expect(stateStore.getRuntimeLease(name)?.holder).toBe("new");
+  } finally { vi.useRealTimers(); }
+});

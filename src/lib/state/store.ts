@@ -2621,13 +2621,10 @@ class StateStore {
           WHERE name = ?
           LIMIT 1
         `).get(name) as Record<string, unknown> | undefined;
-          const existing = row ? runtimeLeaseFromRow(row) : null;
-          const nowMs = Date.now();
-          const existingPidRaw = Number(existing?.metadataJson.pid);
-        const existingHolderAlive = !Number.isFinite(existingPidRaw) || processExists(existingPidRaw);
-        const expired = !existing || Number.isNaN(Date.parse(existing.expiresAt))
-          || Date.parse(existing.expiresAt) <= nowMs
-          || !existingHolderAlive;
+        const existing = row ? runtimeLeaseFromRow(row) : null;
+        const nowMs = Date.now();
+        // Local PIDs cannot establish liveness in a different container.
+        const expired = !existing || !(Date.parse(existing.expiresAt) > nowMs);
 
         if (!existing || existing.holder === holder || expired) {
           const updatedAt = new Date(nowMs).toISOString();

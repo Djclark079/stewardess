@@ -1,3 +1,4 @@
+import { WorkerDrain } from "@/lib/agent/drain";
 import { randomUUID } from "node:crypto";
 import { runDiscovery } from "@/lib/discovery/engine";
 import { candidateToDevice } from "@/lib/discovery/classify";
@@ -1889,6 +1890,7 @@ let leadershipHandle: NodeJS.Timeout | undefined;
 let currentLeadershipRefreshMs: number | undefined;
 let leaderActive = false;
 let stopping = false;
+const drain = new WorkerDrain();
 
 function holdsLeadership(): boolean {
   if (!leaderActive || stopping) return false;
@@ -2508,11 +2510,12 @@ const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => {
 
 const launchBackgroundLane = (
   lane: string,
-  runner: () => Promise<void>,
+  runner: () => Promise<unknown>,
 ): void => {
-  void runner().catch((error) => {
-    reportBackgroundLaneFailure(lane, error);
-  });
+  if (!holdsLeadership()) return;
+  drain.start(lane, async () => {
+    if (holdsLeadership()) await runner();
+  }, reportBackgroundLaneFailure);
 };
 
 const processDiscoveryEnrichmentJobs = async (limit = 4): Promise<void> => {
@@ -2524,7 +2527,7 @@ const processDiscoveryEnrichmentJobs = async (limit = 4): Promise<void> => {
   try {
     const runtimeSettings = stateStore.getRuntimeSettings();
     let processed = 0;
-    while (processed < limit) {
+    while (processed < limit && holdsLeadership() && stateStore.getRuntimeSettings().discoveryEnabled) {
       const [job] = stateStore.claimDurableJobs(1, {
         kinds: Array.from(DISCOVERY_JOB_KINDS),
       });
@@ -2572,12 +2575,10 @@ const processRuntimeJobs = async (limit = 4): Promise<void> => {
   runtimeWorkerRunning = true;
   try {
     const runtimeSettings = stateStore.getRuntimeSettings();
-    const jobs = stateStore.claimDurableJobs(limit, {
-      kinds: Array.from(RUNTIME_JOB_KINDS),
-    });
     let agentWakeProcessed = false;
-
-    for (const [index, job] of jobs.entries()) {
+    for (let index = 0; index < limit && holdsLeadership(); index++) {
+      const [job] = stateStore.claimDurableJobs(1, { kinds: Array.from(RUNTIME_JOB_KINDS) });
+      if (!job) break;
       if (!stateStore.ownsDurableJob(job)) continue;
       try {
         if (job.kind === MONITOR_EXECUTE_JOB_KIND) {
@@ -2603,7 +2604,7 @@ const processRuntimeJobs = async (limit = 4): Promise<void> => {
           Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts)),
         );
       }
-      if (index < jobs.length - 1) {
+      if (index < limit - 1) {
         await yieldToEventLoop();
       }
     }
@@ -2619,7 +2620,7 @@ const processMissionAutonomyJobsSafely = async (limit = 4): Promise<void> => {
 
   autonomyWorkerRunning = true;
   try {
-    await processMissionAutonomyJobs(limit);
+    await processMissionAutonomyJobs(limit, holdsLeadership);
   } finally {
     autonomyWorkerRunning = false;
   }
@@ -2648,7 +2649,7 @@ const runControlPlaneTick = async (): Promise<void> => {
       kinds: Array.from(RUNTIME_JOB_KINDS),
     });
     stateStore.requeueStaleDurableJobs(runtimeJobStaleMs(settings), {
-      kinds: Array.from(AUTONOMY_JOB_KINDS),
+      kinds: [...AUTONOMY_JOB_KINDS, "notification.deliver"],
     });
 
     const latestScannerRun = stateStore.getLatestScannerRun();
@@ -2716,9 +2717,7 @@ const startLeaderWorkers = (settings: RuntimeSettings, options?: { immediate?: b
     }
     currentCoordinatorIntervalMs = controlIntervalMs;
     coordinatorHandle = setInterval(() => {
-      void runControlPlaneTick().catch((error) => {
-        console.error("Control-plane tick failed", error);
-      });
+      launchBackgroundLane("coordinator", () => runControlPlaneTick());
     }, controlIntervalMs);
   }
 
@@ -2729,19 +2728,11 @@ const startLeaderWorkers = (settings: RuntimeSettings, options?: { immediate?: b
     }
     currentSessionSweepIntervalMs = sessionSweepIntervalMs;
     sessionSweepHandle = setInterval(() => {
-      if (!leaderActive || stopping) return;
-      void protocolSessionManager.sweep().catch((error) => {
-        console.error("Protocol session sweep failed", error);
-      });
-      void webSessionManager.sweep().catch((error) => {
-        console.error("Web session sweep failed", error);
-      });
-      void pollGatewayBindings().catch((error) => {
-        console.error("Gateway polling worker failed", error);
-      });
-      void processNotificationJobs().catch((error) => {
-        console.error("Notification worker failed", error);
-      });
+      if (!holdsLeadership()) return;
+      launchBackgroundLane("protocol sweep", () => protocolSessionManager.sweep());
+      launchBackgroundLane("web sweep", () => webSessionManager.sweep());
+      launchBackgroundLane("gateway", () => pollGatewayBindings());
+      launchBackgroundLane("notification", () => processNotificationJobs(25, holdsLeadership));
       expireStale();
       localToolRuntime.expireStaleApprovals();
     }, sessionSweepIntervalMs);
@@ -2749,18 +2740,12 @@ const startLeaderWorkers = (settings: RuntimeSettings, options?: { immediate?: b
 
   if (options?.immediate) {
     setTimeout(() => {
-      void runControlPlaneTick().catch((error) => {
-        console.error("Control-plane bootstrap failed", error);
-      });
+      launchBackgroundLane("coordinator", () => runControlPlaneTick());
     }, 0);
   }
 
-  void processNotificationJobs().catch((error) => {
-    console.error("Notification worker startup failed", error);
-  });
-  void pollGatewayBindings().catch((error) => {
-    console.error("Gateway polling startup failed", error);
-  });
+  launchBackgroundLane("notification", () => processNotificationJobs(25, holdsLeadership));
+  launchBackgroundLane("gateway", () => pollGatewayBindings());
 };
 
 const stopLeaderWorkers = (): void => {
@@ -2842,6 +2827,7 @@ const refreshLeadership = async (): Promise<void> => {
           ...Array.from(DISCOVERY_JOB_KINDS),
           ...Array.from(RUNTIME_JOB_KINDS),
           ...Array.from(AUTONOMY_JOB_KINDS),
+          "notification.deliver",
         ],
       });
       scheduleLegacyInvestigationQueueCleanup();
@@ -3023,9 +3009,7 @@ export const runStewardCycle = async (
 export const requestScannerCycle = (trigger: "manual" | "interval" = "manual"): void => {
   const settings = stateStore.getRuntimeSettings();
   enqueueScannerJob(trigger, settings);
-  void processScannerJobs().catch((error) => {
-    console.error("Manual scanner request failed", error);
-  });
+  launchBackgroundLane("scanner", () => processScannerJobs());
 };
 
 export const requestRuntimeJobProcessing = (): void => {
@@ -3072,12 +3056,13 @@ export const stopStewardLoop = (): void => {
   }
   leaderActive = false;
   stopLeaderWorkers();
-  void protocolSessionManager.shutdown();
-  // Retain leases until expiry when a batch is still in flight.
-  if (!coordinatorRunning && !scannerCycleRunning && !scannerWorkerRunning && !runtimeWorkerRunning
-    && !discoveryEnrichmentWorkerRunning && !autonomyWorkerRunning) {
-    stateStore.releaseRuntimeLease(LOOP_LEASE_NAME, PROCESS_HOLDER_ID);
-  }
+  void drain.stop(() => protocolSessionManager.shutdown(), 8000).then(drained => {
+    if (drained && !scannerCycleRunning) {
+      stateStore.releaseRuntimeLease(LOOP_LEASE_NAME, PROCESS_HOLDER_ID);
+    } else {
+      console.warn("Shutdown incomplete. Retaining worker lease until expiry.");
+    }
+  }).catch(() => console.error("Worker lease release failed"));
 };
 
 export const isStewardCycleRunning = (): boolean => {

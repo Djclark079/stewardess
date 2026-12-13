@@ -1304,12 +1304,10 @@ export async function queueDueAutonomyJobs(referenceIso = nowIso()): Promise<voi
   }
 }
 
-export async function processAutonomyJobs(limit = 4): Promise<void> {
-  const jobs = stateStore.claimDurableJobs(limit, {
-    kinds: Array.from(AUTONOMY_JOB_KINDS),
-  });
-
-  for (const [index, job] of jobs.entries()) {
+export async function processAutonomyJobs(limit = 4, mayClaim = () => true): Promise<void> {
+  for (let index = 0; index < limit && mayClaim(); index++) {
+    const [job] = stateStore.claimDurableJobs(1, { kinds: Array.from(AUTONOMY_JOB_KINDS) });
+    if (!job) break;
     if (!stateStore.ownsDurableJob(job)) continue;
     try {
       if (job.kind === MISSION_JOB_KIND) {
@@ -1337,7 +1335,7 @@ export async function processAutonomyJobs(limit = 4): Promise<void> {
         Math.min(30 * 60_000, 60_000 * Math.max(1, job.attempts)),
       );
     }
-    if (index < jobs.length - 1) {
+    if (index < limit - 1) {
       await yieldToEventLoop();
     }
   }

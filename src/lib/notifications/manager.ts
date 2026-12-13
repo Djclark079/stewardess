@@ -231,12 +231,15 @@ export async function enqueueNotificationEvent(event: NotificationEventInput): P
   return enqueued;
 }
 
-export async function processNotificationJobs(limit = 25): Promise<NotificationWorkerSummary> {
-  const jobs = stateStore.claimDurableJobs(limit, { kinds: [NOTIFICATION_JOB_KIND] });
+export async function processNotificationJobs(limit = 25, mayClaim = () => true): Promise<NotificationWorkerSummary> {
+  let claimed = 0;
   let delivered = 0;
   let failed = 0;
 
-  for (const job of jobs) {
+  while (claimed < limit && mayClaim()) {
+    const [job] = stateStore.claimDurableJobs(1, { kinds: [NOTIFICATION_JOB_KIND] });
+    if (!job) break;
+    claimed++;
     if (!stateStore.ownsDurableJob(job)) continue;
     const deliveryId = typeof job.payload.deliveryId === "string" ? job.payload.deliveryId : "";
     const channelId = typeof job.payload.channelId === "string" ? job.payload.channelId : "";
@@ -308,7 +311,7 @@ export async function processNotificationJobs(limit = 25): Promise<NotificationW
   }
 
   return {
-    claimed: jobs.length,
+    claimed,
     delivered,
     failed,
   };

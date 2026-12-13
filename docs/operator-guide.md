@@ -240,3 +240,7 @@ Backups default to disabled. Mount a dedicated writable directory at `/backups` 
 After testing recovery with disposable data, an Owner can [enable the schedule](api.md#scheduled-backups). The first attempt runs within a minute when an active Owner exists. The scheduler runs independently of network workers. A source change during encryption invalidates that attempt. Failed attempts retry after 15 minutes. A 30-minute timeout bounds each attempt. A verified status means a trial restore passed using the in-memory archive key. Separately rehearse operator recovery with the private key.
 
 Monitor lastVerified and free space. Timestamps in lastRun are Unix milliseconds. The run ID names the backup directory. Only completed archive subdirectories are recovery candidates. No automatic deletion occurs. Use separate storage retention and immutable copies. A continuously busy source may require a planned offline backup.
+
+### Worker handover
+
+Allow at least ten seconds for normal container shutdown. On SIGTERM or SIGINT the worker stops taking jobs and waits up to eight seconds for active background tasks and protocol cleanup. If time runs out, a successor must wait for the SQLite leadership lease to expire. A process ID from another container does not prove its worker stopped. A hard exit can interrupt external work. Check uncertain results before approving a retry. Notification delivery remains at least once.
