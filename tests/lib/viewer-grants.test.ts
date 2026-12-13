@@ -1,0 +1,29 @@
+import { expect, it } from "vitest";
+import { requireViewerLease, viewerPrincipal } from "@/lib/remote-desktop/grants";
+import { permissionForApiRoute } from "@/lib/auth/rbac";
+import type { ProtocolSessionLease } from "@/lib/state/types";
+import type { AuthContext } from "@/lib/auth/guard";
+
+const now = Date.now();
+const claims = { holder: "user:alice", mode: "command" as const, exp: now + 5000, sessionId: "one", leaseId: "grant" };
+const lease = { holder: claims.holder, mode: claims.mode, id: claims.leaseId, sessionId: "one",
+  status: "active", expiresAt: new Date(now + 10000).toISOString() } as ProtocolSessionLease;
+
+it("requires administrator authority and an authenticated principal", () => {
+  expect(permissionForApiRoute("/api/remote-desktop/sessions/demo/viewer-token", "POST")).toBe("admin");
+  const auth = { authorized: true, role: "Admin", user: { id: "alice" } } as AuthContext;
+  expect(viewerPrincipal(auth)).toBe("user:alice");
+  expect(viewerPrincipal({ ...auth, role: "Operator" })).toBeUndefined();
+  expect(viewerPrincipal({ ...auth, authorized: false })).toBeUndefined();
+  expect(viewerPrincipal({ ...auth, user: undefined, serviceId: "abc" })).toBe("service:abc");
+  expect(requireViewerLease(lease, claims, viewerPrincipal(auth), now)).toBe(lease);
+  expect(() => requireViewerLease(lease, claims, "user:bob", now)).toThrow();
+  expect(() => requireViewerLease(lease, claims, claims.holder, claims.exp)).toThrow();
+  expect(() => requireViewerLease(undefined, claims, claims.holder, now)).toThrow();
+});
+
+it.each([{ status: "released" }, { mode: "observe" }, { holder: "other" }, { expiresAt: "invalid" },
+  { expiresAt: new Date(now).toISOString() }, { sessionId: "other" }, { id: "replacement" }])(
+  "refuses mismatched or inactive grants without renewing them", changes => {
+    expect(() => requireViewerLease({ ...lease, ...changes } as ProtocolSessionLease, claims, claims.holder, now)).toThrow();
+  });

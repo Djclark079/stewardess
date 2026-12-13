@@ -24,6 +24,7 @@ export function permissionForApiRoute(pathname: string, method: string): RoutePe
   const verb = method.toUpperCase();
 
   if (route === "/api/sites" || route.startsWith("/api/sites/")) return "owner";
+  if (route === "/api/remote-desktop" || route.startsWith("/api/remote-desktop/")) return "admin";
   if (route.startsWith("/api/settings/backups")) return "owner";
   if (route === "/api/health") return "public";
   if (route.startsWith("/api/auth/bootstrap")) return "public";

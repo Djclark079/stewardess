@@ -119,3 +119,7 @@ Before upgrading, verify local Owner access and configure a trusted LDAPS endpoi
 ### Audit evidence
 
 New audit events and their replay copies mask recognized credential fields and omit raw command bodies, headers and output. The same filtering applies when reading historical audit events without altering stored history. Playbook receipts retain operation identifiers and bounded, masked output. Filters cannot identify arbitrary secrets in free text. Keep credentials out of commands and operator notes and restrict access to raw databases, historical exports and backups.
+
+### Remote desktop viewer grants
+
+Manual viewer access requires a current Admin or Owner identity. The server derives the lease holder from that identity and checks the signed session, lease, holder, mode and expiry again before returning connection details. Released grants cannot create a replacement lease. Request fresh access after an upgrade. Use the embedded viewer for service-token sessions because a separate tab has no shared token storage. Internal browser sessions carry an independent temporary proof. Exclude viewer URLs and WebSocket query strings from proxy logs.

@@ -1,3 +1,4 @@
+import { requireViewerLease } from "./grants";
 import {
   createCipheriv,
   createHash,
@@ -229,8 +230,8 @@ async function issueViewerToken(claims: RemoteDesktopViewerClaims): Promise<stri
 }
 
 async function verifyViewerToken(token: string): Promise<RemoteDesktopViewerClaims> {
-  const [payloadBase64, signature] = token.split(".");
-  if (!payloadBase64 || !signature) {
+  const [payloadBase64, signature, extra] = token.split(".");
+  if (!payloadBase64 || !signature || extra !== undefined) {
     throw new Error("Viewer token is malformed.");
   }
 
@@ -384,7 +385,7 @@ function acquireLease(session: ProtocolSessionRecord, options: ViewerAccessOptio
   const existing = current.find((lease) => lease.holder === options.holder && lease.mode === requestedMode);
 
   const lease: ProtocolSessionLease = {
-    id: existing?.id ?? `remote-lease-${sanitizeSessionId(`${session.id}|${options.holder}|${requestedMode}`)}`,
+    id: existing?.id ?? "remote-lease-" + randomBytes(16).toString("hex"),
     sessionId: session.id,
     holder: options.holder,
     purpose: options.purpose,
@@ -703,8 +704,8 @@ async function ensureBridgeRuntime(): Promise<void> {
         log: {
           level: "ERRORS",
           stdLog: () => {},
-          errorLog: (...args: unknown[]) => {
-            console.error("[remote-desktop-bridge]", ...args);
+          errorLog: () => {
+            console.error("[remote-desktop-bridge] connection failed");
           },
         },
         maxInactivityTime: 0,
@@ -761,7 +762,7 @@ function buildClaims(lease: ProtocolSessionLease, holder: string, mode: RemoteDe
     leaseId: lease.id,
     holder,
     mode,
-    exp: Date.now() + effectiveTtlMs,
+    exp: Math.min(Date.parse(lease.expiresAt), Date.now() + effectiveTtlMs),
   };
 }
 
@@ -812,6 +813,7 @@ export const remoteDesktopManager = {
   async resolveViewerBootstrap(args: {
     sessionId: string;
     viewerToken: string;
+    principal: () => string | undefined;
     hostHeader: string;
     requestProtocol: string;
   }): Promise<RemoteDesktopViewerBootstrap> {
@@ -825,27 +827,10 @@ export const remoteDesktopManager = {
       throw new Error(`Remote desktop session ${args.sessionId} was not found.`);
     }
 
-    let lease = stateStore.getProtocolSessionLeaseById(claims.leaseId);
-    const leaseMissingOrInactive = !lease || lease.sessionId !== session.id || lease.status !== "active";
-    const leaseExpired = lease ? new Date(lease.expiresAt).getTime() <= Date.now() : false;
-    if (leaseMissingOrInactive || leaseExpired) {
-      try {
-        lease = acquireLease(session, {
-          holder: claims.holder,
-          purpose: `Remote desktop viewer for ${session.summary ?? session.id}`,
-          mode: claims.mode,
-          exclusive: claims.mode !== "observe",
-        });
-      } catch {
-        if (leaseExpired) {
-          throw new Error("Viewer lease has expired.");
-        }
-        throw new Error("Viewer lease is no longer active.");
-      }
-    }
-    if (!lease) {
-      throw new Error("Viewer lease is no longer active.");
-    }
+    const checkGrant = () => requireViewerLease(
+      stateStore.getProtocolSessionLeaseById(claims.leaseId), claims, args.principal(),
+    );
+    const lease = checkGrant();
 
     await ensureBridgeRuntime();
     const device = stateStore.getDeviceById(session.deviceId);
@@ -854,6 +839,7 @@ export const remoteDesktopManager = {
     }
 
     const bridge = await buildBridgeToken({ session, lease, claims });
+    checkGrant();
     const config = readRemoteDesktopSessionConfig(session);
     return {
       session,

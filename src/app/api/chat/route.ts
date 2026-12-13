@@ -723,7 +723,6 @@ function summarizeRemoteDesktopOutputPreview(output: Record<string, unknown>, sc
     deviceId: typeof output.deviceId === "string" ? output.deviceId : undefined,
     deviceName: typeof output.deviceName === "string" ? output.deviceName : undefined,
     protocol: typeof output.protocol === "string" ? output.protocol : undefined,
-    viewerPath: typeof output.viewerPath === "string" ? output.viewerPath : undefined,
     stepsExecuted: typeof output.stepsExecuted === "number" ? output.stepsExecuted : normalizedSteps.length,
     stepResults: normalizedSteps,
     ...(latestFrame ?? {}),
@@ -769,7 +768,6 @@ function summarizeRemoteDesktopOutputPreview(output: Record<string, unknown>, sc
     ok: compact.ok,
     deviceName: compact.deviceName,
     protocol: compact.protocol,
-    viewerPath: compact.viewerPath,
     stepsExecuted: compact.stepsExecuted,
     stepResults: Array.isArray(withoutInlineScreenshots.stepResults)
       ? (withoutInlineScreenshots.stepResults as unknown[]).slice(0, 12)

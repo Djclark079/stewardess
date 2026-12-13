@@ -1,3 +1,4 @@
+import { randomBytes, createHash } from "node:crypto";
 import type { Device } from "@/lib/state/types";
 import { protocolSessionManager } from "@/lib/protocol-sessions/manager";
 import { remoteDesktopManager } from "@/lib/remote-desktop/manager";
@@ -286,11 +287,12 @@ export async function runRemoteDesktopFlow(args: RemoteDesktopFlowArgs): Promise
     };
   }
 
+  const proof = randomBytes(32).toString("hex");
   const access = await remoteDesktopManager.openSession({
     device: args.device,
     protocol: args.protocol,
     credentialId: args.credentialId,
-    holder: args.holder,
+    holder: "automation:" + createHash("sha256").update(proof).digest("hex"),
     purpose: args.purpose,
     mode: args.mode ?? "command",
     exclusive: (args.mode ?? "command") !== "observe",
@@ -312,7 +314,13 @@ export async function runRemoteDesktopFlow(args: RemoteDesktopFlowArgs): Promise
 
   try {
     browser = await chromium.launch({ headless: true });
-    page = await browser.newPage({ viewport: { width: 1600, height: 1100 } });
+    page = await browser.newPage({
+      viewport: { width: 1600, height: 1100 },
+      storageState: { origins: [], cookies: [{
+        name: "steward_viewer_proof", value: proof, domain: "127.0.0.1", path: "/remote-desktop/",
+        expires: -1, httpOnly: true, secure: false, sameSite: "Strict",
+      }] },
+    });
     await page.goto(absoluteViewerUrl, { waitUntil: "networkidle", timeout: 45_000 });
     await waitForRemoteDesktopReady(page);
 
@@ -343,7 +351,6 @@ export async function runRemoteDesktopFlow(args: RemoteDesktopFlowArgs): Promise
           deviceId: args.device.id,
           deviceName: args.device.name,
           protocol: access.session.protocol,
-          viewerPath: access.viewerPath,
           stepsExecuted: stepResults.length,
           stepResults,
         };
@@ -356,7 +363,6 @@ export async function runRemoteDesktopFlow(args: RemoteDesktopFlowArgs): Promise
       deviceId: args.device.id,
       deviceName: args.device.name,
       protocol: access.session.protocol,
-      viewerPath: access.viewerPath,
       stepsExecuted: stepResults.length,
       stepResults,
       screenshotBase64: lastSnapshot?.screenshotBase64,
