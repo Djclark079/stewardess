@@ -3756,8 +3756,9 @@ class StateStore {
 
   upsertProtocolSession(session: ProtocolSessionRecord): ProtocolSessionRecord {
     return this.withDbRecovery("StateStore.upsertProtocolSession", (db) => {
-      db.prepare(`
-        INSERT OR REPLACE INTO protocol_sessions (
+      // REPLACE would cascade deletion to leases and message history.
+      const change = db.prepare(`
+        INSERT INTO protocol_sessions (
           id, deviceId, protocol, adapterId, desiredState, status, arbitrationMode, singleConnectionHint,
           keepaliveAllowed, summary, configJson, activeLeaseId, lastConnectedAt, lastDisconnectedAt,
           lastMessageAt, lastError, createdAt, updatedAt
@@ -3767,6 +3768,15 @@ class StateStore {
           @keepaliveAllowed, @summary, @configJson, @activeLeaseId, @lastConnectedAt, @lastDisconnectedAt,
           @lastMessageAt, @lastError, @createdAt, @updatedAt
         )
+        ON CONFLICT(id) DO UPDATE SET
+          desiredState=excluded.desiredState, status=excluded.status,
+          arbitrationMode=excluded.arbitrationMode, singleConnectionHint=excluded.singleConnectionHint,
+          keepaliveAllowed=excluded.keepaliveAllowed, summary=excluded.summary,
+          configJson=excluded.configJson, activeLeaseId=excluded.activeLeaseId,
+          lastConnectedAt=excluded.lastConnectedAt, lastDisconnectedAt=excluded.lastDisconnectedAt,
+          lastMessageAt=excluded.lastMessageAt, lastError=excluded.lastError, updatedAt=excluded.updatedAt
+        WHERE protocol_sessions.deviceId=excluded.deviceId AND protocol_sessions.protocol=excluded.protocol
+          AND protocol_sessions.adapterId IS excluded.adapterId
       `).run({
         id: session.id,
         deviceId: session.deviceId,
@@ -3787,6 +3797,7 @@ class StateStore {
         createdAt: session.createdAt,
         updatedAt: session.updatedAt,
       });
+      if (!change.changes) throw Error("Protocol session identity changed");
       return session;
     });
   }
