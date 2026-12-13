@@ -8,23 +8,42 @@ work=$(mktemp -d)
 id=
 cleanup() {
   if [ -n "$id" ]; then docker stop -t 2 "$id" >/dev/null || true; fi
-  rm -f "$work/test-key"
+  rm -f "$work/test-key" "$work/server.crt" "$work/server.pem"
   rmdir "$work"
 }
 trap cleanup EXIT
 openssl rand -hex 32 > "$work/test-key"
-# The directory is private. Only this ephemeral key is mounted into the fixture.
-chmod 0444 "$work/test-key"
+# All keys are disposable, local to the isolated fixture.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=steward.test" \
+  -addext "subjectAltName=DNS:steward.test" -keyout "$work/server.pem" -out "$work/server.crt" 2>/dev/null
+chmod 0444 "$work/test-key" "$work/server.crt" "$work/server.pem"
 id=$(docker run --pull never --rm -d --network none --cap-drop ALL \
   --tmpfs /app/.steward:uid=1001,gid=1001,mode=0700 \
+  -v "$work/server.pem:/tmp/server.pem:ro" -v "$work/server.crt:/tmp/server.crt:ro" \
   -v "$work/test-key:/run/secrets/steward_vault_key:ro" "$image")
-docker exec -i "$id" node <<'JS'
+docker exec -i "$id" node - "${2:-http}" <<'JS'
 const { chromium } = require("playwright");
 const fs = require("node:fs");
 const http = require("node:http");
 const assert = require("node:assert/strict");
 const key = crypto.randomUUID();
-const base = "http://steward.test:3000";
+const secure = process.argv[2] === "https";
+const base = secure ? "https://steward.test:3443" : "http://steward.test:3000";
+const cert = fs.readFileSync("/tmp/server.crt");
+const { createHash, X509Certificate } = require("node:crypto");
+const pin = createHash("sha256").update(new X509Certificate(cert).publicKey.export({ type: "spki", format: "der" })).digest("base64");
+const proxy = require("node:https").createServer({ cert, key: fs.readFileSync("/tmp/server.pem") }, (req, res) => {
+  const upstream = http.request({
+    host: "127.0.0.1", port: 3000, path: req.url, method: req.method,
+    headers: { ...req.headers, host: "steward.test:3443", "x-forwarded-host": "steward.test:3443", "x-forwarded-proto": "https" },
+  }, response => {
+    res.writeHead(response.statusCode, response.headers);
+    response.pipe(res);
+    res.on("close", () => response.destroy());
+  });
+  upstream.on("error", () => res.destroy());
+  req.pipe(upstream);
+});
 let sawStream = false;
 let rejectedParameter = false;
 const fake = http.createServer((req, res) => {
@@ -71,8 +90,9 @@ async function smoke() {
     if (await fetch("http://127.0.0.1:3000/api/health").then(r => r.ok).catch(() => false)) break;
     await new Promise(resolve => setTimeout(resolve, 500));
   }
-  // Exercise a real insecure context. Neither the browser nor the app can reach an external network.
+  if (secure) await new Promise(resolve => proxy.listen(3443, "127.0.0.1", resolve));
   const browser = await chromium.launch({ headless: true, args: [
+    ...(secure ? ["--ignore-certificate-errors-spki-list=" + pin] : []),
     "--host-resolver-rules=MAP steward.test 127.0.0.1", "--no-proxy-server",
   ] });
   try {
@@ -85,7 +105,7 @@ async function smoke() {
     });
     await page.goto(base + "/access?next=/settings");
     await page.locator("#setup-code").waitFor();
-    assert.equal(await page.evaluate(() => window.isSecureContext || !!crypto.randomUUID), false);
+    assert.equal(await page.evaluate(() => window.isSecureContext || !!crypto.randomUUID), secure);
     const inputs = page.locator("input");
     await inputs.nth(0).fill("testowner");
     await inputs.nth(1).fill("Test Owner");
@@ -93,6 +113,19 @@ async function smoke() {
     await page.locator("#setup-code").fill(fs.readFileSync("/app/.steward/setup-code", "utf8").trim());
     await page.getByRole("button", { name: "Create Owner" }).click();
     await page.waitForURL(base + "/settings");
+    const cookie = (await page.context().cookies()).find(c => c.name === "steward_session");
+    assert.ok(cookie?.httpOnly && cookie.sameSite === "Lax");
+    assert.equal(cookie.secure, secure);
+    const stream = await page.evaluate(async () => {
+      const abort = new AbortController();
+      const timeout = setTimeout(() => abort.abort(), 10000);
+      try {
+        const response = await fetch("/api/state/stream", { signal: abort.signal });
+        const chunk = await response.body.getReader().read();
+        return response.ok && new TextDecoder().decode(chunk.value).startsWith("event: patch");
+      } finally { clearTimeout(timeout); abort.abort(); }
+    });
+    assert.equal(stream, true);
     await page.getByRole("combobox").first().click();
     await page.getByRole("option", { name: /Custom/ }).click();
     await page.locator("#provider-url").fill("http://127.0.0.1:" + fake.address().port + "/v1");
@@ -109,7 +142,7 @@ async function smoke() {
     await page.getByText("Synthetic reply confirmed", { exact: true }).first().waitFor();
     assert.ok(sawStream && !rejectedParameter);
     assert.deepEqual(errors, []);
-    console.log("Passed enrollment, provider draft, saved key and HTTP chat streaming");
+    console.log("Passed enrollment, secure cookie policy, state stream and chat", secure ? "HTTPS" : "HTTP");
 
     // The old assistant response must not acknowledge a later failed turn.
     const composer = page.getByPlaceholder("Ask Stewardess anything about your environment...");
@@ -167,5 +200,5 @@ async function smoke() {
 smoke().catch(e => {
   console.error(e.message.slice(0, 300));
   process.exitCode = 1;
-}).finally(() => fake.close());
+}).finally(() => { fake.close(); proxy.close(); proxy.closeAllConnections(); });
 JS
