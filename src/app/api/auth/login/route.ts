@@ -9,7 +9,7 @@ import {
   verifyLocalLogin,
 } from "@/lib/auth/identity";
 import { createSessionToken, setSessionCookie } from "@/lib/auth/session";
-import { getAuthSettingsWithSecretFlags, getLdapBindPassword } from "@/lib/auth/settings";
+import { authSnapshot } from "@/lib/auth/settings";
 import { stateStore } from "@/lib/state/store";
 
 import { rejectCrossSite, limitAuthAttempts } from "@/lib/auth/attempts";
@@ -32,7 +32,8 @@ export async function POST(request: NextRequest) {
 
   const limited = limitAuthAttempts("login:" + payload.data.username);
   if (limited) return limited;
-  const authSettings = await getAuthSettingsWithSecretFlags();
+  const snapshot = await authSnapshot();
+  const authSettings = snapshot.settings;
   const { method, username, password } = payload.data;
 
   let user = null;
@@ -47,8 +48,9 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-      const bindPassword = await getLdapBindPassword();
+      const bindPassword = snapshot.ldapSecret;
       const resolved = await authenticateViaLdap(authSettings.ldap, username, password, bindPassword);
+      if (!snapshot.current()) return NextResponse.json({ error: "Sign-in settings changed." }, { status: 409 });
       user = getAuthUserByProviderExternal("ldap", resolved.externalId);
       if (!user) {
         if (!authSettings.ldap.autoProvision) {

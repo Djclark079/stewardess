@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { getAuthContext } from "@/lib/auth/guard";
 import { authenticateViaLdap, testLdapConnection } from "@/lib/auth/ldap";
-import { getAuthSettingsWithSecretFlags, getLdapBindPassword } from "@/lib/auth/settings";
+import { authSnapshot } from "@/lib/auth/settings";
 
 export const runtime = "nodejs";
 
@@ -22,12 +22,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
   }
 
-  const settings = await getAuthSettingsWithSecretFlags();
+  const snapshot = await authSnapshot();
+  const settings = snapshot.settings;
   if (!settings.ldap.enabled) {
     return NextResponse.json({ error: "LDAP is disabled." }, { status: 400 });
   }
 
-  const bindPassword = await getLdapBindPassword();
+  const bindPassword = snapshot.ldapSecret;
 
   if (payload.data.username && payload.data.password) {
     try {

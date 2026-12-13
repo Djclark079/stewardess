@@ -215,7 +215,7 @@ function AccessPageContent() {
     if (!authSettings) return;
     setBusy(true);
     try {
-      await apiFetch("/api/auth/settings", {
+      const saved = await apiFetch<{ cleanupComplete: boolean }>("/api/auth/settings", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -238,7 +238,7 @@ function AccessPageContent() {
         return;
       }
       await loadAdminData();
-      setError(null);
+      setError(saved.cleanupComplete === false ? "Settings saved. Check vault storage and revoke retired credentials with the provider." : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

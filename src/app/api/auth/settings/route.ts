@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { getAuthContext } from "@/lib/auth/guard";
-import { getAuthSettingsWithSecretFlags, setAuthSecrets } from "@/lib/auth/settings";
+import { getAuthSettingsWithSecretFlags, authSnapshot, saveAuthSnapshot, AuthSaveConflict } from "@/lib/auth/settings";
 import { getDb } from "@/lib/state/db";
 import { stateStore } from "@/lib/state/store";
 
@@ -48,12 +48,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized", reason: auth.reason }, { status: auth.status });
   }
 
-  const payload = AuthSettingsSchema.safeParse(await request.json());
+  const payload = AuthSettingsSchema.safeParse(await request.json().catch(() => null));
   if (!payload.success) {
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
   }
 
-  const current = await getAuthSettingsWithSecretFlags();
+  const snapshot = await authSnapshot();
+  const current = snapshot.settings;
   const input = payload.data;
 
   if (input.mode === "session" && !getDb().prepare("SELECT 1 FROM auth_users WHERE role = 'Owner' AND disabled = 0").get()) {
@@ -70,18 +71,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Replace or clear saved credentials when changing their destination." }, { status: 409 });
   }
 
-  await setAuthSecrets({
-    oidcClientSecret: input.oidc.clientSecret,
-    ldapBindPassword: input.ldap.bindPassword,
-  });
-
-  const refreshed = await getAuthSettingsWithSecretFlags();
   const merged = {
     ...current,
     mode: input.mode,
     sessionTtlHours: input.sessionTtlHours,
     oidc: {
-      ...refreshed.oidc,
+      ...current.oidc,
+      clientSecretConfigured: input.oidc.clientSecret === undefined
+        ? current.oidc.clientSecretConfigured : Boolean(input.oidc.clientSecret),
       enabled: input.oidc.enabled,
       issuer: input.oidc.issuer,
       clientId: input.oidc.clientId,
@@ -90,7 +87,9 @@ export async function POST(request: NextRequest) {
       defaultRole: input.oidc.defaultRole,
     },
     ldap: {
-      ...refreshed.ldap,
+      ...current.ldap,
+      bindPasswordConfigured: input.ldap.bindPassword === undefined
+        ? current.ldap.bindPasswordConfigured : Boolean(input.ldap.bindPassword),
       enabled: input.ldap.enabled,
       url: input.ldap.url,
       baseDn: input.ldap.baseDn,
@@ -102,7 +101,20 @@ export async function POST(request: NextRequest) {
     },
   };
 
-  stateStore.setAuthSettings(merged, { actor: "user" });
+  let cleanupComplete: boolean;
+  try {
+    cleanupComplete = await saveAuthSnapshot(snapshot, merged, {
+      oidc: input.oidc.clientSecret, ldap: input.ldap.bindPassword,
+    }, () => {
+      const latest = getAuthContext(request);
+      return latest.authorized && latest.user?.id === auth.user?.id && latest.serviceId === auth.serviceId;
+    });
+  } catch (error) {
+    if (error instanceof AuthSaveConflict) {
+      return NextResponse.json({ error: "Access or settings changed. Reload before saving." }, { status: 409 });
+    }
+    return NextResponse.json({ error: "Could not save authentication settings. Check vault and database availability." }, { status: 503 });
+  }
   await stateStore.addAction({
     actor: "user",
     kind: "auth",
@@ -111,10 +123,11 @@ export async function POST(request: NextRequest) {
       mode: merged.mode,
       oidcEnabled: merged.oidc.enabled,
       ldapEnabled: merged.ldap.enabled,
-      actorUserId: auth.user?.id ?? null,
+      actorUserId: auth.user?.id ?? auth.serviceId ?? null,
+      cleanupComplete,
     },
   });
 
-  return NextResponse.json({ ok: true, settings: await getAuthSettingsWithSecretFlags() });
+  return NextResponse.json({ ok: true, cleanupComplete, settings: await getAuthSettingsWithSecretFlags() });
 }
 

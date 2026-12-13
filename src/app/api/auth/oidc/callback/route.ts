@@ -8,7 +8,7 @@ import {
 } from "@/lib/auth/identity";
 import { oidcFlowKey, oidcCookie, exchangeOidcCode, fetchOidcDiscovery, resolveOidcUser } from "@/lib/auth/oidc";
 import { createSessionToken, setSessionCookie } from "@/lib/auth/session";
-import { getAuthSettingsWithSecretFlags, getOidcClientSecret } from "@/lib/auth/settings";
+import { authSnapshot } from "@/lib/auth/settings";
 import { stateStore } from "@/lib/state/store";
 
 export const runtime = "nodejs";
@@ -30,7 +30,8 @@ export async function GET(request: NextRequest) {
 
   const browser = request.cookies.get(oidcCookie)?.value;
   if (!browser) return redirectTo("/settings?auth_error=invalid_or_expired_state");
-  const settings = await getAuthSettingsWithSecretFlags();
+  const snapshot = await authSnapshot();
+  const settings = snapshot.settings;
   const redirect = origin + "/api/auth/oidc/callback";
   const flowKey = oidcFlowKey(state, browser, redirect, settings.oidc);
   const oidcState = consumeOidcState(flowKey);
@@ -44,12 +45,12 @@ export async function GET(request: NextRequest) {
 
   const stillCurrent = () => {
     const current = stateStore.getAuthSettings();
-    return current.mode !== "token" && current.oidc.enabled
+    return snapshot.current() && current.mode !== "token" && current.oidc.enabled
       && oidcFlowKey(state, browser, redirect, current.oidc) === flowKey;
   };
   try {
     const discovery = await fetchOidcDiscovery(settings.oidc.issuer);
-    const clientSecret = await getOidcClientSecret();
+    const clientSecret = snapshot.oidcSecret;
     if (!stillCurrent()) return redirectTo("/settings?auth_error=oidc_settings_changed");
     const tokens = await exchangeOidcCode({
       discovery,

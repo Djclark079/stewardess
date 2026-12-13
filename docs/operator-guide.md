@@ -206,3 +206,9 @@ node tools/offline-state.mjs recover-vault /mnt/legacy recovered /run/secrets/ol
 The tool authenticates the original, encrypts the contents under a fresh data key, and verifies the result before publishing the two files in `recovered/vault-only`. Mixed formats and incorrect passphrases stop recovery. The older `state.json` and `steward.db` layouts require separate migration. Keep the original installation offline and review credential references in an isolated copy before use. Never overlay these files on a running installation or another vault.
 
 Full backup and restore also check SQLite foreign keys. If either database contains orphaned references, preserve the complete source and investigate on a copy.
+
+### Changing identity provider credentials
+
+Back up the vault and databases together before upgrading. When changing an OIDC issuer or client ID, or an LDAP server or bind DN, replace the saved credential or explicitly clear it with JSON null in the authentication settings API. An omitted credential stays unchanged.
+
+New credentials are staged under distinct encrypted vault entries. One SQLite transaction selects the matching settings and entries. If a save loses authorization or another save wins, reload before retrying. A crash or failed cleanup may leave unused encrypted entries. A successful response with `cleanupComplete` false means the new settings are active and old entries could remain. Revoke old credentials at the identity provider. Restore the complete pre-upgrade snapshot when downgrading.

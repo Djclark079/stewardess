@@ -18,7 +18,7 @@ vi.mock("@/lib/state/db", async original => {
 });
 vi.mock("@/lib/auth/settings", () => ({
   getAuthSettingsWithSecretFlags: async () => settings,
-  getOidcClientSecret: async () => "fixture-secret",
+  authSnapshot: async () => ({ settings, current: () => true, oidcSecret: "fixture-secret" }),
 }));
 vi.mock("@/lib/state/store", () => ({ stateStore: { getAuthSettings: () => settings } }));
 const issuer = settings.oidc.issuer;
