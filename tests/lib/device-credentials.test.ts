@@ -91,4 +91,16 @@ describe("storeDeviceCredential", () => {
     expect(stored.vaultSecretRef).toBe("device.device-1.credential.cred-admin");
     expect(mockVault.setSecret).toHaveBeenCalledWith("device.device-1.credential.cred-admin", "replacement-secret");
   });
+
+  it("derives HTTPS scope from the current device and keeps ports distinct", async () => {
+    mockStateStore.getDeviceById.mockReturnValue({ id: "device-1", ip: "192.0.2.1", siteId: "fixture" });
+    mockStateStore.getDeviceCredentials.mockReturnValue([]);
+    const input = { deviceId: "device-1", protocol: "http-api", accountLabel: "fixture", secret: "test" };
+    const first = await storeDeviceCredential({ ...input, scopeJson: { origin: "https://other.invalid", siteId: "other" } });
+    expect(first.scopeJson).toMatchObject({ origin: "https://192.0.2.1", siteId: "fixture" });
+    mockStateStore.getDeviceCredentials.mockReturnValue([first]);
+    const second = await storeDeviceCredential({ ...input, scopeJson: { httpsPort: 5001 } });
+    expect(second.id).not.toBe(first.id);
+    expect(second.scopeJson.origin).toBe("https://192.0.2.1:5001");
+  });
 });

@@ -274,3 +274,9 @@ The service checks ignore surrounding whitespace and case. A successful process 
 ### Worker diagnostics
 
 Settings offers a worker log level. The runtime API stores `workerLogLevel` in SQLite. The default `warn` includes leadership loss and incomplete drain warnings, `error` keeps only failures, and `info` adds lease acquisition and cleanup events. These levels apply to the background coordinator. Its structured console records use fixed event, lane and failure categories. Scanner and agent run failures retain a category instead of raw exception text. Audit records remain independent of this setting.
+
+### Broker credential migration
+
+HTTP broker requests require a single HTTPS scheme, verified TLS and an IPv4 device target. For an existing HTTP API credential, re-enter its secret for the intended device and port. Credential creation derives the site and HTTPS origin from inventory. Set `scopeJson.httpsPort` through the credential API for a non-default port. The default is 443. A device move or address change requires new authorization. Existing unbound entries cannot be used by this broker. The HTTP broker rejects redirects as successful proof and blocks header overrides for identity, cookies and transport framing.
+
+Protocol broker credential selection excludes invalid and pending records. A provided credential requires an explicit validation context. SSH stops after an authentication rejection. Check the selected adapter, account and trust settings before retrying.
