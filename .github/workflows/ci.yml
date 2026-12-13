@@ -181,7 +181,33 @@ jobs:
           sh tests/docker/browser-smoke.sh "$ref" https
           sh tests/docker/worker-smoke.sh "$ref"
           sh tests/docker/backup-smoke.sh "$ref"
-          npm sbom --package-lock-only --omit=dev --sbom-format=spdx > "$RUNNER_TEMP/packages.json"
+      - name: Inventory the tested image including OS and application packages
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          image: ${{ env.IMAGE }}:sha-${{ github.sha }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/packages.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Scan installed packages without uploading a findings report
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6
+        with:
+          sbom: ${{ runner.temp }}/packages.json
+          output-format: json
+          output-file: ${{ runner.temp }}/scan.json
+          fail-build: false
+      - name: Check package coverage and summarize review risk
+        run: |
+          set -eu
+          jq -e '[.packages[].externalRefs[]?.referenceLocator] |
+            any(.[]; startswith("pkg:deb/")) and any(.[]; startswith("pkg:npm/"))' "$RUNNER_TEMP/packages.json"
+          jq -er '.matches | arrays | group_by(.vulnerability.severity) |
+            map({severity: .[0].vulnerability.severity, count: length}) |
+            "Review image package matches " + tojson' "$RUNNER_TEMP/scan.json" >> "$GITHUB_STEP_SUMMARY"
+          jq -n --arg revision "$GITHUB_SHA" --arg workflow "$GITHUB_WORKFLOW_REF" \
+            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --arg inventory "$(sha256sum "$RUNNER_TEMP/packages.json" | cut -d' ' -f1)" \
+            '{revision:$revision,workflow:$workflow,run:$run,platform:"linux/amd64",spdxSha256:$inventory}' > "$RUNNER_TEMP/build.json"
       - name: Publish, sign and verify the tested digest
         env:
           GH_TOKEN: ${{ github.token }}
@@ -198,6 +224,11 @@ jobs:
           test "$(docker image inspect "$pinned" --format '{{.Id}}')" = "$(docker image inspect "$ref" --format '{{.Id}}')"
           cosign sign --yes "$pinned"
           cosign attest --yes --type spdxjson --predicate "$RUNNER_TEMP/packages.json" "$pinned"
+          cosign attest --yes --type https://github.com/Djclark079/stewardess/build/v1 --predicate "$RUNNER_TEMP/build.json" "$pinned"
+          for kind in spdxjson https://github.com/Djclark079/stewardess/build/v1; do
+            cosign verify-attestation --type "$kind" --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com "$pinned" >/dev/null
+          done
           cosign verify --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com "$pinned" >/dev/null
           echo "Verified Linux AMD64 image $pinned" >> "$GITHUB_STEP_SUMMARY"
