@@ -227,14 +227,20 @@ async function smoke() {
       });
       const viewer = await context.newPage();
       viewer.setDefaultTimeout(15000);
+      const phases = [];
+      viewer.on("pageerror", error => phases.push(error.name));
+      viewer.on("websocket", ws => phases.push(new URL(ws.url()).pathname === "/steward-viewer/" ? "proxy" : "other"));
       try {
-        await viewer.goto(base + grant);
+        const document = await viewer.goto(base + grant);
+        phases.push(document.status());
+        if (await viewer.getByText("Remote desktop unavailable", { exact: true }).count()) phases.push("bootstrap-rejected");
         await viewer.locator('[data-steward-remote-status="connected"]').waitFor();
         assert.equal(upgrades, 1);
         await Promise.all([viewer.waitForEvent("load"), viewer.getByRole("button", { name: "Reconnect" }).click()]);
         await viewer.locator('[data-steward-remote-status="connected"]').waitFor();
         assert.equal(upgrades, 2);
       } catch {
+        console.log("Viewer stages", phases, "status elements", await viewer.locator("[data-steward-remote-status]").count());
         throw Error("Isolated viewer handshake failed after " + upgrades + " upgrades and " + handshakes + " guacd connections");
       } finally { await viewer.close(); }
       console.log("Passed HTTPS viewer upgrade and fresh reconnect against simulated guacd");

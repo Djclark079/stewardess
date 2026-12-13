@@ -411,7 +411,6 @@ export function RemoteDesktopViewer({
           return;
         }
         setRemoteSize({ width, height });
-        window.requestAnimationFrame(() => applyScale());
       };
 
       if (displayMount) {
@@ -451,7 +450,6 @@ export function RemoteDesktopViewer({
           settleHandshake();
           setStatus("connected");
           setError(null);
-          window.requestAnimationFrame(() => applyScale());
           return;
         }
         if (nextState === stateEnum.CONNECTING || nextState === stateEnum.WAITING) {
@@ -518,7 +516,7 @@ export function RemoteDesktopViewer({
         displayMount.replaceChildren();
       }
     };
-  }, [applyScale, bridgeConnectQuery, bridgeWsUrl, focusViewport]);
+  }, [bridgeConnectQuery, bridgeWsUrl, focusViewport]);
 
   useEffect(() => {
     const viewport = viewportRef.current;

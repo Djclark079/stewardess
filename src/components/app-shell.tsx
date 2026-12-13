@@ -387,6 +387,10 @@ function SessionShell({ children }: { children: React.ReactNode }) {
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  // The server authenticates the viewer. Remounting it on chat hydration
+  // would replay the single-use bridge ticket.
+  if (pathname.startsWith("/remote-desktop/")) return <>{children}</>;
   return (
     <StewardProvider>
       <SessionShell>{children}</SessionShell>
