@@ -77,3 +77,14 @@ it("rejects remote-site inventory before selecting a credential or starting a tr
   expect(mock.credentials).not.toHaveBeenCalled();
   expect(mock.request).not.toHaveBeenCalled();
 });
+
+it.each([200, 403])("filters nested response credentials and escaped reflections on HTTP %i", async statusCode => {
+  const body = JSON.stringify({ health: "online", items: [{ refreshToken: "hidden-one",
+    password: "hidden-two", cookie: "hidden-three", [secret]: secret }] }).replaceAll("fixture", "\\u0066ixture");
+  mock.request.mockResolvedValue({ ok: true, statusCode, body });
+  const result = await simulate();
+  expect(result.ok).toBe(statusCode === 200);
+  expect(JSON.stringify(result)).not.toMatch(/hidden-|secret\+value/);
+  expect(result.output).toContain("online");
+  if (result.ok) expect(result.details?.responseJson).toMatchObject({ health: "online" });
+});

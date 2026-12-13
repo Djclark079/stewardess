@@ -1227,7 +1227,7 @@ export async function generateAndStoreDeviceWidget(
       "Structured operation results include: ok, status, phase, proof, summary, output, details, policyDecision, policyReason, approvalRequired.",
       "invokeControlDetailed() returns a DeviceWidgetControlResult. For operation-backed controls, raw command output lives under result.operationResult.output, not result.output. Prefer getControlOutput()/getControlOperationResult() instead of guessing.",
       "For shell, SSH, and WinRM operations that emit JSON, prefer getControlJson()/getOperationJson()/extractJsonOutput() instead of hand-written regex parsing.",
-      "For HTTP operations, details.responseBody contains the raw response body and details.responseJson contains parsed JSON when the body is valid JSON. Prefer getHttpResponse()/getHttpJson() instead of parsing result.output.",
+      "For HTTP operations, details.responseBody contains the filtered response body and details.responseJson contains parsed JSON when the body is valid JSON. Prefer getHttpResponse()/getHttpJson() instead of parsing result.output.",
       "MQTT operation results include details.messages when responses are collected. Prefer window.StewardWidget.getMqttMessages(result) instead of parsing output text.",
       "For PowerShell/WinRM commands that emit JSON, set $ProgressPreference='SilentlyContinue' before writing output so progress CLIXML does not corrupt JSON parsing.",
       "Operation template interpolation resolves {{host}} automatically and any scalar key provided in operation.args.",

@@ -1,3 +1,4 @@
+import { maskSecrets, redactPreview } from "@/lib/llm/prompt-firewall";
 import { isLocalDevice } from "@/lib/state/site";
 import net from "node:net";
 import { interpolateOperationValue } from "@/lib/adapters/execution-template";
@@ -1056,6 +1057,24 @@ function parseHttpResponseJson(body: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+// Decode JSON escapes before filtering reflected credentials. Filter field
+// names too, since a device can return a submitted value as an object key.
+function httpEvidence(body: string, redact: (text: string) => string) {
+  const parsed = parseHttpResponseJson(body);
+  if (parsed === undefined) return { redactedBody: redact(body), responseJson: undefined };
+  function visit(value: unknown, depth: number): unknown {
+    if (depth > 32) return "[REDACTED]";
+    if (typeof value === "string") return redact(value);
+    if (Array.isArray(value)) return value.map(item => visit(item, depth + 1));
+    if (!value || typeof value !== "object") return value;
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+      redact(key), visit(redactPreview(key, item), depth + 1),
+    ]));
+  }
+  const responseJson = visit(parsed, 0);
+  return { responseJson, redactedBody: JSON.stringify(responseJson) };
 }
 
 async function executeSshBroker(
@@ -2248,11 +2267,10 @@ async function executeHttpBroker(
     });
     const sensitive = [credentialSecret, sessionCookie, renderedHeaders.Authorization,
       renderedHeaders.Authorization?.split(" ")[1], credentialSecret && new URLSearchParams({ v: credentialSecret }).toString().slice(2)];
-    const redact = (value: string) => sensitive.reduce<string>((text, secret) => redactSensitiveHttpValue(text, secret), value);
+    const redact = (value: string) => maskSecrets(sensitive.reduce<string>((text, secret) => redactSensitiveHttpValue(text, secret), value));
     const redactedUrl = redact(url.toString());
-    const redactedBody = redact(response.body);
+    const { redactedBody, responseJson } = httpEvidence(response.body, redact);
     const redactedError = response.error ? redact(response.error) : "";
-    const responseJson = parseHttpResponseJson(redactedBody);
 
     const outputLines = [
       redactedBody,
@@ -2270,7 +2288,7 @@ async function executeHttpBroker(
     if (broker.expectRegex) {
       const matched = new RegExp(broker.expectRegex, "i").test(response.body);
       if (!matched) {
-        lastFailure = `${output}\n[expectation failed] ${broker.expectRegex}`.trim();
+        lastFailure = `${output}\n[expectation failed]`.trim();
         continue;
       }
     }
