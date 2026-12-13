@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 export const runtime = "nodejs";
 
 import { NextResponse } from "next/server";
@@ -15,8 +16,22 @@ const ActionSchema = z.object({
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: Promise<{ id: string }> },
+  context: { params: Promise<{ id: string }> },
 ) {
+  const requestId = randomUUID();
+  let response: NextResponse;
+  try {
+    response = await decide(request, context.params, requestId);
+  } catch {
+    response = NextResponse.json({ error: "Decision result unavailable. Refresh the run before retrying." }, { status: 500 });
+  }
+  response.headers.set("X-Request-Id", requestId);
+  response.headers.set("Cache-Control", "no-store");
+  if (response.status >= 500) console.error(JSON.stringify({ event: "approval_failed", requestId }));
+  return response;
+}
+
+async function decide(request: NextRequest, params: Promise<{ id: string }>, requestId: string) {
   const auth = getAuthContext(request);
   if (!auth.authorized) {
     return NextResponse.json({ error: "Unauthorized" }, { status: auth.status });
@@ -49,14 +64,14 @@ export async function POST(
   }
 
   if (parsed.data.action === "approve") {
-    const result = approveAction(id, actor);
+    const result = approveAction(id, actor, requestId);
     if (!result) {
       return NextResponse.json({ error: "Approval not found or already processed" }, { status: 404 });
     }
     return NextResponse.json(result);
   }
 
-  const result = denyAction(id, actor, parsed.data.reason);
+  const result = denyAction(id, actor, parsed.data.reason, requestId);
   if (!result) {
     return NextResponse.json({ error: "Approval not found or already processed" }, { status: 404 });
   }

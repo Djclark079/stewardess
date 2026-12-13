@@ -85,3 +85,12 @@ it("preserves device policy across stale observations and invalidates approvals 
   expect(approvalScope(run, device)).not.toBe(approvalScope(run, { ...device, environmentLabel: "dev" }));
   expect(() => getDb().exec("UPDATE devices SET environmentLabel = 'oops' WHERE id = 'env'")).toThrow();
 });
+
+it("links the decision, queued execution and durable evidence to one request", () => {
+  const { run } = fixture("trace");
+  const requestId = "ee04f971-13c0-42a3-9386-1e99d3f49ea3";
+  expect(approveAction(run.id, "operator", requestId)?.evidence.requestId).toBe(requestId);
+  expect(stateStore.getPlaybookRunById(run.id)?.evidence.requestId).toBe(requestId);
+  expect(vi.mocked(queuePlaybookExecution).mock.calls.at(-1)?.[0].evidence.requestId).toBe(requestId);
+  expect(stateStore.getAuditEventsPage({ kind: "approval" }).events.some(e => e.context.requestId === requestId)).toBe(true);
+});

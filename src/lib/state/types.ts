@@ -1657,6 +1657,7 @@ export interface PlaybookRun {
   verificationSteps: PlaybookStep[];
   rollbackSteps: PlaybookStep[];
   evidence: {
+    requestId?: string;
     preSnapshot?: Record<string, unknown> & { stateHash?: string };
     postSnapshot?: Record<string, unknown> & { stateHash?: string };
     logs: string[];

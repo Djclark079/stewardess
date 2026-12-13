@@ -82,7 +82,9 @@ async function fetchJson<T>(input: RequestInfo, init?: RequestInit): Promise<T> 
     if (res.status === 401 || res.status === 403) {
       throw new UnauthorizedError(message || `Request failed with status ${res.status}`, res.status);
     }
-    throw new Error(message || `Request failed with status ${res.status}`);
+    const requestId = res.headers.get("X-Request-Id");
+    const reference = requestId && /^[a-f0-9-]{36}$/i.test(requestId) ? " (request " + requestId + ")" : "";
+    throw new Error((message || `Request failed with status ${res.status}`) + reference);
   }
   return (await res.json()) as T;
 }

@@ -213,3 +213,12 @@ it("preserves the last Owner credential on invalid or unsafe expirations", async
   })).toThrow();
   expect(getAuthContext(request("state", key)).authorized).toBe(true);
 });
+
+it("returns a server-generated reference on approval errors without echoing client headers", async () => {
+  const response = await decide(new NextRequest("https://test.local/api/approvals/fixture", {
+    method: "POST", headers: { "X-Request-Id": "untrusted-input" },
+  }), { params: Promise.resolve({ id: "fixture" }) });
+  expect(response.status).toBe(401);
+  expect(response.headers.get("X-Request-Id")).toMatch(/^[a-f0-9-]{36}$/);
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
+});

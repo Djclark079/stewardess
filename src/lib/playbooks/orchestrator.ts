@@ -42,6 +42,7 @@ export function queuePlaybookExecution(
       deviceId: run.deviceId,
       reason,
       stamp: executionStamp(run),
+      requestId: run.evidence.requestId,
       requestedAt: new Date().toISOString(),
     },
     `${PLAYBOOK_EXECUTE_JOB_KIND}:${run.id}:${executionStamp(run)}`,
@@ -80,7 +81,7 @@ async function quarantineInterruptedRun(run: PlaybookRun) {
   if (!stateStore.transitionPlaybookExecution(run, stopped)) return staleResult();
   await stateStore.addAction({
     actor: "steward", kind: "playbook", message: summary,
-    context: { playbookRunId: run.id, deviceId: run.deviceId, status: stopped.status },
+    context: { playbookRunId: run.id, deviceId: run.deviceId, status: stopped.status, requestId: run.evidence.requestId },
   });
   return { status: stopped.status, summary, run: stopped };
 }
@@ -181,6 +182,7 @@ export async function executeQueuedPlaybookRun(payload: Record<string, unknown>)
     message: `Playbook "${result.name}" on ${device.name}: ${result.status}`,
     context: {
       playbookRunId: result.id,
+      requestId: result.evidence.requestId,
       deviceId: device.id,
       status: result.status,
     },

@@ -67,7 +67,7 @@ export function createApproval(run: PlaybookRun, device: Device): PlaybookRun {
 /**
  * Approve a pending playbook run.
  */
-export function approveAction(id: string, approvedBy: string): PlaybookRun | undefined {
+export function approveAction(id: string, approvedBy: string, requestId?: string): PlaybookRun | undefined {
   const run = stateStore.getPlaybookRunById(id);
   if (!run || run.status !== "pending_approval") return undefined;
   if (isPlaybookApprovalExpired(run)) {
@@ -89,6 +89,7 @@ export function approveAction(id: string, approvedBy: string): PlaybookRun | und
     || run.evidence.preSnapshot?.approvalScope !== approvalScope(run, device)) return undefined;
   updated.evidence = {
     ...run.evidence,
+    requestId,
     preSnapshot: { ...run.evidence.preSnapshot, approvalScope: approvalScope(updated, device) },
   };
   if (!stateStore.transitionPendingApproval(run, updated)) return undefined;
@@ -98,7 +99,7 @@ export function approveAction(id: string, approvedBy: string): PlaybookRun | und
     actor: "user",
     kind: "approval",
     message: `Approved: "${run.name}" on device ${run.deviceId}`,
-    context: { playbookRunId: run.id, approvedBy },
+    context: { playbookRunId: run.id, approvedBy, requestId },
   });
 
   return updated;
@@ -111,6 +112,7 @@ export function denyAction(
   id: string,
   deniedBy: string,
   reason: string = "",
+  requestId?: string,
 ): PlaybookRun | undefined {
   const run = stateStore.getPlaybookRunById(id);
   if (!run || run.status !== "pending_approval") return undefined;
@@ -124,6 +126,7 @@ export function denyAction(
     ...run,
     status: "denied",
     deniedBy,
+    evidence: { ...run.evidence, requestId },
     deniedAt: now,
     denialReason: reason,
     updatedAt: now,
@@ -135,7 +138,7 @@ export function denyAction(
     actor: "user",
     kind: "approval",
     message: `Denied: "${run.name}" on device ${run.deviceId}${reason ? ` — ${reason}` : ""}`,
-    context: { playbookRunId: run.id, deniedBy, reason },
+    context: { playbookRunId: run.id, deniedBy, reason, requestId },
   });
 
   return updated;
