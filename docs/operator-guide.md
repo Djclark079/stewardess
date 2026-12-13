@@ -232,3 +232,11 @@ node tools/offline-state.mjs restore-private NEW_DIRECTORY/archive NEW_RESTORE_D
 ```
 
 Use a trusted, isolated recovery machine, a private key file with mode 0600 and an unused restore path. Verify the restored databases, evidence and vault before promotion. Keep the archive store access-controlled. Anyone with the public key can construct a new archive, so protect against substitution and deletion separately. Retain older recovery keys while their archives are needed.
+
+### Scheduled backup operation on Linux AMD64
+
+Backups default to disabled. Mount a dedicated writable directory at `/backups` with access for UID 1001 and mount only the public recipient file read-only at `/run/secrets/steward_backup_public`. Keep the existing vault wrapping key mount. Use private temporary storage at `/tmp` with enough space for a complete trial restore. Protect it against access by other users and clear abandoned verification directories after an interruption.
+
+After testing recovery with disposable data, an Owner can [enable the schedule](api.md#scheduled-backups). The first attempt runs within a minute when an active Owner exists. The scheduler runs independently of network workers. A source change during encryption invalidates that attempt. Failed attempts retry after 15 minutes. A 30-minute timeout bounds each attempt. A verified status means a trial restore passed using the in-memory archive key. Separately rehearse operator recovery with the private key.
+
+Monitor lastVerified and free space. Timestamps in lastRun are Unix milliseconds. The run ID names the backup directory. Only completed archive subdirectories are recovery candidates. No automatic deletion occurs. Use separate storage retention and immutable copies. A continuously busy source may require a planned offline backup.

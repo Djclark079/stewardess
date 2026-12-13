@@ -1556,7 +1556,7 @@ export interface AuthSettings {
 
 export interface SettingsHistoryEntry<T = Record<string, unknown>> {
   id: string;
-  domain: "runtime" | "system" | "auth";
+  domain: "runtime" | "system" | "auth" | "backups";
   version: number;
   effectiveFrom: string;
   payload: T;

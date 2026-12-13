@@ -23,6 +23,8 @@ export async function startConfiguredWorkers(): Promise<string> {
 export function registerWorkerStartup(): void {
   if (processState.stewardWorkerStartup) return;
   processState.stewardWorkerStartup = true;
+  void import("@/lib/agent/backups").then(({ registerBackups }) => registerBackups())
+    .catch(() => console.error("Backup scheduler unavailable"));
   // Keep liveness available even when the persisted state requires recovery.
   void startConfiguredWorkers().then(status => {
     console.info(JSON.stringify({ event: "worker_startup", status }));

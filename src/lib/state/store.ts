@@ -2799,6 +2799,14 @@ class StateStore {
     });
   }
 
+  backupPolicy(asOf?: string) {
+    return this.getLatestSettingsHistoryEntry(getDb(), "backups", asOf);
+  }
+
+  recordBackupPolicy(payload: Record<string, unknown>) {
+    return this.appendSettingsHistory(getDb(), "backups", payload);
+  }
+
   getSettingsHistory(
     domain: SettingsHistoryEntry["domain"],
     limit = 100,

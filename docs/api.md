@@ -114,3 +114,13 @@ Only an Admin or Owner can supply `environmentLabel` (prod, staging, dev, lab) o
 ### Pausing a provider
 
 Send `{"provider":"custom","enabled":false}` to `POST /api/providers` to pause the provider without requiring a successful model lookup. If it was the last enabled provider, no provider is automatically selected on restart. New model requests to a disabled provider are rejected. This action preserves saved credentials and does not cancel calls already in progress. Use Disconnect to remove local credentials. Revoke access at the upstream provider separately when required.
+
+### Scheduled backups
+
+Only an Owner can use `/api/settings/backups`. GET returns the current policy, version, effective time and last run. For historical policy only, supply `asOf` as an ISO UTC timestamp. POST takes the version read from GET and an entire replacement policy. Reload on HTTP 409.
+
+```json
+{"version":0,"policy":{"enabled":true,"intervalHours":24,"recipientSha256":"REPLACE_WITH_64_LOWERCASE_HEX_CHARACTERS"}}
+```
+
+Use a whole interval of 1–168 hours. To stop future runs, send the current version and `{"enabled":false}` as the policy. Running jobs finish normally. The API accepts no paths or private key material.
