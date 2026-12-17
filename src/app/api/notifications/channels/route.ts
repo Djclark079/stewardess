@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { isAuthorized } from "@/lib/auth/guard";
-import { redactNotificationChannel } from "@/lib/notifications/manager";
+import { redactNotificationChannel, validWebhookTarget } from "@/lib/notifications/manager";
 import { vault } from "@/lib/security/vault";
 import { stateStore } from "@/lib/state/store";
 import type { NotificationChannel } from "@/lib/state/types";
@@ -45,6 +45,10 @@ export async function POST(request: NextRequest) {
   const payload = createChannelSchema.safeParse(await request.json().catch(() => ({})));
   if (!payload.success) {
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
+  }
+
+  if (payload.data.kind === "webhook" && !validWebhookTarget(payload.data.target)) {
+    return NextResponse.json({ error: "Use HTTPS without embedded credentials." }, { status: 400 });
   }
 
   const now = new Date().toISOString();

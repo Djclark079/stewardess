@@ -282,3 +282,7 @@ HTTP broker requests require a single HTTPS scheme, verified TLS and an IPv4 dev
 Protocol broker credential selection excludes invalid and pending records. A provided credential requires an explicit validation context. SSH stops after an authentication rejection. Check the selected adapter, account and trust settings before retrying.
 
 Each viewer bootstrap grants one WebSocket upgrade for up to 30 seconds within the active lease. The reverse proxy must preserve the exact query string and forward upgrades to the same Stewardess process. Disable query logging for both viewer paths. Reconnect requests a fresh bootstrap with the existing viewer grant. After its expiry request a new grant. The handshake check does not itself disconnect established sockets.
+
+### Notification destinations
+
+Configure the final HTTPS webhook URL directly. HTTP and redirects are disabled. Keep secrets out of URL parameters and configuration headers. Use the dedicated vault secret field. Create a separate channel for a new destination or clear the original secret before editing its target. Delivery errors record HTTP status or a generic transport failure. Inspect the receiver separately for further details.

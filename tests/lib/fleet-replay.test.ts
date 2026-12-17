@@ -73,10 +73,13 @@ it("keeps evidence and one alert per outage through repeated observations and a 
       timings.push(performance.now() - then);
       expect(incidents).toHaveLength(size);
       expect(incidents.filter(row => row.status === "open")).toHaveLength(round % cycle < 6 ? size : 0);
-      if (round === 0) send.mockRejectedValueOnce(new Error("Simulated provider outage"));
+      if (round === 0) send.mockResolvedValueOnce(new Response("private-sentinel", { status: 503, statusText: "private-sentinel" }));
       const result = await processNotificationJobs(size);
       if (round === 0) {
         expect(result.failed).toBe(1);
+        expect(send).toHaveBeenCalledWith("https://fixture.invalid", expect.objectContaining({ redirect: "error" }));
+        expect(state.prepare("SELECT lastError FROM notification_deliveries WHERE status='failed'").get())
+          .toEqual({ lastError: "Notification receiver returned HTTP 503" });
         expect(result.delivered).toBe(size - 1);
         state.close(); audit.close(); start();
         continue;
@@ -149,4 +152,13 @@ it("trims equal timestamps deterministically and rolls back if trimming fails", 
     expect(state.prepare("SELECT COUNT(*) AS n FROM finding_occurrences").get()).toEqual({ n: 5000 });
     expect(state.prepare("SELECT id FROM finding_occurrences WHERE id IN ('old-1','latest')").all()).toEqual([{ id: "latest" }]);
   } finally { state.close(); }
+});
+
+import { validWebhookTarget } from "@/lib/notifications/manager";
+
+it("requires HTTPS and rejects URL credentials before sending notifications", () => {
+  expect(validWebhookTarget("https://fixture.invalid/hook")).toBe(true);
+  for (const invalid of ["http://fixture.invalid", "https://user:pass@fixture.invalid", "file:///tmp", "invalid"]) {
+    expect(validWebhookTarget(invalid)).toBe(false);
+  }
 });

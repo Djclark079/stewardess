@@ -65,12 +65,22 @@ function notificationText(event: NotificationEventInput): string {
   return `${event.title}\n${severityLine}${event.body}`.trim();
 }
 
-async function fetchText(response: Response): Promise<string> {
+export function validWebhookTarget(target: string) {
   try {
-    return await response.text();
-  } catch {
-    return "";
-  }
+    const url = new URL(target);
+    return url.protocol === "https:" && !url.username && !url.password;
+  } catch { return false; }
+}
+
+class DeliveryFailure extends Error {}
+
+async function postNotification(url: string, options: RequestInit) {
+  const response = await fetch(url, {
+    ...options, redirect: "error", signal: AbortSignal.timeout(15_000),
+  });
+  // A receiver may echo authentication headers or sensitive payloads.
+  await response.body?.cancel().catch(() => undefined);
+  if (!response.ok) throw new DeliveryFailure("Notification receiver returned HTTP " + response.status);
 }
 
 async function deliverTelegram(channel: NotificationChannel, event: NotificationEventInput): Promise<void> {
@@ -94,21 +104,19 @@ async function deliverTelegram(channel: NotificationChannel, event: Notification
     payload.message_thread_id = messageThreadId;
   }
 
-  const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+  await postNotification(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(payload),
   });
-
-  if (!response.ok) {
-    const body = await fetchText(response);
-    throw new Error(`Telegram delivery failed (${response.status}): ${body || response.statusText}`);
-  }
 }
 
 async function deliverWebhook(channel: NotificationChannel, event: NotificationEventInput): Promise<void> {
+  if (!validWebhookTarget(channel.target)) {
+    throw new DeliveryFailure("Webhook requires HTTPS without embedded credentials");
+  }
   const config = asRecord(channel.configJson);
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -136,7 +144,7 @@ async function deliverWebhook(channel: NotificationChannel, event: NotificationE
     headers[headerName] = `${headerPrefix}${secret}`;
   }
 
-  const response = await fetch(channel.target, {
+  await postNotification(channel.target, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -149,11 +157,6 @@ async function deliverWebhook(channel: NotificationChannel, event: NotificationE
       sentAt: nowIso(),
     }),
   });
-
-  if (!response.ok) {
-    const body = await fetchText(response);
-    throw new Error(`Webhook delivery failed (${response.status}): ${body || response.statusText}`);
-  }
 }
 
 async function deliverNotification(channel: NotificationChannel, event: NotificationEventInput): Promise<void> {
@@ -297,7 +300,7 @@ export async function processNotificationJobs(limit = 25, mayClaim = () => true)
       });
     } catch (error) {
       if (!stateStore.ownsDurableJob(job)) continue;
-      const message = error instanceof Error ? error.message : String(error);
+      const message = error instanceof DeliveryFailure ? error.message : "Notification delivery failed. Check destination and vault access.";
       stateStore.upsertNotificationDelivery({
         ...delivery,
         status: "failed",
