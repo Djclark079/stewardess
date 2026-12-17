@@ -140,3 +140,7 @@ Only global Owners can use `/api/sites/{id}/addresses`. GET lists annotations. P
 Annotations do not change device identity, primary addresses, routing, discovery permissions or adapter targets. Site inventory grants cannot access them. Successful changes record the acting principal and resource identifiers in audit. Removing a device or site removes its annotations.
 
 Current `GET /api/settings/runtime` responses include a passive `discoveryPreview` for saved rules. `usableIfEnabled` indicates an intersection with an attached private IPv4 interface after exclusions. `allAttachedIfEnabled` indicates full coverage of the detected private IPv4 interfaces. These flags do not test reachability or start workers. Historical responses omit the preview. Manual dispatch rejects an empty effective grant.
+
+### Delegation limits during review
+
+Use a single credential header. Requests carrying both Authorization and X-Steward-Token cannot authenticate to protected routes, even with a session cookie. Both inventory views recheck grant validity and device membership in one SQLite snapshot after audit recording succeeds. A concurrent site reassignment therefore takes effect before a delayed response is populated. Delegates have no access to addresses, credentials, configuration changes or remote operations. Expanding these permissions requires independent isolation review.

@@ -20,6 +20,7 @@ export interface AuthContext {
 }
 
 function presentedApiToken(request: NextRequest): string {
+  if (request.headers.has("authorization") && request.headers.has("x-steward-token")) return "";
   const bearer = request.headers.get("authorization") ?? "";
   const custom = request.headers.get("x-steward-token") ?? "";
   return custom || (bearer.startsWith("Bearer ") ? bearer.replace("Bearer ", "") : "");

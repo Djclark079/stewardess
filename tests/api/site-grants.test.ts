@@ -85,6 +85,22 @@ it("limits delegated inventory by site, role and lifetime even with a global Own
   const second = await (await POST(request("POST", { role: "ReadOnly", hours: 1 }, undefined,
     "sites/b/grants"), context("b"))).json();
   const original = stateStore.addAction.bind(stateStore);
+  // A disconnected audit sink can recover after membership has changed.
+  for (const summaryOnly of [true, false]) {
+    const delayed = vi.spyOn(stateStore, "addAction").mockImplementationOnce(async action => {
+      db.exec("UPDATE devices SET siteId='b' WHERE id='a'");
+      return original(action);
+    });
+    try {
+      const response = await (summaryOnly ? inventory(request("GET", undefined, auditor.token, "sites/a/inventory?view=summary"), context("a")) : read(auditor.token));
+      expect(await response.json()).toEqual(summaryOnly
+        ? { siteId: "a", summary: { total: 0, online: 0, offline: 0, staleOrInvalid: 0 } }
+        : { siteId: "a", devices: [] });
+    } finally {
+      delayed.mockRestore();
+      db.exec("UPDATE devices SET siteId='a' WHERE id='a'");
+    }
+  }
   let resume!: () => void;
   const blocked = new Promise<void>(resolve => { resume = resolve; });
   const stalled = vi.spyOn(stateStore, "addAction").mockImplementationOnce(async action => {

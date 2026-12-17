@@ -226,3 +226,13 @@ it("returns a server-generated reference on approval errors without echoing clie
   expect(response.headers.get("X-Request-Id")).toMatch(/^[a-f0-9-]{36}$/);
   expect(response.headers.get("Cache-Control")).toBe("no-store");
 });
+
+it("rejects mixed site and global credentials in either header order even with an Owner cookie", async () => {
+  expect((await rotate(key, "Admin")).status).toBe(200);
+  const site = "st_site_" + "a".repeat(43);
+  for (const [bearer, custom] of [[site, key], [key, site], [key, key]]) {
+    const mixed = request("settings/runtime", bearer);
+    mixed.headers.set("x-steward-token", custom);
+    expect(getAuthContext(mixed).status).toBe(401);
+  }
+});

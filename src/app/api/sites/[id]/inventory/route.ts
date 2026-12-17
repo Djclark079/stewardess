@@ -20,9 +20,13 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
   const tokenHash = hashApiToken(token);
   const authorize = () => stateStore.getAuthSettings().mode === "session" ? undefined
     : lookup.get(tokenHash, id) as { id: string; role: string } | undefined;
-  const result = db.transaction(() => {
+  const initial = db.transaction(authorize)();
+  if (!initial || !["ReadOnly", "Auditor"].includes(initial.role)) return missing();
+  // Read the inventory only after audit succeeds. Bind the final grant and
+  // membership lookup to one snapshot so reassigned devices cannot leak.
+  const snapshot = db.transaction(() => {
     const grant = authorize();
-    if (!grant || !["ReadOnly", "Auditor"].includes(grant.role)) return;
+    if (!grant || grant.id !== initial.id || grant.role !== initial.role) return;
     if (views[0] === "summary") {
       const summary = db.prepare(`
         SELECT COUNT(*) AS total,
@@ -38,19 +42,16 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
       ? db.prepare("SELECT id,name,type,status,lastSeenAt,autonomyTier,lastChangedAt FROM devices WHERE siteId = ? ORDER BY id")
       : db.prepare("SELECT id,name,type,status,lastSeenAt FROM devices WHERE siteId = ? ORDER BY id");
     return { grant, body: { siteId: id, devices: devices.all(id) } };
-  })();
-  if (!result) return missing();
+  });
   const headers = { "Cache-Control": "private, no-store" };
   try {
     await stateStore.addAction({
       actor: "user", kind: "auth", message: "Read delegated site inventory",
-      context: { siteId: id, grantId: result.grant.id, role: result.grant.role, view: views[0] ?? "devices" },
+      context: { siteId: id, grantId: initial.id, role: initial.role, view: views[0] ?? "devices" },
     });
   } catch {
     return NextResponse.json({ error: "Audit unavailable" }, { status: 503, headers });
   }
-  // An audit outage can delay a response past revocation or a role change.
-  const current = db.transaction(authorize)();
-  if (!current || current.id !== result.grant.id || current.role !== result.grant.role) return missing();
-  return NextResponse.json(result.body, { headers });
+  const result = snapshot();
+  return result ? NextResponse.json(result.body, { headers }) : missing();
 }
