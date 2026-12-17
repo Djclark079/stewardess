@@ -1,5 +1,21 @@
 # Stewardess implementation status
 
+## December 16, 2026 · Isolated review
+
+The application revision is `2fe8af6`. Two subsequent test commits extend coverage without changing the application. Local checks through `8225907` passed 294 tests across 66 files, TypeScript and lint. Earlier dated entries below describe prior revisions.
+
+| Priority | Verified in this iteration | Remaining limits |
+| --- | --- | --- |
+| P0 | Independent passphrase fixture, strict envelope boundaries in recovery and normal use, three encrypted restores during continuous writes. Webhooks require direct HTTPS and omit receiver bodies from failure records. Device screenshots use bounded offline rendering. | Package disposition, full destination and evidence review, and recovery drills on representative operator data remain production gates. Persistent backups stay disabled. |
+| P1 | After a lost acknowledgement the worker first quarantines the run. For a scoped and still authorized service recovery, only the worker winning that transition can request a fresh verification read. Simulated systemd, Docker and Windows checks passed. | A running service cannot prove which action changed it. Any further mutation requires fresh authorization. Other interrupted workflows stay quarantined. More provider disconnect and process termination scenarios remain. |
+| P2 | Pinned Node base and Playwright version, runtime npm removal and a comparison of OS package versions, Node, Chromium, package manifests and native modules between builds. | Package repositories still change. Component comparison does not establish identical image bytes. Validate each operator's proxy before exposing the service. |
+| P3 | Discovery checks permissions and attached interfaces between phases and enrichment batches. Two simulated days included restarts, clock reversal and a failed provider delivery followed by retry. | Active transports may continue until timeout. Interface fixtures cannot certify physical devices or live host, rootless and routed deployments. |
+| P4 | Delegation remains read-only. Conflicting credentials fail closed. The inventory and summary endpoints recheck grant and membership after audit. A 40-site fixture reused one address, interrupted audit writes, reopened both databases and reconciled 39 revocations in two batches. | The fixture simulates the local audit outage only. Independent isolation review, site keys, separate worker boundaries and remote partition recovery remain open. IPv6 and overlay records are inventory only. Custom JavaScript is limited to the optional isolated scoring runner. |
+
+[Release validation](https://github.com/Djclark079/stewardess/actions/runs/49997843558) verified the signed Linux AMD64 digest in [Compose](../../compose.review.yml), its SPDX inventory and build record. The independent builds matched on the checked runtime components. The release build compiled offline in 43 seconds. Linux fleet routing and persistence measured 89.1 ms at the 95th percentile. [Follow-up validation](https://github.com/Djclark079/stewardess/actions/runs/49998212830) also tested hash-only token migration, rotation and restart on a disposable volume.
+
+The local fleet replay recorded 400 notifications across 576,000 observations. The 95th percentile was 44.3 ms per round of 200 devices for routing and persistence, excluding network polling and real provider latency. The 40-site local fixture took 44 ms for 40 allowed and 40 denied requests in one run. Neither timing is a production service guarantee.
+
 ## December 13, 2026 · Isolated review
 
 The review branch through 93d5724 passed 281 local tests across 64 files, TypeScript and lint. The additional socket fixture exercised request limits and recovery after a timeout. The release input check verified 403 committed files. Treat older snapshots below as history. These results support isolated evaluation only.
