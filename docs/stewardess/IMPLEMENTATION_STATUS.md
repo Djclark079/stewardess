@@ -14,6 +14,8 @@ The application revision is `2fe8af6`. Two subsequent test commits extend covera
 
 [Release validation](https://github.com/Djclark079/stewardess/actions/runs/49997843558) verified the signed Linux AMD64 digest in [Compose](../../compose.review.yml), its SPDX inventory and build record. The independent builds matched on the checked runtime components. The release build compiled offline in 43 seconds. Linux fleet routing and persistence measured 89.1 ms at the 95th percentile. [Follow-up validation](https://github.com/Djclark079/stewardess/actions/runs/49998212830) also tested hash-only token migration, rotation and restart on a disposable volume.
 
+An isolated Ubuntu AMD64 rollout used the verified digest for the application and relay. All three services were healthy. Both SQLite integrity checks passed. Liveness returned 200 and anonymous requests for state, vault, readiness and backup settings returned 401. The project remained unenrolled with loopback bindings and no persistent backup mount. The temporary rollback snapshot was removed after verification.
+
 The local fleet replay recorded 400 notifications across 576,000 observations. The 95th percentile was 44.3 ms per round of 200 devices for routing and persistence, excluding network polling and real provider latency. The 40-site local fixture took 44 ms for 40 allowed and 40 denied requests in one run. Neither timing is a production service guarantee.
 
 ## December 13, 2026 · Isolated review

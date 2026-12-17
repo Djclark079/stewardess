@@ -247,7 +247,7 @@ Allow at least ten seconds for normal container shutdown. On SIGTERM or SIGINT t
 
 ### Interrupted playbooks
 
-Queued playbooks recheck the target and approval before each operation and persist progress on either side of dispatch. A waiting read resumes in its recorded phase. A rollback wait never restarts the failed forward action. Failed rollbacks, inconsistent checkpoints and uncertain interrupted work require review. Inspect the last saved receipt, independently verify device state, and authorize a fresh run if needed. A receipt alone cannot confirm the final state of an external device.
+Queued playbooks recheck the target and approval before each operation and persist progress on either side of dispatch. A waiting read resumes in its recorded phase. A rollback wait never restarts the failed forward action. Failed rollbacks, inconsistent checkpoints and uncertain interrupted work require review. For an interrupted service recovery, look for a running or unknown readback in the quarantine audit entry. The worker attempts this check only while the original scoped verification is still authorized. A running result cannot identify what caused the recovery. Inspect the last saved receipt, independently verify device state, and authorize a fresh run if needed. A receipt alone cannot confirm the final state of an external device.
 
 ### HTTPS viewer proxy
 
@@ -255,7 +255,7 @@ For direct access the browser connects to the same host on the next port, such a
 
 ### Pinned upgrade baseline
 
-[compose.review.yml](../compose.review.yml) runs the signed 93d5724 Linux AMD64 review baseline for disposable upgrade exercises. The image scan flagged package matches at medium severity or higher. Keep this release isolated until those findings are reviewed. Use a separate project with an unused loopback port and a disposable vault key on an isolated host. Follow the signature verification procedure above using the image printed by `docker compose -f compose.review.yml config --images`. It omits desktop access, packet capture and backup storage. Never start this older image on state already migrated by a newer version.
+[compose.review.yml](../compose.review.yml) pins the signed Linux AMD64 review image by digest for disposable upgrade exercises. The image scan flagged package matches at medium severity or higher. Keep this release isolated until those findings are reviewed. Use a separate project with an unused loopback port and a disposable vault key on an isolated host. Follow the signature verification procedure above using the image printed by `docker compose -f compose.review.yml config --images`. This Compose file leaves desktop access, packet capture and backup storage disabled. The image still includes packet capture tools. Never start this image on state already migrated by a newer version.
 
 ### Remediation compatibility and limits
 
