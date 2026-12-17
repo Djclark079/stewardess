@@ -77,6 +77,11 @@ const encryptPayload = (payload: VaultPayload, key: Buffer): EncryptedEnvelope =
 };
 
 const decryptPayload = (envelope: EncryptedEnvelope, key: Buffer): VaultPayload => {
+  for (const value of [envelope.iv, envelope.ciphertext, envelope.authTag]) {
+    if (typeof value !== "string" || !value || Buffer.from(value, "base64").toString("base64") !== value) {
+      throw new Error("Invalid vault encoding.");
+    }
+  }
   if (Buffer.from(envelope.authTag, "base64").length !== 16 || Buffer.from(envelope.iv, "base64").length !== 12) {
     throw new Error("Invalid vault envelope.");
   }

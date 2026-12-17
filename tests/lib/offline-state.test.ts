@@ -195,3 +195,32 @@ it("recovers only a verified passphrase vault with a fresh data key and never mo
     expect(Buffer.concat([decrypt.update(Buffer.from(copy.ciphertext, "base64")), decrypt.final()]).toString()).toBe(payload);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+it("accepts an independent legacy vector and rejects ambiguous field boundaries", () => {
+  // Python hashlib.scrypt and Web Crypto AES-GCM with sequential salt and IV bytes.
+  const root = mkdtempSync(join(tmpdir(), "legacy-vector-"));
+  const path = (name: string) => join(root, name);
+  const iv = "AAECAwQFBgcICQoL";
+  const ciphertext = "Pb+aT+vPI1/P6kdAEBp69n2is7qEqAu7UzSuqzlMr1zPthzGgXLXEHI0SyM=";
+  const authTag = "pqlIeb79sR/xip9CnEYa6g==";
+  try {
+    mkdirSync(path("source"));
+    writeFileSync(path("source/vault.meta.json"), JSON.stringify({ salt: "AAECAwQFBgcICQoLDA0ODw==" }));
+    writeFileSync(path("pass"), "fixture-only", { mode: 0o600 });
+    writeFileSync(path("key"), randomBytes(32).toString("hex"));
+    for (const [name, fields] of Object.entries({
+      shifted: { iv: iv.slice(0, -4), ciphertext: iv.slice(-4) + ciphertext, authTag },
+      malformed: { iv, ciphertext: ciphertext + "!", authTag },
+      valid: { iv, ciphertext, authTag },
+    })) {
+      const file = path("source/vault.enc.json");
+      writeFileSync(file, JSON.stringify(fields));
+      const result = spawnSync(process.execPath, ["tools/offline-state.mjs", "recover-vault",
+        path("source"), path(name), path("pass"), path("key")]);
+      expect(result.status).not.toBeNull();
+      expect(result.status === 0).toBe(name === "valid");
+      expect(existsSync(path(name + "/vault-only/vault.key"))).toBe(name === "valid");
+      expect(readFileSync(file, "utf8")).toBe(JSON.stringify(fields));
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

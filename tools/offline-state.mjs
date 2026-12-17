@@ -58,9 +58,15 @@ async function verifyPayload(root, dataKey) {
 async function readPayload(root, dataKey) {
   assert(dataKey.length === 32, "Unexpected key length");
   const envelope = JSON.parse(await readFile(join(root, "vault.enc.json"), "utf8"));
-  const payload = JSON.parse(open(Buffer.concat(["iv", "ciphertext", "authTag"].map(
-    name => Buffer.from(envelope[name], "base64"),
-  )), dataKey, Buffer.alloc(0)).toString("utf8"));
+  const parts = ["iv", "ciphertext", "authTag"].map(name => {
+    const value = envelope[name];
+    assert(typeof value === "string" && value.length > 0, "Missing vault field");
+    const decoded = Buffer.from(value, "base64");
+    assert(decoded.toString("base64") === value, "Invalid vault encoding");
+    return decoded;
+  });
+  assert(parts[0].length === 12 && parts[2].length === 16, "Invalid vault envelope");
+  const payload = JSON.parse(open(Buffer.concat(parts), dataKey, Buffer.alloc(0)).toString("utf8"));
   assert(payload.version === 1 && payload.secrets && typeof payload.secrets === "object"
     && !Array.isArray(payload.secrets) && Object.values(payload.secrets).every(v => typeof v === "string"), "Invalid vault");
   return payload;
