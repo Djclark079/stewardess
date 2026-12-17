@@ -89,6 +89,7 @@ jobs:
           echo "$baseline" | grep -Eq '^ghcr.io/djclark079/stewardess@sha256:[a-f0-9]{64}$'
           docker pull --platform linux/amd64 "$baseline"
           sh tests/docker/rollback-smoke.sh "$baseline" stewardess:local
+          sh tests/docker/token-migration.sh "$baseline" stewardess:local
 
   private-image:
     needs: validate

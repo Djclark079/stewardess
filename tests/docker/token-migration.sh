@@ -52,11 +52,21 @@ async function setup() {
   const token = fs.readFileSync("/fixture", "utf8").trim();
   assert.equal((await post("settings/auth-token", { token })).status, 200);
   const auth = await fetch(base + "auth/me", { headers: { authorization: "Bearer " + token } });
-  assert.equal((await auth.json()).role, "Owner");
+  assert.equal((await auth.json()).role, "ReadOnly");
 }
 setup().catch(e => { console.error(e.message); process.exitCode = 1; });
 JS
 stop
+# The pinned baseline already supports token scopes. Reconstruct the older
+# hash-only record on this stopped, disposable volume before opening it.
+docker run --pull never --rm -i --network none --cap-drop ALL -v "$volume:/app/.steward" --entrypoint node "$image" <<'JS'
+const db = new (require("node:sqlite").DatabaseSync)("/app/.steward/steward_state.db");
+const assert = require("node:assert/strict");
+assert.ok(db.prepare("SELECT 1 FROM metadata WHERE key='auth.apiTokenHash' AND value<>''").get());
+const result = db.prepare("DELETE FROM metadata WHERE key IN ('auth.apiTokenRole','auth.apiTokenId','auth.tokenScopeMigrated')").run();
+assert.equal(result.changes, 3);
+db.close();
+JS
 image=$candidate
 for phase in migrate restart; do
   launch key
@@ -73,7 +83,9 @@ async function check() {
   const headers = { authorization: "Bearer " + token, "content-type": "application/json" };
   const who = value => fetch(base + "auth/me", { headers: { authorization: "Bearer " + value } }).then(r => r.json());
   if (process.argv[2] === "migrate") {
-    assert.equal((await who(token)).role, "Owner");
+    const legacy = await who(token);
+    assert.equal(legacy.role, "Owner");
+    assert.equal(legacy.serviceId, "legacy");
     const changed = await fetch(base + "settings/auth-token", {
       method: "POST", headers, body: JSON.stringify({ token: next, role: "ReadOnly" }),
     });

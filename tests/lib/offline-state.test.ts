@@ -78,25 +78,32 @@ it("restores both databases and evidence, rotates only the wrapping key and reje
         audit.prepare("INSERT INTO marker VALUES (?)").run(String(writes));
       }, 2);
       try {
-        const child = spawn(process.execPath, [
-          "tools/offline-state.mjs", "snapshot-public", path("source"), path("online"),
-          path("recipient"), path("current"), pin,
-        ]);
-        expect(await new Promise((resolve, reject) => child.once("exit", resolve).once("error", reject))).toBe(0);
+        let previous = 0;
+        for (let round = 0; round < 3; round++) {
+          const archive = "online-" + round;
+          const dest = "live-" + round;
+          const child = spawn(process.execPath, [
+            "tools/offline-state.mjs", "snapshot-public", path("source"), path(archive),
+            path("recipient"), path("current"), pin,
+          ]);
+          expect(await new Promise((resolve, reject) => child.once("exit", resolve).once("error", reject))).toBe(0);
+          expect(run("restore-private", archive + "/archive", dest, "private", "current").status).toBe(0);
+          const latest = (name: string) => {
+            const copy = new Database(path(dest + "/state/steward_" + name + ".db"), { readonly: true });
+            try {
+              return Number(copy.prepare("SELECT max(CAST(value AS INTEGER)) FROM marker").pluck().get());
+            } finally { copy.close(); }
+          };
+          const sequence = latest("audit");
+          expect(sequence).toBeGreaterThan(previous);
+          expect([0, 1]).toContain(latest("state") - sequence);
+          previous = sequence;
+        }
         expect(writes).toBeGreaterThan(1);
       } finally {
         clearInterval(timer);
         audit.close();
       }
-      expect(run("restore-private", "online/archive", "live", "private", "current").status).toBe(0);
-      const latest = (name: string) => {
-        const copy = new Database(path("live/state/steward_" + name + ".db"), { readonly: true });
-        try {
-          return Number(copy.prepare("SELECT max(CAST(value AS INTEGER)) FROM marker").pluck().get());
-        } finally { copy.close(); }
-      };
-      expect(latest("audit")).toBeGreaterThan(0);
-      expect([0, 1]).toContain(latest("state") - latest("audit"));
       db.pragma("wal_checkpoint(RESTART)");
       db.exec("INSERT INTO marker VALUES ('after snapshot')");
       const log = readFileSync(path("source/steward_state.db-wal"));
@@ -145,7 +152,7 @@ it("restores both databases and evidence, rotates only the wrapping key and reje
     expect(restore("damaged", "current").status).not.toBe(0);
     expect(existsSync(path("damaged/state"))).toBe(false);
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
+}, 30_000);
 
 it("recovers only a verified passphrase vault with a fresh data key and never modifies the source", () => {
   const root = mkdtempSync(join(tmpdir(), "legacy-vault-"));
