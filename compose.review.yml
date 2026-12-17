@@ -1,7 +1,7 @@
-# Review baseline 2fe8af6. No desktop, packet capture or scheduled backup mounts.
+# Review baseline 6bae979. No desktop, packet capture or scheduled backup mounts.
 services:
   steward:
-    image: ghcr.io/djclark079/stewardess@sha256:0ad3e95302e58fd0a9fc8a16c1c7ad0ca8dd224d554f2741440b20d0c55cb980
+    image: ghcr.io/djclark079/stewardess@sha256:c311bbb4234655684f43854f52171d1f36e1ce348555c18467b871fd8896025c
     platform: linux/amd64
     secrets:
       - steward_vault_key
