@@ -23,7 +23,7 @@ export const defaultRuntimeSettings = (): RuntimeSettings => ({
   nmapFingerprintTimeoutMs: 30_000,
   incrementalNmapTargets: 8,
   deepNmapTargets: 48,
-  enablePacketIntel: true,
+  enablePacketIntel: false,
   packetIntelDurationSec: 5,
   packetIntelMaxPackets: 2_500,
   packetIntelTopTalkers: 12,

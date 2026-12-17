@@ -6,6 +6,7 @@ docker run --rm --network none --read-only --cap-drop ALL -i --entrypoint node "
 const fs = require("node:fs");
 const assert = require("node:assert/strict");
 assert.equal(process.arch, "x64");
+assert.ok(fs.existsSync("/usr/bin/tshark"));
 assert.equal(process.getuid(), 1001);
 assert.deepEqual(fs.readdirSync(".steward"), []);
 const files = fs.readdirSync(".", {recursive: true});

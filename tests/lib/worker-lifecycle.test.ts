@@ -185,3 +185,20 @@ it("persists worker verbosity and never emits raw exception or dynamic lane text
     stateStore.setRuntimeSettings(prior);
   }
 });
+
+it("requires a fresh capture opt-in on upgrade while preserving historical settings", () => {
+  const db = getDb();
+  const settings = stateStore.getRuntimeSettings();
+  expect(settings.enablePacketIntel).toBe(false);
+  const old = { ...settings, enablePacketIntel: true };
+  const when = new Date().toISOString();
+  db.prepare(`INSERT INTO settings_history(id,domain,version,effectiveFrom,payload,actor,createdAt)
+    SELECT 'legacy-capture','runtime',coalesce(max(version),0)+1,?,?,'steward',?
+    FROM settings_history WHERE domain='runtime'`).run(when, JSON.stringify(old), when);
+  expect(stateStore.getRuntimeSettings().enablePacketIntel).toBe(false);
+  expect(stateStore.getRuntimeSettings(when).enablePacketIntel).toBe(true);
+  stateStore.setRuntimeSettings(old);
+  expect(stateStore.getRuntimeSettings().enablePacketIntel).toBe(true);
+  stateStore.setRuntimeSettings(settings);
+  expect(stateStore.getRuntimeSettings().enablePacketIntel).toBe(false);
+});

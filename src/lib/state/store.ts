@@ -1531,9 +1531,13 @@ class StateStore {
   }
 
   private readRuntimeSettings(db: Database.Database, asOf?: string): RuntimeSettings {
-    const snapshot = this.getLatestSettingsHistoryEntry<RuntimeSettings>(db, "runtime", asOf);
+    const snapshot = this.getLatestSettingsHistoryEntry<RuntimeSettings & { captureOptInVersion?: number }>(db, "runtime", asOf);
     if (snapshot) {
-      return this.coerceRuntimeSettings(snapshot.payload);
+      // Prior releases seeded true even without consent. Only settings written
+      // under the opt-in contract can authorize capture in current operation.
+      const settings = this.coerceRuntimeSettings(snapshot.payload);
+      if (!asOf && snapshot.payload.captureOptInVersion !== 1) settings.enablePacketIntel = false;
+      return settings;
     }
 
     const rows = db.prepare("SELECT key, value FROM metadata WHERE key LIKE 'runtime.%'").all() as Array<{ key: string; value: string }>;
@@ -1563,7 +1567,7 @@ class StateStore {
       nmapFingerprintTimeoutMs: map.get("runtime.nmapFingerprintTimeoutMs"),
       incrementalNmapTargets: map.get("runtime.incrementalNmapTargets"),
       deepNmapTargets: map.get("runtime.deepNmapTargets"),
-      enablePacketIntel: map.get("runtime.enablePacketIntel"),
+      enablePacketIntel: false, // Legacy metadata alone is never consent.
       packetIntelDurationSec: map.get("runtime.packetIntelDurationSec"),
       packetIntelMaxPackets: map.get("runtime.packetIntelMaxPackets"),
       packetIntelTopTalkers: map.get("runtime.packetIntelTopTalkers"),
@@ -2927,7 +2931,7 @@ class StateStore {
         this.appendSettingsHistory(
           db,
           "runtime",
-          normalized as unknown as Record<string, unknown>,
+          { ...normalized, captureOptInVersion: 1 },
           options?.actor ?? "user",
           options?.effectiveFrom,
         );

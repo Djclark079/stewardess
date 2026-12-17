@@ -53,6 +53,7 @@ async function setup() {
   const { settings } = await get("settings/runtime");
   assert.equal(settings.startWorkersOnBoot, false);
   assert.equal(settings.discoveryEnabled, false);
+  assert.equal(settings.enablePacketIntel, false);
   assert.equal((await get("ready")).workers, "on-demand");
   const saved = await post("settings/runtime", { ...settings, startWorkersOnBoot: true });
   assert.equal(saved.status, 200);
