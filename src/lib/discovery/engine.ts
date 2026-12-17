@@ -1,5 +1,5 @@
 import { isLocalDevice } from "@/lib/state/site";
-import { discoveryAuthorization, validScope } from "./authorization";
+import { discoveryAuthorization, discoveryCheckpoint, validScope } from "./authorization";
 import { collectActiveCandidates } from "@/lib/discovery/active";
 import { mergeDiscoveryCandidates } from "@/lib/discovery/classify";
 import { buildObservation, dedupeObservations } from "@/lib/discovery/evidence";
@@ -992,7 +992,10 @@ const applyPacketIntelSnapshot = (
 export const runDiscovery = async (options: DiscoveryRunOptions = {}): Promise<DiscoverySnapshot> => {
   const settings = stateStore.getRuntimeSettings();
   if (!settings.discoveryEnabled || !validScope(settings)) throw Error("Discovery requires an authorized network scope");
-  const authorization = discoveryAuthorization(settings, getLocalIpv4Interfaces());
+  const attached = getLocalIpv4Interfaces();
+  const authorization = discoveryAuthorization(settings, attached);
+  const validate = discoveryCheckpoint(settings, attached);
+  const checkpoint = () => validate(stateStore.getRuntimeSettings(), getLocalIpv4Interfaces());
   if (!authorization.usable) throw Error("No attached network has an effective discovery grant");
   const localIps = getLocalInterfaceIdentity().ipSet;
   const isManagedCandidate = (candidate: DiscoveryCandidate): boolean =>
@@ -1033,6 +1036,7 @@ export const runDiscovery = async (options: DiscoveryRunOptions = {}): Promise<D
     },
     async () => collectPassiveCandidates(),
   );
+  checkpoint();
   const passive = passiveRaw
     .map(normalizeCandidate)
     .filter(isManagedCandidate);
@@ -1062,6 +1066,7 @@ export const runDiscovery = async (options: DiscoveryRunOptions = {}): Promise<D
 
   /* ── Phase 2: Port Scan ───────────────────────────────────────────── */
 
+  checkpoint();
   const seedIps = [...passive, ...multicastCandidates].map((c) => c.ip);
   const activeRaw = await runBudgetedStep(
     "active discovery",
@@ -1097,6 +1102,7 @@ export const runDiscovery = async (options: DiscoveryRunOptions = {}): Promise<D
 
   // Adapter discovery sources
   const knownIps = [...new Set([...passive.map((c) => c.ip), ...multicastCandidates.map((c) => c.ip), ...active.map((c) => c.ip)])];
+  checkpoint();
   const adapterCandidatesRaw = await runBudgetedStep(
     "adapter discovery",
     [] as DiscoveryCandidate[],
@@ -1118,6 +1124,7 @@ export const runDiscovery = async (options: DiscoveryRunOptions = {}): Promise<D
 
   const allCandidates = [...passive, ...multicastCandidates, ...active, ...adapterCandidates];
   const state = await stateStore.getState();
+  checkpoint();
   let merged = hydrateCandidatesFromDevices(mergeDiscoveryCandidates(allCandidates), state.devices.filter(isLocalDevice));
 
   // Passive packet intelligence (Wireshark-style metadata via tshark)
@@ -1146,6 +1153,7 @@ export const runDiscovery = async (options: DiscoveryRunOptions = {}): Promise<D
     }
   }
 
+  checkpoint();
   // Adapter enrichment
   merged = merged.filter(isManagedCandidate);
   if (authorization.allAttached) merged = await runBudgetedStep(
@@ -1170,6 +1178,7 @@ export const runDiscovery = async (options: DiscoveryRunOptions = {}): Promise<D
           break;
         }
 
+        checkpoint();
         const batch = merged.slice(idx, idx + maxConcurrency);
         const batchResults = await Promise.all(
           batch.map(async (candidate) => normalizeCandidate(await adapterRegistry.enrichCandidate(candidate))),
@@ -1184,6 +1193,7 @@ export const runDiscovery = async (options: DiscoveryRunOptions = {}): Promise<D
 
   /* ── Phase 5: Classification (happens in candidateToDevice, called by loop.ts) ── */
 
+  checkpoint();
   const discoveredAt = new Date().toISOString();
   const timedOutPhaseCount = phaseTelemetry.filter((phase) => phase.status === "timed_out").length;
   const skippedPhaseCount = phaseTelemetry.filter((phase) => phase.status === "skipped").length;

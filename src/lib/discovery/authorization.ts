@@ -60,3 +60,25 @@ export function discoveryAuthorization(scope: Scope, interfaces: LocalIpv4Interf
     }),
   };
 }
+
+// Snapshot only authority-bearing settings. A revoked cycle cannot resume if
+// another interface appears or the original grant is later restored.
+type DiscoveryAuthority = Scope & Partial<Record<"enableMdnsDiscovery" | "enableSsdpDiscovery"
+  | "enablePacketIntel" | "enableSnmpProbe" | "enableAdvancedNmapFingerprint" | "enableBrowserObservation", boolean>>;
+
+export function discoveryCheckpoint(initial: DiscoveryAuthority, attached: LocalIpv4Interface[]) {
+  const stamp = (s: DiscoveryAuthority, interfaces: LocalIpv4Interface[]) => JSON.stringify([
+    s.discoveryEnabled, s.discoveryInterfaces, s.discoveryAllow, s.discoveryExclude,
+    s.enableMdnsDiscovery, s.enableSsdpDiscovery, s.enablePacketIntel, s.enableSnmpProbe,
+    s.enableAdvancedNmapFingerprint, s.enableBrowserObservation,
+    interfaces.map(i => JSON.stringify([i.name, i.ip, i.netmask, i.virtual])).sort(),
+  ]);
+  const expected = stamp(initial, attached);
+  let revoked = false;
+  return (current: DiscoveryAuthority, interfaces: LocalIpv4Interface[]) => {
+    if (revoked || !current.discoveryEnabled || stamp(current, interfaces) !== expected) {
+      revoked = true;
+      throw Error("Discovery stopped because authorization or attached networks changed");
+    }
+  };
+}

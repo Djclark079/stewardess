@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { discoveryAuthorization, validScope } from "@/lib/discovery/authorization";
+import { discoveryAuthorization, discoveryCheckpoint, validScope } from "@/lib/discovery/authorization";
 
 const fixture = [{ name: "lab", ip: "192.0.2.2", netmask: "255.255.255.0", virtual: false }];
 const policy = { discoveryEnabled: true, discoveryAllow: ["192.0.2.0/24"], discoveryInterfaces: ["lab"] };
@@ -39,4 +39,17 @@ it("previews the effective grant after subtracting overlapping and adjacent excl
   expect(discoveryAuthorization({ ...policy, discoveryInterfaces: ["absent"] }, fixture).usable).toBe(false);
   expect(discoveryAuthorization({ ...policy, discoveryAllow: ["198.51.100.0/24"] }, fixture).usable).toBe(false);
   expect(discoveryAuthorization({ ...policy, discoveryEnabled: false }, fixture).usable).toBe(false);
+});
+
+it.each(["bridge", "host", "rootless"])("stops a simulated %s cycle on grant or interface drift", mode => {
+  const attached = [{ ...fixture[0], name: mode, virtual: mode !== "host" }];
+  const scope = { ...policy, discoveryInterfaces: [mode] };
+  for (const change of [{ discoveryEnabled: false }, { discoveryExclude: ["192.0.2.1/32"] },
+    { enablePacketIntel: false }, { discoveryInterfaces: [] }]) {
+    const checkpoint = discoveryCheckpoint(scope, attached);
+    checkpoint(scope, attached);
+    expect(() => checkpoint({ ...scope, ...change }, attached)).toThrow("Discovery stopped");
+    expect(() => checkpoint(scope, attached)).toThrow("Discovery stopped");
+  }
+  expect(() => discoveryCheckpoint(scope, attached)(scope, [])).toThrow("Discovery stopped");
 });

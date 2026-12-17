@@ -25,7 +25,7 @@ vi.mock("@/lib/security/vault", () => ({ vault: {} }));
 it("keeps evidence and one alert per outage through repeated observations and a restart", async () => {
   const extended = inject("extendedFleetReplay") === true;
   const size = extended ? 200 : 50;
-  const cycle = extended ? 720 : 12;
+  const cycle = extended ? 1440 : 12;
   const rounds = cycle * 2;
   const alerts = size * 2;
   const dir = mkdtempSync(join(tmpdir(), "fleet-replay-"));
@@ -50,7 +50,7 @@ it("keeps evidence and one alert per outage through repeated observations and a 
     vi.useFakeTimers({ toFake: ["Date"] });
     const epoch = Date.now();
     for (let round = 0; round < rounds; round++) {
-      if (round === cycle) {
+      if (round === cycle || round === 2 || round === cycle + 3) {
         state.close(); audit.close(); start();
       }
       vi.setSystemTime(epoch + (round === cycle + 1 ? cycle - 2 : round) * 60_000);
@@ -73,10 +73,21 @@ it("keeps evidence and one alert per outage through repeated observations and a 
       timings.push(performance.now() - then);
       expect(incidents).toHaveLength(size);
       expect(incidents.filter(row => row.status === "open")).toHaveLength(round % cycle < 6 ? size : 0);
+      if (round === 0) send.mockRejectedValueOnce(new Error("Simulated provider outage"));
       const result = await processNotificationJobs(size);
+      if (round === 0) {
+        expect(result.failed).toBe(1);
+        expect(result.delivered).toBe(size - 1);
+        state.close(); audit.close(); start();
+        continue;
+      }
+      if (round === 1) {
+        expect(result.delivered).toBe(1);
+        continue;
+      }
       expect(result.delivered).toBe(round % cycle === 0 ? size : 0);
     }
-    expect(send).toHaveBeenCalledTimes(alerts);
+    expect(send).toHaveBeenCalledTimes(alerts + 1);
     const retained = Math.min(5000, size * rounds);
     expect(state.prepare("SELECT COUNT(*) AS n FROM finding_occurrences").get()).toEqual({ n: retained });
     expect(state.prepare(`SELECT COUNT(*) AS n, COUNT(DISTINCT o.deviceId) AS devices
@@ -94,12 +105,12 @@ it("keeps evidence and one alert per outage through repeated observations and a 
     expect((await processNotificationJobs()).delivered).toBe(1);
     audit.exec("UPDATE durable_jobs SET status='pending' WHERE idempotencyKey LIKE '%:retry'");
     expect((await processNotificationJobs()).delivered).toBe(0);
-    expect(send).toHaveBeenCalledTimes(alerts + 1);
+    expect(send).toHaveBeenCalledTimes(alerts + 2);
     const channel = stateStore.getNotificationChannelById("fixture")!;
     expect(await enqueueNotificationEvent({ ...event, dedupeKey: "disabled" })).toBe(1);
     stateStore.upsertNotificationChannel({ ...channel, enabled: false });
     expect((await processNotificationJobs()).failed).toBe(1);
-    expect(send).toHaveBeenCalledTimes(alerts + 1);
+    expect(send).toHaveBeenCalledTimes(alerts + 2);
     expect(state.prepare("SELECT COUNT(*) AS n FROM notification_deliveries WHERE status='delivered'").get()).toEqual({ n: alerts + 1 });
     timings.sort((a, b) => a - b);
     console.info("Fleet routing and persistence", {

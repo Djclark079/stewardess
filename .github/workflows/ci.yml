@@ -48,7 +48,7 @@ jobs:
       - name: Test
         run: npm run test
 
-      - name: Replay one day of synthetic monitoring before public releases
+      - name: Replay two days of synthetic monitoring before public releases
         if: github.event_name == 'push' && startsWith(github.event.head_commit.message, '[public-amd64] ')
         run: npx --no-install vitest run tests/lib/fleet-replay.test.ts --config vitest.fleet.mts --reporter=verbose --silent=false
 
