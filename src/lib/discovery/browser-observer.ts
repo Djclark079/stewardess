@@ -1,3 +1,5 @@
+import { isIPv4 } from "node:net";
+import type { Browser } from "playwright";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -104,31 +106,42 @@ const sanitizeFileStem = (value: string): string =>
   value.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "host";
 
 const fetchWithTimeout = async (url: string, timeoutMs: number): Promise<Response> => {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, {
-      method: "GET",
-      redirect: "follow",
-      headers: {
-        "User-Agent": "Steward/1.0 (Browser Observation)",
-      },
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timeout);
-  }
+  return fetch(url, {
+    method: "GET", redirect: "error", credentials: "omit",
+    headers: { "User-Agent": "Steward/1.0 (Browser Observation)" },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
 };
+
+async function boundedBody(response: Response, limit: number) {
+  const reader = response.body?.getReader();
+  if (!reader) return Buffer.alloc(0);
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (length < limit) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value.subarray(0, limit - length);
+      chunks.push(chunk);
+      length += chunk.length;
+    }
+    return Buffer.concat(chunks, length);
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
 
 const fetchFaviconHash = async (baseUrl: string, timeoutMs: number): Promise<string | undefined> => {
   try {
     const faviconUrl = new URL("/favicon.ico", baseUrl).toString();
     const response = await fetchWithTimeout(faviconUrl, timeoutMs);
     if (!response.ok) {
+      await response.body?.cancel();
       return undefined;
     }
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length === 0) {
+    const bytes = await boundedBody(response, 256_001);
+    if (bytes.length === 0 || bytes.length > 256_000) {
       return undefined;
     }
     return createHash("sha256").update(bytes).digest("hex");
@@ -185,6 +198,7 @@ const updateService = (
 const runFallbackProbe = async (
   target: BrowserProbeTarget,
   timeoutMs: number,
+  render: (html: string) => void,
 ): Promise<{
   url: string;
   finalUrl?: string;
@@ -203,7 +217,8 @@ const runFallbackProbe = async (
     const finalUrl = response.url;
     const serverHeader = response.headers.get("server") ?? undefined;
     const poweredBy = response.headers.get("x-powered-by") ?? undefined;
-    const html = (await response.text()).slice(0, 200_000);
+    const html = (await boundedBody(response, 200_000)).toString("utf8");
+    render(html);
     const title = htmlTitle(html);
     return {
       url,
@@ -241,7 +256,7 @@ export async function observeBrowserSurfaces(
   const observedAt = new Date().toISOString();
   const selected = candidates.slice(0, maxTargets);
 
-  const playwright = await loadPlaywright();
+  const playwright = captureScreenshots ? await loadPlaywright() : null;
   let browser: unknown = null;
   if (playwright) {
     try {
@@ -266,69 +281,34 @@ export async function observeBrowserSurfaces(
         const targets = webTargetsForCandidate(candidate);
 
         for (const target of targets) {
-          let details = await runFallbackProbe(target, timeoutMs);
-          const url = details.url;
+          if (!isIPv4(target.ip) || !Number.isInteger(target.port) || target.port < 1 || target.port > 65535) continue;
+          let markup = "";
+          const details = await runFallbackProbe(target, timeoutMs, html => { markup = html; });
+          if (details.statusCode === undefined) continue;
 
-          if (browser && typeof browser === "object" && browser !== null) {
-            const browserObj = browser as {
-              newContext: (opts: Record<string, unknown>) => Promise<{
-                newPage: () => Promise<{
-                  goto: (nextUrl: string, opts: Record<string, unknown>) => Promise<{ status: () => number | null } | null>;
-                  title: () => Promise<string>;
-                  content: () => Promise<string>;
-                  url: () => string;
-                  screenshot: (opts: Record<string, unknown>) => Promise<unknown>;
-                  close: () => Promise<void>;
-                }>;
-                close: () => Promise<void>;
-              }>;
-            };
-
+          // Never navigate Chromium to device-controlled origins. Render only
+          // the bounded document, with all subrequests blocked.
+          if (browser && markup) {
             try {
-              const context = await browserObj.newContext({
-                ignoreHTTPSErrors: false,
+              const context = await (browser as Browser).newContext({
+                offline: true, javaScriptEnabled: false, serviceWorkers: "block", acceptDownloads: false,
               });
-              const page = await context.newPage();
-              const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
-              const title = (await page.title()).trim() || undefined;
-              const html = (await page.content()).slice(0, 220_000);
-              const finalUrl = page.url();
-
-              let screenshotPath: string | undefined;
-              if (captureScreenshots) {
+              try {
+                await context.route("**/*", route => route.abort());
+                const page = await context.newPage();
+                await page.setContent(
+                  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">` + markup,
+                  { waitUntil: "domcontentloaded", timeout: timeoutMs },
+                );
                 const fileName = `${sanitizeFileStem(candidate.ip)}-${target.port}-${Date.now()}.png`;
-                const filePath = path.join(screenshotRoot, fileName);
-                await page.screenshot({ path: filePath, fullPage: true });
-                screenshotPath = filePath;
-              }
-
-              await page.close();
-              await context.close();
-
-              details = {
-                ...details,
-                finalUrl,
-                statusCode: response?.status() ?? details.statusCode,
-                title: title ?? details.title,
-                hasLoginForm: details.hasLoginForm || hasLoginForm(html),
-                frameworkHints: Array.from(new Set([
-                  ...details.frameworkHints,
-                  ...frameworkHintsFromHtml(html),
-                ])).slice(0, 8),
-                vendorHints: Array.from(new Set([
-                  ...details.vendorHints,
-                  ...vendorHintsFromText(`${title ?? ""}\n${html.slice(0, 40_000)}`),
-                ])).slice(0, 8),
-              };
-
-              if (screenshotPath) {
-                endpoints.push({
-                  ...details,
-                  screenshotPath,
-                });
+                const screenshotPath = path.join(screenshotRoot, fileName);
+                await page.screenshot({ path: screenshotPath, fullPage: false, timeout: timeoutMs });
+                endpoints.push({ ...details, screenshotPath });
+              } finally {
+                await context.close();
               }
             } catch {
-              // Fall back to plain HTTP probe result.
+              // Keep only the HTTP metadata when offline rendering fails.
             }
           }
 

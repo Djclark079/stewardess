@@ -286,3 +286,5 @@ Each viewer bootstrap grants one WebSocket upgrade for up to 30 seconds within t
 ### Notification destinations
 
 Configure the final HTTPS webhook URL directly. HTTP and redirects are disabled. Keep secrets out of URL parameters and configuration headers. Use the dedicated vault secret field. Create a separate channel for a new destination or clear the original secret before editing its target. Delivery errors record HTTP status or a generic transport failure. Inspect the receiver separately for further details.
+
+Browser observations use a bounded HTTP response and reject redirects. Optional screenshots render a static viewport offline with scripts, external assets and service workers blocked. Login pages that require JavaScript may look incomplete. Treat screenshots as sensitive evidence.
