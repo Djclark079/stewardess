@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim AS deps
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS deps
 # Fail before installing native modules if a direct build uses the Mac host platform.
 RUN test "$(dpkg --print-architecture)" = amd64 || { echo "Build with --platform linux/amd64" >&2; exit 1; }
 WORKDIR /app
@@ -11,7 +11,7 @@ RUN apt-get update \
   && mkdir -p /ms-playwright \
   && npm ci
 
-FROM node:22-bookworm-slim AS builder
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json package-lock.json tsconfig.json next.config.ts postcss.config.mjs components.json ./
@@ -23,7 +23,7 @@ RUN --network=none start=$(date +%s) \
   && NODE_OPTIONS="--max-old-space-size=${BUILD_HEAP_MB}" npm run build \
   && echo "Offline application compile seconds $(( $(date +%s) - start ))"
 
-FROM node:22-bookworm-slim AS runner
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS runner
 LABEL org.opencontainers.image.title="Stewardess" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.source="https://github.com/Djclark079/stewardess"
@@ -37,6 +37,7 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 --ingroup nodejs nextjs
 RUN apt-get update \
+  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
   && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates wget gpg libcap2-bin nmap tshark snmp \
   && wget -q https://packages.microsoft.com/config/debian/12/packages-microsoft-prod.deb \
   && dpkg -i packages-microsoft-prod.deb \
@@ -53,6 +54,8 @@ RUN DEBIAN_FRONTEND=noninteractive node node_modules/playwright/cli.js install-d
   && if [ -x /usr/bin/dumpcap ]; then chgrp nodejs /usr/bin/dumpcap && chmod 750 /usr/bin/dumpcap && setcap cap_net_admin,cap_net_raw=eip /usr/bin/dumpcap; fi \
   && rm -rf /var/lib/apt/lists/*
 
+# The standalone server and offline tools invoke Node directly.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 RUN mkdir -p /run/steward-profiles && chown nextjs:nodejs /run/steward-profiles
 RUN mkdir -p /app/.steward && chown -R nextjs:nodejs /app/.steward /ms-playwright
 
