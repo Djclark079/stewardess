@@ -325,3 +325,26 @@ it("rejects a previously approved recovery without a fresh stopped-state check",
   expect((await executePlaybook(run, device)).denialReason).toContain("stopped-state");
   expect(transport).not.toHaveBeenCalled();
 });
+
+import { observeInterruptedRecovery } from "@/lib/playbooks/runtime";
+
+it.each(["systemd", "windows", "docker"])("checks %s after a lost acknowledgement without repeating a change", async adapter => {
+  const plan = serviceRecoveryPlaybooks.find(item => item.id.endsWith(":" + adapter))!;
+  const run = rollbackFixture();
+  delete run.evidence.waiting;
+  Object.assign(run, { status: "executing", playbookId: plan.id, family: plan.family,
+    steps: structuredClone(plan.steps), verificationSteps: structuredClone(plan.verificationSteps), rollbackSteps: [] });
+  run.steps[0].status = "passed";
+  run.evidence.preSnapshot = { approvalScope: approvalScope(run, device) };
+  const transport = vi.mocked(executeOperationWithGates).mockReset();
+  const output = adapter === "systemd" ? "active" : adapter === "docker" ? "true" : "running";
+  transport.mockResolvedValueOnce({ ok: true, status: "succeeded", phase: "executed", proof: "process",
+    summary: "ok", output, details: {}, gateResults: [], idempotencyKey: "fixture", startedAt: now, completedAt: now });
+  expect(await observeInterruptedRecovery(run)).toBe("running");
+  expect(await observeInterruptedRecovery({ ...run, approvedBy: "disabled" })).toBe("unknown");
+  const changed = structuredClone(run);
+  changed.verificationSteps[0].operation.mode = "mutate";
+  expect(await observeInterruptedRecovery(changed)).toBe("unknown");
+  expect(transport).toHaveBeenCalledTimes(1);
+  expect(transport.mock.calls[0][0].mode).toBe("read");
+});

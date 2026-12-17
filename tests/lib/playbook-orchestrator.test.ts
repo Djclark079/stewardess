@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlaybookRun } from "@/lib/state/types";
 
 const mocks = vi.hoisted(() => ({
-  current: vi.fn(), transition: vi.fn(), audit: vi.fn(), dispatch: vi.fn(),
+  readback: vi.fn(), current: vi.fn(), transition: vi.fn(), audit: vi.fn(), dispatch: vi.fn(),
   enqueueDurableJobMock: vi.fn(),
   requestRuntimeJobProcessingMock: vi.fn(),
 }));
@@ -22,7 +22,7 @@ vi.mock("@/lib/agent/loop", () => ({
 }));
 
 vi.mock("@/lib/playbooks/runtime", () => ({
-  executePlaybook: mocks.dispatch,
+  executePlaybook: mocks.dispatch, observeInterruptedRecovery: mocks.readback,
 }));
 
 import { executeQueuedPlaybookRun, queuePlaybookExecution } from "@/lib/playbooks/orchestrator";
@@ -133,6 +133,17 @@ describe("durable dispatch", () => {
     expect((await executeQueuedPlaybookRun(job)).status).toBe("quarantined");
     expect(mocks.dispatch).not.toHaveBeenCalled();
     expect(mocks.audit).toHaveBeenCalledOnce();
+  });
+
+  it("only the quarantine winner requests a readback and a healthy result cannot replay the run", async () => {
+    mocks.current.mockReturnValue(buildRun({ status: "executing", family: "service-recovery" }));
+    mocks.transition.mockReturnValueOnce(true).mockReturnValue(false);
+    mocks.readback.mockResolvedValue("running");
+    const results = await Promise.all([executeQueuedPlaybookRun(job), executeQueuedPlaybookRun(job)]);
+    expect(results.map(r => r.status)).toEqual(["quarantined", "skipped"]);
+    expect(mocks.readback).toHaveBeenCalledOnce();
+    expect(mocks.audit.mock.calls[0][0].context.readback).toBe("running");
+    expect(mocks.dispatch).not.toHaveBeenCalled();
   });
 
   it("quarantines lost acknowledgements without retaining raw transport errors", async () => {

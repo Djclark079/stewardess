@@ -618,3 +618,24 @@ export async function executePlaybook(
 
   return current;
 }
+
+// Called only after the worker wins the durable quarantine transition. A
+// positive observation cannot establish who performed the previous mutation.
+export async function observeInterruptedRecovery(run: PlaybookRun): Promise<"running" | "unknown"> {
+  const check = run.verificationSteps[0];
+  const adapter = /^playbook:service-recovery:(systemd|docker|windows)$/.exec(run.playbookId)?.[1];
+  if (!adapter || run.family !== "service-recovery" || !["executing", "verifying"].includes(run.status)
+      || run.steps[0]?.status !== "passed" || run.steps[0].operation.id !== "op:" + adapter + ":stopped-check"
+      || run.verificationSteps.length !== 1 || check.operation.mode !== "read"
+      || !serviceChecks.has(check.operation.id) || !check.operation.id.startsWith("op:" + adapter + ":")
+      || !run.evidence.preSnapshot?.approvalScope) return "unknown";
+
+  const device = stateStore.getDeviceById(run.deviceId);
+  if (!device || !permitted(run, device, {}) || !check.operation.adapterId
+      || getMissingCredentialProtocolsForPlaybook(device, {
+        preconditions: { requiredProtocols: [check.operation.adapterId] },
+      }).length) return "unknown";
+  const result = await executeStep(check, run, device, computeDeviceStateHash(device), {},
+    run.id + ":interrupted-readback:" + check.id, true);
+  return result.state === "passed" ? "running" : "unknown";
+}

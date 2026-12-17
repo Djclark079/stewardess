@@ -1,4 +1,4 @@
-import { executePlaybook } from "@/lib/playbooks/runtime";
+import { executePlaybook, observeInterruptedRecovery } from "@/lib/playbooks/runtime";
 import { stateStore } from "@/lib/state/store";
 import type { Device, PlaybookRun } from "@/lib/state/types";
 
@@ -72,16 +72,21 @@ function staleResult() {
 }
 
 async function quarantineInterruptedRun(run: PlaybookRun) {
-  const summary = "Dispatch interrupted. Verify device state before authorizing a new run.";
+  let summary = "Dispatch interrupted. Verify device state before authorizing a new run.";
   const stopped = runWithTimestamp({
     ...run, status: "quarantined", completedAt: new Date().toISOString(),
     failureCount: run.failureCount + 1,
     evidence: { ...run.evidence, waiting: undefined, logs: [...run.evidence.logs, summary] },
   });
   if (!stateStore.transitionPlaybookExecution(run, stopped)) return staleResult();
+  let readback: "running" | "unknown" | undefined;
+  if (run.family === "service-recovery" && ["executing", "verifying"].includes(run.status)) {
+    readback = await observeInterruptedRecovery(run).catch(() => "unknown" as const);
+    if (readback === "running") summary = "Service observed running after interruption. Run remains quarantined.";
+  }
   await stateStore.addAction({
     actor: "steward", kind: "playbook", message: summary,
-    context: { playbookRunId: run.id, deviceId: run.deviceId, status: stopped.status, requestId: run.evidence.requestId },
+    context: { playbookRunId: run.id, deviceId: run.deviceId, status: stopped.status, readback, requestId: run.evidence.requestId },
   });
   return { status: stopped.status, summary, run: stopped };
 }
