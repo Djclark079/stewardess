@@ -13,6 +13,8 @@ permissions:
 
 jobs:
   validate:
+    outputs:
+      runtime: ${{ steps.fingerprint.outputs.runtime }}
     runs-on: ubuntu-latest
 
     steps:
@@ -58,6 +60,12 @@ jobs:
 
       - name: Check clean state and native architecture
         run: sh tests/docker/release-image.sh stewardess:local
+
+      - name: Fingerprint the tested Compose runtime
+        id: fingerprint
+        run: |
+          digest=$(sh tests/docker/runtime-fingerprint.sh stewardess:local)
+          echo "runtime=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Check isolated profile execution on Linux AMD64
         run: sh tests/docker/profile-smoke.sh stewardess:local
@@ -178,6 +186,11 @@ jobs:
           set -eu
           ref="$IMAGE:sha-$GITHUB_SHA"
           sh tests/docker/release-image.sh "$ref"
+          digest=$(sh tests/docker/runtime-fingerprint.sh "$ref")
+          test -n "$digest" && test "$digest" = "${{ needs.validate.outputs.runtime }}" || {
+            echo "Installed dependencies differ between Compose and release builds" >&2
+            exit 1
+          }
           sh tests/docker/profile-smoke.sh "$ref"
           sh tests/docker/browser-smoke.sh "$ref"
           sh tests/docker/browser-smoke.sh "$ref" https
