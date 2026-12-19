@@ -3,6 +3,7 @@
   "integrity": "sha512-xGxfPz9+YECp/Cc9ayKaIYvAJ9QvsHIcI3EI2dffX0f4XRN6JJTOGuys7zZVvQPfYCC5turaww9qfpUjrhGCHw==",
   "source": "https://github.com/vercel/next.js/blob/22ab07987c4de8e903097dd651c3a8ee99816a2a/pnpm-lock.yaml",
   "lockSha256": "c6bd4e8805a627a8279638d348af2158cf801b500606cc8b45277ec12217f1e7",
+  "ciInfoManifest": "https://github.com/watson/ci-info/blob/f43f6a1cefff47fb361c88cf4b943fdbcaafe540/package.json",
   "buildReferences": {
     "@hapi/accept": ["@hapi/accept", "5.0.2"],
     "@mswjs/interceptors/ClientRequest": ["@mswjs/interceptors", "0.45.9"],
@@ -21,7 +22,7 @@
     "browserslist": ["browserslist", "4.28.1"],
     "buffer": ["buffer", "5.6.0"],
     "bytes": ["bytes", "3.1.1"],
-    "ci-info": ["ci-info", "https://codeload.github.com/watson/ci-info/tar.gz/f43f6a1cefff47fb361c88cf4b943fdbcaafe540"],
+    "ci-info": ["ci-info", "2.0.0"],
     "commander": ["commander", "12.1.0"],
     "comment-json": ["comment-json", "3.0.3"],
     "compression": ["compression", "1.7.4"],

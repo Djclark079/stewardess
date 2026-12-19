@@ -160,6 +160,7 @@ def main():
         parser.add_argument(field)
     parser.add_argument("--channel", choices=CHANNELS, default="development")
     parser.add_argument("--runtime")
+    parser.add_argument("--bundles")
     parser.add_argument("--register")
     parser.add_argument("--template")
     args = parser.parse_args()
@@ -170,6 +171,12 @@ def main():
         runtime = read(args.runtime)
         require(all(runtime[k] for k in ("next", "bundles", "node", "sqlite", "chromium", "powershell", "utilities")))
         scope = fingerprint([scope, runtime])
+    if args.bundles:
+        review = read(args.bundles)
+        require(re.fullmatch("[a-f0-9]{64}", review["digest"]))
+        require(set(review["counts"]) == {"critical", "high", "moderate", "low", "info"})
+        require(all(type(v) is int and v >= 0 for v in review["counts"].values()))
+        scope = fingerprint([scope, review])
     gaps = sum(p.get("versionInfo") in (None, "", "UNKNOWN", "NOASSERTION") for p in spdx["packages"])
     if args.template:
         with os.fdopen(os.open(args.template, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as output:

@@ -35,8 +35,10 @@ Use fresh, unfiltered Grype JSON created directly from the candidate SPDX JSON. 
 
 ```sh
 python3 scripts/release-risk.py "$scan" "$spdx" "$kev" "$(git rev-parse 'HEAD^{tree}')" \
-  --runtime "$runtime" --template "$private_template"
+  --runtime "$runtime" --bundles "$bundles" --template "$private_template"
 ```
+
+After a clean `npm ci --ignore-scripts`, run `node scripts/review-bundles.mjs "$private_details" > "$bundles"`. Use a fresh private path for the optional candidate list. The script submits only public version references to npm and reports aggregate counts and a digest. Treat any possible matches as leads. Inspect the affected functionality in the actual runtime and document the result in the stable inventory review. Changes to these advisory matches invalidate existing decisions.
 
 Generate the runtime supplement from the same clean candidate with `sh scripts/runtime-inventory.sh "$image" "$dir"`. The directory must contain `packages.json` from the candidate and the script writes `runtime.json`. Set the shell variable `runtime` to that file. The CI gate binds its content to each release decision and the signed build record includes the supplement.
 

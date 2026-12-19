@@ -15,6 +15,7 @@ jobs:
   validate:
     outputs:
       runtime: ${{ steps.fingerprint.outputs.runtime }}
+      bundles: ${{ steps.bundles.outputs.summary }}
     runs-on: ubuntu-latest
 
     steps:
@@ -41,6 +42,15 @@ jobs:
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
+
+      - name: Compare framework build references with npm advisories
+        id: bundles
+        run: |
+          set -euo pipefail
+          node tests/docker/review-bundles.mjs
+          node scripts/review-bundles.mjs > "$RUNNER_TEMP/bundles.json"
+          echo "summary=$(cat "$RUNNER_TEMP/bundles.json")" >> "$GITHUB_OUTPUT"
+          echo "Possible build-input matches (installed versions unconfirmed) $(cat "$RUNNER_TEMP/bundles.json")" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Restore native SQLite binding
         run: npm rebuild better-sqlite3
@@ -98,6 +108,7 @@ jobs:
           path: |
             ${{ runner.temp }}/packages.json
             ${{ runner.temp }}/runtime.json
+            ${{ runner.temp }}/bundles.json
           retention-days: 1
           if-no-files-found: error
 
@@ -202,6 +213,10 @@ jobs:
           output-format: json
           output-file: ${{ runner.temp }}/scan.json
           fail-build: false
+      - name: Carry forward validated upstream advisory summary
+        env:
+          SUMMARY: ${{ needs.validate.outputs.bundles }}
+        run: printf '%s' "$SUMMARY" > "$RUNNER_TEMP/bundles.json"
       - name: Require current risk decisions before registry login
         env:
           DECISIONS: ${{ secrets.RELEASE_RISK_REGISTER }}
@@ -211,10 +226,10 @@ jobs:
       - name: Record approved channel and inventory
         run: |
           set -euo pipefail
-          jq -n --slurpfile runtime "$RUNNER_TEMP/runtime.json" --arg channel "$CHANNEL" --arg revision "$GITHUB_SHA" --arg workflow "$GITHUB_WORKFLOW_REF" \
+          jq -n --slurpfile bundles "$RUNNER_TEMP/bundles.json" --slurpfile runtime "$RUNNER_TEMP/runtime.json" --arg channel "$CHANNEL" --arg revision "$GITHUB_SHA" --arg workflow "$GITHUB_WORKFLOW_REF" \
             --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --arg inventory "$(sha256sum "$RUNNER_TEMP/packages.json" | cut -d' ' -f1)" \
-            '{runtime:$runtime[0],channel:$channel,revision:$revision,workflow:$workflow,run:$run,platform:"linux/amd64",spdxSha256:$inventory}' > "$RUNNER_TEMP/build.json"
+            '{bundleReview:$bundles[0],runtime:$runtime[0],channel:$channel,revision:$revision,workflow:$workflow,run:$run,platform:"linux/amd64",spdxSha256:$inventory}' > "$RUNNER_TEMP/build.json"
       - name: Publish, sign and verify the tested digest
         env:
           GH_TOKEN: ${{ github.token }}
