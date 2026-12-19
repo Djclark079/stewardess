@@ -24,6 +24,7 @@ import type {
 import type { Device, ServiceFingerprint } from "@/lib/state/types";
 
 interface DiscoveryRunOptions {
+  signal?: AbortSignal;
   forceDeepScan?: boolean;
   budgetMs?: number;
 }
@@ -995,7 +996,11 @@ export const runDiscovery = async (options: DiscoveryRunOptions = {}): Promise<D
   const attached = getLocalIpv4Interfaces();
   const authorization = discoveryAuthorization(settings, attached);
   const validate = discoveryCheckpoint(settings, attached);
-  const checkpoint = () => validate(stateStore.getRuntimeSettings(), getLocalIpv4Interfaces());
+  const checkpoint = () => {
+    options.signal?.throwIfAborted();
+    validate(stateStore.getRuntimeSettings(), getLocalIpv4Interfaces());
+  };
+  checkpoint();
   if (!authorization.usable) throw Error("No attached network has an effective discovery grant");
   const localIps = getLocalInterfaceIdentity().ipSet;
   const isManagedCandidate = (candidate: DiscoveryCandidate): boolean =>
@@ -1140,6 +1145,7 @@ export const runDiscovery = async (options: DiscoveryRunOptions = {}): Promise<D
         telemetry: phaseTelemetry,
       },
       async (stepBudgetMs) => collectPacketIntelSnapshot({
+        signal: AbortSignal.any([AbortSignal.timeout(Math.ceil(stepBudgetMs)), ...(options.signal ? [options.signal] : [])]),
         durationSec: Math.min(60, settings.packetIntelDurationSec + (deepScan ? 2 : 0)),
         maxPackets: deepScan ? settings.packetIntelMaxPackets * 2 : settings.packetIntelMaxPackets,
         topTalkers: settings.packetIntelTopTalkers,

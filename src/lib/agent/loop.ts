@@ -2,7 +2,8 @@ import { isLocalDevice } from "@/lib/state/site";
 import { WorkerDrain } from "@/lib/agent/drain";
 import { randomUUID } from "node:crypto";
 import { failureCategory, workerLog } from "./worker-log";
-import { discoveryAuthorization } from "@/lib/discovery/authorization";
+import { DiscoveryGuard } from "@/lib/agent/discovery-guard";
+import { discoveryAuthorization, discoveryCheckpoint } from "@/lib/discovery/authorization";
 import { getLocalIpv4Interfaces } from "@/lib/discovery/local";
 import { runDiscovery } from "@/lib/discovery/engine";
 import { candidateToDevice } from "@/lib/discovery/classify";
@@ -890,6 +891,7 @@ export const applyOperationalFindingPacks = async (
 };
 
 const discoverPhase = async (
+  guard: DiscoveryGuard,
   trigger: "manual" | "interval",
   budgetMs?: number,
 ): Promise<{
@@ -901,12 +903,15 @@ const discoverPhase = async (
   activeTargets: number;
   diagnostics?: DiscoveryDiagnostics;
 }> => {
+  guard.check();
   const snapshot = await runDiscovery({
+    signal: guard.signal,
     forceDeepScan: trigger === "manual",
     budgetMs,
   });
   const state = await stateStore.getState();
 
+  guard.check();
   // Build lookup maps: primary IP, secondary IPs, and MAC -> device
   const localDevices = state.devices.filter(isLocalDevice);
   const existingByIp = new Map(localDevices.map((device) => [device.ip, device]));
@@ -986,7 +991,9 @@ const discoverPhase = async (
     for (const secIp of device.secondaryIps ?? []) {
       seenIps.add(secIp);
     }
+    guard.signal.throwIfAborted();
     await stateStore.upsertDevice(mergeProtectedDeviceMetadata(device));
+    guard.signal.throwIfAborted();
     stateStore.attachRecentObservationsToDevice(device.ip, device.id);
     await graphStore.attachDevice(device);
     updated += 1;
@@ -994,6 +1001,7 @@ const discoverPhase = async (
   }
 
   const scope = discoveryAuthorization(stateStore.getRuntimeSettings(), getLocalIpv4Interfaces());
+  guard.check();
   let prunedDeviceIds: string[] = [];
   stateStore.reconcileInventory((current) => {
     const nowMs = Date.now();
@@ -1896,6 +1904,7 @@ let discoveryEnrichmentWorkerRunning = false;
 let runtimeWorkerRunning = false;
 let autonomyWorkerRunning = false;
 let scannerCycleRunning = false;
+let activeDiscovery: DiscoveryGuard | undefined;
 let sessionSweepHandle: NodeJS.Timeout | undefined;
 let currentSessionSweepIntervalMs: number | undefined;
 let leadershipHandle: NodeJS.Timeout | undefined;
@@ -2761,6 +2770,7 @@ const startLeaderWorkers = (settings: RuntimeSettings, options?: { immediate?: b
 };
 
 const stopLeaderWorkers = (): void => {
+  activeDiscovery?.close();
   stopDigestScheduler();
   stopDeviceAutomationScheduler();
 
@@ -2855,6 +2865,7 @@ const refreshLeadership = async (): Promise<void> => {
 const runScannerCycle = async (
   trigger: "manual" | "interval" = "manual",
 ): Promise<StewardCycleSummary> => {
+  if (stopping) return emptyCycleSummary();
   if (scannerCycleRunning) {
     if (trigger === "manual") {
       throw new Error("Scanner cycle already running. Wait for the current cycle to finish.");
@@ -2896,6 +2907,15 @@ const runScannerCycle = async (
   };
 
   try {
+    const validate = discoveryCheckpoint(runtimeSettings, getLocalIpv4Interfaces());
+    const guard = new DiscoveryGuard(() => {
+      const lease = stateStore.getRuntimeLease(CYCLE_LEASE_NAME);
+      if (stopping || lease?.holder !== PROCESS_HOLDER_ID || !(Date.parse(lease.expiresAt) > Date.now())) {
+        throw new Error("Discovery lease lost");
+      }
+      validate(stateStore.getRuntimeSettings(), getLocalIpv4Interfaces());
+    });
+    activeDiscovery = guard;
     await stateStore.upsertScannerRun(runRecord);
     await stateStore.addAction({
       actor: "steward",
@@ -2912,6 +2932,7 @@ const runScannerCycle = async (
 
     const discover = await withPhaseTimeout(
       discoverPhase(
+        guard,
         trigger,
         Math.max(
           30_000,
@@ -2921,6 +2942,7 @@ const runScannerCycle = async (
       discoveryPhaseTimeoutMs(trigger, runtimeSettings),
       "Discovery phase timed out before cycle completion.",
     );
+    guard.check();
     const discoveryEnrichment = await queueDueDiscoveryEnrichmentJobs(discover.scanMode, "scanner-cycle");
     runRecord.details = {
       ...runRecord.details,
@@ -2929,6 +2951,7 @@ const runScannerCycle = async (
       discoveryScanMode: discover.scanMode,
       activeTargets: discover.activeTargets,
     };
+    guard.check();
     const actPromise = actPhase(discover.devices);
     const understandPromise = understandPhase(discover.devices, discover.deepScan);
     const learnPromise = learnPhase(discover.devices);
@@ -2987,6 +3010,7 @@ const runScannerCycle = async (
 
     return summary;
   } catch (error) {
+    activeDiscovery?.close();
     runRecord.completedAt = new Date().toISOString();
     runRecord.outcome = "error";
     runRecord.summary = `Scanner cycle failed: ${failureCategory(error)}`;
@@ -3011,6 +3035,8 @@ const runScannerCycle = async (
 
     throw error;
   } finally {
+    activeDiscovery?.close();
+    activeDiscovery = undefined;
     scannerCycleRunning = false;
     stateStore.releaseRuntimeLease(CYCLE_LEASE_NAME, PROCESS_HOLDER_ID);
   }

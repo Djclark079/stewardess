@@ -1,5 +1,5 @@
 import { buildObservation, dedupeObservations } from "@/lib/discovery/evidence";
-import { runShell } from "@/lib/utils/shell";
+import { runCommand, runShell } from "@/lib/utils/shell";
 import type { DiscoveryObservationInput } from "@/lib/state/types";
 
 interface HostTrafficProfile {
@@ -40,6 +40,7 @@ export interface PacketIntelSnapshot {
 }
 
 export interface PacketIntelOptions {
+  signal?: AbortSignal;
   durationSec?: number;
   maxPackets?: number;
   topTalkers?: number;
@@ -97,21 +98,20 @@ const hasTsharkInstalled = async (): Promise<boolean> => {
   return probe.ok && probe.stdout.trim().length > 0;
 };
 
-const buildTsharkCommand = (durationSec: number, maxPackets: number): string => {
-  const fieldArgs = TSHARK_FIELDS.map((field) => `-e ${field}`).join(" ");
+const captureArgs = (durationSec: number, maxPackets: number): string[] => {
+  const fieldArgs = TSHARK_FIELDS.flatMap(field => ["-e", field]);
   return [
-    "tshark",
     "-l",
     "-n",
     "-Q",
     "-a", `duration:${durationSec}`,
     "-c", String(maxPackets),
     "-T", "fields",
-    fieldArgs,
+    ...fieldArgs,
     "-E", "separator=\t",
     "-E", "header=n",
     "-E", "quote=n",
-  ].join(" ");
+  ];
 };
 
 const ensureProfile = (profiles: Map<string, HostTrafficProfile>, ip: string): HostTrafficProfile => {
@@ -192,6 +192,7 @@ const parseTsharkLine = (
 export async function collectPacketIntelSnapshot(
   options: PacketIntelOptions = {},
 ): Promise<PacketIntelSnapshot | null> {
+  options.signal?.throwIfAborted();
   const tsharkInstalled = await hasTsharkInstalled();
   if (!tsharkInstalled) {
     return null;
@@ -202,8 +203,9 @@ export async function collectPacketIntelSnapshot(
   const topTalkers = Math.max(1, Math.min(100, Math.floor(options.topTalkers ?? 12)));
   const timeoutMs = Math.max(3_000, Math.min(120_000, Math.floor(options.timeoutMs ?? (durationSec + 3) * 1_000)));
 
-  const command = buildTsharkCommand(durationSec, maxPackets);
-  const probe = await runShell(command, timeoutMs);
+  options.signal?.throwIfAborted();
+  const probe = await runCommand("tshark", captureArgs(durationSec, maxPackets), timeoutMs, undefined, options.signal);
+  options.signal?.throwIfAborted();
   if (!probe.ok && !probe.stdout) {
     return null;
   }
