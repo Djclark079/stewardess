@@ -18,6 +18,7 @@ def check():
     for name in ("preview", "stable"):
         path = "environments/" + name
         env = api(path)
+        require(env["can_admins_bypass"] is False)
         require(env["deployment_branch_policy"]["custom_branch_policies"])
         require(any(rule["type"] == "required_reviewers" and
                     [item["reviewer"]["id"] for item in rule["reviewers"]] == [owner]

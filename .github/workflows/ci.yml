@@ -36,6 +36,7 @@ jobs:
           python3 tests/docker/review-packages.py
           python3 tests/docker/release-risk.py
           python3 tests/docker/inventory.py
+          python3 tests/docker/github-guards.py
 
       - name: Verify fail-closed registry checks
         run: sh tests/docker/private-package.sh
