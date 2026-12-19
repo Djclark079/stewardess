@@ -2,9 +2,10 @@
 set -eu
 ref=ghcr.io/djclark079/stewardess@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 rev=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+branch=codex/stewardess-amd64-review
 cosign() {
   case "$*" in
-    *"--certificate-identity https://github.com/Djclark079/stewardess/.github/workflows/ci.yml@refs/heads/codex/stewardess-amd64-review --certificate-oidc-issuer https://token.actions.githubusercontent.com $ref") ;;
+    *"--certificate-identity https://github.com/Djclark079/stewardess/.github/workflows/ci.yml@refs/heads/$branch --certificate-oidc-issuer https://token.actions.githubusercontent.com $ref") ;;
     *) exit 2 ;;
   esac
   case "$*" in
@@ -21,6 +22,9 @@ failure = sys.argv[1]
 record = dict(revision="b"*40, platform="linux/amd64", spdxSha256="c"*64,
               workflow="Djclark079/stewardess/.github/workflows/ci.yml@refs/heads/codex/stewardess-amd64-review",
               run="https://github.com/Djclark079/stewardess/actions/runs/123")
+if failure == "main":
+    record["workflow"] = record["workflow"].split("@")[0] + "@refs/heads/main"
+    record["channel"] = "preview"
 statement = dict(predicate=record, predicateType="https://github.com/Djclark079/stewardess/build/v1",
                  subject=[dict(digest=dict(sha256="a"*64))])
 def emit():
@@ -61,6 +65,13 @@ for failure in signature inventory build pull empty revision platform workflow r
 done
 failure=none
 check "$ref" "$rev"
+branch=main
+failure=main
+check "$ref" "$rev" preview
+reject "$ref" "$rev" stable
+reject "$ref" "$rev" invalid
+branch=codex/stewardess-amd64-review
+failure=none
 reject "$ref" "short"
 reject "$ref:tag" "$rev"
 metadata="linux/arm64 $rev"

@@ -33,6 +33,7 @@ jobs:
         run: |
           python3 tests/docker/release-context.py
           python3 tests/docker/review-packages.py
+          python3 tests/docker/release-risk.py
 
       - name: Verify fail-closed registry checks
         run: sh tests/docker/private-package.sh
@@ -53,7 +54,10 @@ jobs:
         run: npm run test
 
       - name: Replay two days of synthetic monitoring before public releases
-        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, '[public-amd64] ')
+        if: >-
+          github.event_name == 'push' &&
+          (startsWith(github.event.head_commit.message, '[public-amd64] ') ||
+           startsWith(github.event.head_commit.message, '[stable-amd64] '))
         run: npx --no-install vitest run tests/lib/fleet-replay.test.ts --config vitest.fleet.mts --reporter=verbose --silent=false
 
       - name: Build
@@ -61,6 +65,24 @@ jobs:
 
       - name: Build Docker image
         run: docker compose -p stewardess-ci build steward
+
+      - name: Inventory the tested image including OS and application packages
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          image: stewardess:local
+          format: spdx-json
+          output-file: ${{ runner.temp }}/packages.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Scan installed packages without uploading a findings report
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6
+        with:
+          sbom: ${{ runner.temp }}/packages.json
+          output-format: json
+          output-file: ${{ runner.temp }}/scan.json
+          fail-build: false
+      - name: Report development risk without release credentials
+        run: sh scripts/check-release-risk.sh "$RUNNER_TEMP" development </dev/null
 
       - name: Check clean state and native architecture
         run: sh tests/docker/release-image.sh stewardess:local
@@ -98,14 +120,18 @@ jobs:
           sh tests/docker/rollback-smoke.sh "$baseline" stewardess:local
           sh tests/docker/token-migration.sh "$baseline" stewardess:local
 
-  private-image:
+  publish-image:
     needs: validate
     if: >-
       github.event_name == 'push' &&
-      github.event.repository.private == true &&
       github.repository == 'Djclark079/stewardess' &&
-      github.ref == 'refs/heads/codex/stewardess-amd64-review' &&
-      contains(github.event.head_commit.message, '[private-amd64]')
+      github.ref == 'refs/heads/main' &&
+      ((github.event.repository.private == false &&
+        (startsWith(github.event.head_commit.message, '[public-amd64] ') ||
+         startsWith(github.event.head_commit.message, '[stable-amd64] '))) ||
+       (github.event.repository.private == true &&
+        startsWith(github.event.head_commit.message, '[private-amd64] ')))
+    environment: ${{ startsWith(github.event.head_commit.message, '[stable-amd64] ') && 'stable' || 'preview' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -113,67 +139,8 @@ jobs:
       packages: write
       id-token: write
     env:
-      IMAGE: ghcr.io/djclark079/stewardess-amd64-review
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac
-      - name: Require an existing private package
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          sh scripts/check-private-package.sh
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - name: Build AMD64 with provenance and software bill of materials
-        id: publish
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
-        with:
-          context: .
-          platforms: linux/amd64
-          push: true
-          tags: ${{ env.IMAGE }}:sha-${{ github.sha }}
-          labels: org.opencontainers.image.revision=${{ github.sha }}
-          provenance: mode=max
-          sbom: true
-      - name: Verify private visibility, install by digest and sign tested image
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DIGEST: ${{ steps.publish.outputs.digest }}
-        run: |
-          set -eu
-          sh scripts/check-private-package.sh
-          ref="$IMAGE@$DIGEST"
-          docker pull --platform linux/amd64 "$ref"
-          sh tests/docker/browser-smoke.sh "$ref"
-          sh tests/docker/browser-smoke.sh "$ref" https
-          sh tests/docker/worker-smoke.sh "$ref"
-          sh tests/docker/backup-smoke.sh "$ref"
-          cosign sign --yes "$ref"
-          cosign verify --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$ref" >/dev/null
-          echo "Verified Linux AMD64 image $ref" >> "$GITHUB_STEP_SUMMARY"
-      - if: always()
-        run: docker logout ghcr.io
-
-  public-image:
-    needs: validate
-    if: >-
-      github.event_name == 'push' &&
-      github.event.repository.private == false &&
-      github.repository == 'Djclark079/stewardess' &&
-      github.ref == 'refs/heads/codex/stewardess-amd64-review' &&
-      startsWith(github.event.head_commit.message, '[public-amd64] ')
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-    env:
-      IMAGE: ghcr.io/djclark079/stewardess
+      IMAGE: ${{ github.event.repository.private && 'ghcr.io/djclark079/stewardess-amd64-review' || 'ghcr.io/djclark079/stewardess' }}
+      CHANNEL: ${{ startsWith(github.event.head_commit.message, '[stable-amd64] ') && 'stable' || 'preview' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -219,25 +186,25 @@ jobs:
           output-format: json
           output-file: ${{ runner.temp }}/scan.json
           fail-build: false
-      - name: Check package coverage and summarize review risk
+      - name: Require current risk decisions before registry login
+        env:
+          DECISIONS: ${{ secrets.RELEASE_RISK_REGISTER }}
         run: |
-          set -eu
-          jq -e '[.packages[].externalRefs[]?.referenceLocator] |
-            any(.[]; startswith("pkg:deb/")) and any(.[]; startswith("pkg:npm/"))' "$RUNNER_TEMP/packages.json"
-          summary=$(python3 scripts/review-packages.py "$RUNNER_TEMP/scan.json")
-          printf 'Review image package counts `%s`\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
-          if jq -e '.needsReview' <<< "$summary" >/dev/null; then
-            echo 'Package review remains open for production.' >> "$GITHUB_STEP_SUMMARY"
-          fi
-          jq -n --arg revision "$GITHUB_SHA" --arg workflow "$GITHUB_WORKFLOW_REF" \
+          set -euo pipefail
+          printf '%s' "$DECISIONS" | sh scripts/check-release-risk.sh "$RUNNER_TEMP" "$CHANNEL"
+      - name: Record approved channel and inventory
+        run: |
+          set -euo pipefail
+          jq -n --arg channel "$CHANNEL" --arg revision "$GITHUB_SHA" --arg workflow "$GITHUB_WORKFLOW_REF" \
             --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --arg inventory "$(sha256sum "$RUNNER_TEMP/packages.json" | cut -d' ' -f1)" \
-            '{revision:$revision,workflow:$workflow,run:$run,platform:"linux/amd64",spdxSha256:$inventory}' > "$RUNNER_TEMP/build.json"
+            '{channel:$channel,revision:$revision,workflow:$workflow,run:$run,platform:"linux/amd64",spdxSha256:$inventory}' > "$RUNNER_TEMP/build.json"
       - name: Publish, sign and verify the tested digest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [ "${{ github.event.repository.private }}" = true ]; then sh scripts/check-private-package.sh; fi
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           unset GH_TOKEN
           ref="$IMAGE:sha-$GITHUB_SHA"
