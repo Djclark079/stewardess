@@ -1663,6 +1663,7 @@ export interface PlaybookRun {
   rollbackSteps: PlaybookStep[];
   evidence: {
     requestId?: string;
+    dispatchStamp?: string;
     preSnapshot?: Record<string, unknown> & { stateHash?: string };
     postSnapshot?: Record<string, unknown> & { stateHash?: string };
     logs: string[];

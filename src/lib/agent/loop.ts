@@ -2614,7 +2614,7 @@ const processRuntimeJobs = async (limit = 4): Promise<void> => {
         } else if (job.kind === AGENT_ASSURANCE_JOB_KIND) {
           await runAgentAssuranceJob(job.payload, runtimeSettings);
         } else if (job.kind === PLAYBOOK_EXECUTE_JOB_KIND) {
-          await executeQueuedPlaybookRun(job.payload);
+          await executeQueuedPlaybookRun(job.payload, () => holdsLeadership() && stateStore.ownsDurableJob(job));
         }
         stateStore.completeDurableJob(job);
       } catch (error) {

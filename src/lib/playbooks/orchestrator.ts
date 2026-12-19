@@ -22,8 +22,10 @@ function kickRuntimeExecutionPlane(): void {
     });
 }
 
-function runWithTimestamp(run: PlaybookRun): PlaybookRun {
-  const now = new Date().toISOString();
+function runWithTimestamp(run: PlaybookRun, prior = run): PlaybookRun {
+  // A waiting run needs a fresh durable queue key even within the same clock tick.
+  const last = Date.parse(executionStamp(prior));
+  const now = new Date(Number.isFinite(last) ? Math.max(Date.now(), last + 1) : Date.now()).toISOString();
   return {
     ...run,
     updatedAt: now,
@@ -91,7 +93,7 @@ async function quarantineInterruptedRun(run: PlaybookRun) {
   return { status: stopped.status, summary, run: stopped };
 }
 
-export async function executeQueuedPlaybookRun(payload: Record<string, unknown>): Promise<{
+export async function executeQueuedPlaybookRun(payload: Record<string, unknown>, ownsClaim = () => true): Promise<{
   status: PlaybookRun["status"] | "skipped";
   summary: string;
   run?: PlaybookRun;
@@ -121,11 +123,18 @@ export async function executeQueuedPlaybookRun(payload: Record<string, unknown>)
     };
   }
 
+  const assertClaim = () => {
+    if (!ownsClaim()) throw Error("Playbook dispatch claim lost");
+  };
+  assertClaim();
+  if (payload.deviceId !== undefined && payload.deviceId !== run.deviceId) return staleResult();
   if (["preflight", "executing", "verifying", "rolling_back"].includes(run.status)) {
+    if (run.evidence.dispatchStamp !== undefined && payload.stamp !== run.evidence.dispatchStamp) {
+      return staleResult();
+    }
     return quarantineInterruptedRun(run);
   }
-  if ((payload.deviceId && payload.deviceId !== run.deviceId)
-      || (payload.stamp && payload.stamp !== executionStamp(run))
+  if ((payload.stamp !== undefined && payload.stamp !== executionStamp(run))
       || (run.status === "waiting" && !(Date.parse(run.evidence.waiting?.nextWakeAt ?? "") <= Date.now()))) {
     return { status: "skipped", summary: "Stale or premature execution request.", run };
   }
@@ -161,22 +170,26 @@ export async function executeQueuedPlaybookRun(payload: Record<string, unknown>)
   // crash leaves a non-replayable record for the next worker to reconcile.
   const intent = runWithTimestamp({
     ...run, status: "preflight", startedAt: run.startedAt ?? new Date().toISOString(),
-    evidence: { ...run.evidence, logs: [...run.evidence.logs, "Dispatch reserved for " + run.deviceId] },
+    evidence: { ...run.evidence, dispatchStamp: executionStamp(run), logs: [...run.evidence.logs, "Dispatch reserved for " + run.deviceId] },
   });
   if (!stateStore.transitionPlaybookExecution(run, intent)) return staleResult();
 
   let persisted = intent;
   const checkpoint = (progress: PlaybookRun) => {
-    const next = runWithTimestamp(structuredClone(progress));
+    assertClaim();
+    const next = runWithTimestamp(structuredClone(progress), persisted);
+    next.evidence.dispatchStamp = executionStamp(run);
     if (!stateStore.transitionPlaybookExecution(persisted, next)) throw Error("Execution changed");
     persisted = next;
   };
   let result: PlaybookRun;
   try {
-    result = runWithTimestamp(await executePlaybook(structuredClone({ ...intent, status: run.status }), device, {}, checkpoint));
+    result = runWithTimestamp(await executePlaybook(structuredClone({ ...intent, status: run.status }), device, {}, checkpoint), persisted);
   } catch {
+    assertClaim();
     return quarantineInterruptedRun(persisted);
   }
+  assertClaim();
   if (!stateStore.transitionPlaybookExecution(persisted, result)) return staleResult();
   if (result.status === "waiting" && result.evidence.waiting?.nextWakeAt) {
     queuePlaybookExecution(result, "resume", result.evidence.waiting.nextWakeAt);
