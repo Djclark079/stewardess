@@ -203,6 +203,12 @@ sh scripts/verify-review.sh "$ref" "$revision"
 
 In Arcane, retain the existing project, vault mount, loopback ports and volume. Replace the local image reference with that exact digest and omit the build block. Remove `pull_policy: never` for registry pulls. Keep the previous digest and verified backup for rollback.
 
+### Package review
+
+The review workflow reports severity totals, distinct high and critical advisory IDs and fix states. One advisory can match several packages. A `fixed` match means the scanner lists a fix. Confirm that the installed distribution offers the update and retest the image. Review `not-fixed`, `wont-fix` and unknown states for remaining exposure. Keep package-level decisions private.
+
+Run `python3 scripts/review-packages.py PATH_TO_GRYPE_JSON` to summarize an existing report locally. High or critical matches and unknown severities set `needsReview`. A malformed report stops the workflow. Review images can still be published with open findings. A clear summary alone cannot establish production readiness.
+
 ### OpenAI-compatible provider profiles
 
 In Settings, select the API and reasoning effort supported by your provider. For a Chat Completions alias, choose the token field the server expects. Responses uses `max_output_tokens`. The profile preserves the requested limit. Automatic temperature is omitted for custom endpoints and for explicit reasoning effort. A forced temperature still depends on what the provider SDK emits.

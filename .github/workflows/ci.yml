@@ -30,7 +30,9 @@ jobs:
           cache: npm
 
       - name: Test public build inputs
-        run: python3 tests/docker/release-context.py
+        run: |
+          python3 tests/docker/release-context.py
+          python3 tests/docker/review-packages.py
 
       - name: Verify fail-closed registry checks
         run: sh tests/docker/private-package.sh
@@ -222,9 +224,11 @@ jobs:
           set -eu
           jq -e '[.packages[].externalRefs[]?.referenceLocator] |
             any(.[]; startswith("pkg:deb/")) and any(.[]; startswith("pkg:npm/"))' "$RUNNER_TEMP/packages.json"
-          jq -er '.matches | arrays | group_by(.vulnerability.severity) |
-            map({severity: .[0].vulnerability.severity, count: length}) |
-            "Review image package matches " + tojson' "$RUNNER_TEMP/scan.json" >> "$GITHUB_STEP_SUMMARY"
+          summary=$(python3 scripts/review-packages.py "$RUNNER_TEMP/scan.json")
+          printf 'Review image package counts `%s`\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
+          if jq -e '.needsReview' <<< "$summary" >/dev/null; then
+            echo 'Package review remains open for production.' >> "$GITHUB_STEP_SUMMARY"
+          fi
           jq -n --arg revision "$GITHUB_SHA" --arg workflow "$GITHUB_WORKFLOW_REF" \
             --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --arg inventory "$(sha256sum "$RUNNER_TEMP/packages.json" | cut -d' ' -f1)" \
