@@ -6,6 +6,7 @@ import { createAuthSession } from "@/lib/auth/identity";
 import { hashApiToken } from "@/lib/auth/token";
 import { getAuthContext } from "@/lib/auth/guard";
 import { GET, POST, DELETE } from "@/app/api/sites/[id]/grants/route";
+import { GET as backlog, POST as retry } from "@/app/api/sites/revocations/route";
 import { GET as inventory } from "@/app/api/sites/[id]/inventory/route";
 
 vi.mock("@/lib/state/db", async (original) => {
@@ -133,6 +134,13 @@ it("limits delegated inventory by site, role and lifetime even with a global Own
     expect(db.prepare("SELECT COUNT(*) AS n FROM site_grants").get()).toEqual(before);
     const pending = await DELETE(request("DELETE", { grantId: auditor.id }), context("a"));
     expect(pending.status).toBe(202);
+    const recovery = (method: string, token?: string) => request(method, undefined, token, "sites/revocations");
+    expect((await backlog(recovery("GET", auditor.token))).status).toBe(404);
+    expect((await retry(recovery("POST", auditor.token))).status).toBe(404);
+    expect((await retry(recovery("POST"))).status).toBe(503);
+    const status = await backlog(recovery("GET"));
+    expect(status.headers.get("cache-control")).toContain("no-store");
+    expect(await status.json()).toEqual({ pending: 1, oldestPendingAt: expect.any(String) });
     expect(await pending.json()).toEqual({ revoked: true, auditPending: true });
     expect((await read(auditor.token)).status).toBe(404);
   } finally { audit.exec("DROP TRIGGER unavailable"); }
@@ -143,7 +151,8 @@ it("limits delegated inventory by site, role and lifetime even with a global Own
   expect((await DELETE(request("DELETE", { grantId: auditor.id }), context("a"))).status).toBe(200);
   // Simulate a crash after the audit commit and before acknowledging the pending row.
   db.prepare("INSERT INTO pending_site_revocations VALUES (@eventId,@grantId,@siteId,@revokedAt,@revokedBy)").run(saved);
-  expect(stateStore.flushSiteRevocations()).toBe(true);
+  expect(await (await retry(request("POST", undefined, undefined, "sites/revocations"))).json())
+    .toEqual({ pending: 0, oldestPendingAt: null });
   const records = audit.prepare("SELECT context FROM audit_events WHERE id = ?").all(saved.eventId) as { context: string }[];
   expect(records).toHaveLength(1);
   expect(JSON.parse(records[0].context)).toEqual(saved);
@@ -152,7 +161,34 @@ it("limits delegated inventory by site, role and lifetime even with a global Own
   expect(await (await read(active.token)).json()).toMatchObject({ devices: [{ autonomyTier: 1, lastChangedAt: "change" }] });
   db.prepare("UPDATE site_grants SET expiresAt = '2000-01-01' WHERE id = ?").run(active.id);
   expect((await read(active.token)).status).toBe(404);
+  db.exec(`
+    WITH RECURSIVE sequence(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM sequence WHERE n<33)
+    INSERT INTO pending_site_revocations
+    SELECT 'event-'||n,'grant-'||n,'a','2026','owner' FROM sequence;
+  `);
   db.exec("DELETE FROM sites WHERE id = 'a'");
+  const batch = () => retry(request("POST", undefined, undefined, "sites/revocations"));
+  const more = await batch();
+  expect(more.status).toBe(202);
+  expect(await more.json()).toMatchObject({ pending: 1 });
+  expect((await batch()).status).toBe(200);
   expect(db.prepare("SELECT count(*) AS n FROM site_grants WHERE siteId='a'").get()).toEqual({ n: 0 });
   expect((await read(second.token, "b")).status).toBe(404);
+});
+
+it("preserves a delayed revocation at the retention boundary and rejects conflicting acknowledgements", () => {
+  const audit = getAuditDb();
+  const db = getDb();
+  audit.exec(`
+    WITH RECURSIVE sequence(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM sequence WHERE n<20000)
+    INSERT INTO audit_events(id,at,actor,kind,message,createdAt)
+    SELECT 'recent-'||n,'2026','user','config','recent','2026' FROM sequence;
+  `);
+  db.exec("INSERT INTO pending_site_revocations VALUES ('delayed','missing','deleted','2000','owner')");
+  expect(stateStore.flushSiteRevocations()).toBe(true);
+  expect(audit.prepare("SELECT COUNT(*) AS n FROM audit_events").get()).toEqual({ n: 20000 });
+  expect(audit.prepare("SELECT at FROM audit_events WHERE id='delayed'").get()).toEqual({ at: "2000" });
+  db.exec("INSERT INTO pending_site_revocations VALUES ('delayed','other','deleted','2000','owner')");
+  expect(stateStore.flushSiteRevocations()).toBe(false);
+  expect(db.prepare("SELECT grantId FROM pending_site_revocations").get()).toEqual({ grantId: "other" });
 });

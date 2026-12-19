@@ -156,3 +156,7 @@ Delivery stops for unsupported legacy options or invalid webhooks. Replace the e
 Queued alerts are bound to their original destination, credential reference and delivery options. Drain the queue before upgrading or changing these settings. Jobs created before this binding was introduced or targeting changed destinations fail closed. Review failed deliveries for alerts requiring manual follow-up.
 
 Webhook retries repeat the delivery UUID in the `Idempotency-Key` header. The `sentAt` field records when the delivery was queued and remains stable across retries. Receivers should deduplicate by that key. Telegram and receivers that ignore the key can still show duplicates after a lost acknowledgement.
+
+## Site revocation recovery
+
+Global Owners can check `GET /api/sites/revocations` for the pending count and oldest pending time, including deleted sites. POST to the same endpoint with no body to retry up to 32 outstanding audit writes when workers are idle. A 202 means another batch remains, 503 means a write could not be confirmed, and 200 means the retry queue is empty. Access remains revoked throughout. The 20,000-event audit window now retains the most recently inserted records so late arrivals keep their original timestamps without immediate eviction.

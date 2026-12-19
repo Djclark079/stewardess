@@ -1967,7 +1967,7 @@ class StateStore {
     const db = getDb();
     const pending = db.prepare(`
       SELECT eventId, grantId, siteId, revokedAt, revokedBy FROM pending_site_revocations
-      WHERE (? IS NULL OR grantId = ?) ORDER BY revokedAt LIMIT 32
+      WHERE (? IS NULL OR grantId = ?) ORDER BY revokedAt, eventId LIMIT 32
     `).all(grantId ?? null, grantId ?? null) as Array<{
       eventId: string; grantId: string; siteId: string; revokedAt: string; revokedBy: string;
     }>;
@@ -2016,12 +2016,18 @@ class StateStore {
           updatedAt: entry.at,
         });
 
-        // Keep max 20k rows (delete oldest beyond limit)
+        // Limit by insertion order. Delayed events keep their original event
+        // time and must survive the very transaction that acknowledges them.
         auditDb.prepare(`
-          DELETE FROM audit_events WHERE id NOT IN (
-            SELECT id FROM audit_events ORDER BY at DESC LIMIT 20000
+          DELETE FROM audit_events WHERE rowid <= (
+            SELECT rowid FROM audit_events ORDER BY rowid DESC LIMIT 1 OFFSET 20000
           )
         `).run();
+        const receipt = auditDb.prepare(`
+          SELECT 1 FROM audit_events
+          WHERE id=? AND at=? AND actor=? AND kind=? AND message=? AND context=?
+        `).get(entry.id, entry.at, entry.actor, entry.kind, entry.message, JSON.stringify(entry.context));
+        if (!receipt) throw Error("Audit receipt mismatch");
       });
 
       tx();
