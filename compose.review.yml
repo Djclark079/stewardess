@@ -1,4 +1,5 @@
-# Review baseline 6bae979. No desktop, packet capture or scheduled backup mounts.
+# No desktop, packet capture or scheduled backup mounts.
+x-review-revision: "6bae979909f82f2ca93b7361a1c6a4e4a1591e7f"
 services:
   steward:
     image: ghcr.io/djclark079/stewardess@sha256:c311bbb4234655684f43854f52171d1f36e1ce348555c18467b871fd8896025c

@@ -167,12 +167,12 @@ A push to `codex/stewardess-amd64-review` in this public fork requests publicati
 
 Review the staged diff and run `python3 tests/docker/release-context.py` on the release commit before pushing. Keep personal files, operator settings, credentials, the private assessment and backups outside the checkout. Automated checks catch common mistakes but cannot recognize all private content in valid source code. Never publish a running container snapshot.
 
-Set the shell variable `ref` to the exact reference including `@sha256:…` from the successful job summary, then verify and pull it.
+For the checked-in review baseline, run these commands from the repository root with Docker Compose and Cosign installed. The script checks the workflow identity on the signature and both attestations before pulling. It compares the image platform and source revision to the expected values. For a new candidate, supply the digest reference and full source revision from its successful release run.
 
 ```sh
-cosign verify --certificate-identity 'https://github.com/Djclark079/stewardess/.github/workflows/ci.yml@refs/heads/codex/stewardess-amd64-review' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com "$ref"
-docker pull --platform linux/amd64 "$ref"
+ref=$(docker compose -f compose.review.yml config --images)
+revision=$(sed -n 's/^x-review-revision: "\([a-f0-9]*\)"$/\1/p' compose.review.yml)
+sh scripts/verify-review.sh "$ref" "$revision"
 ```
 
 In Arcane, retain the existing project, vault mount, loopback ports and volume. Replace the local image reference with that exact digest and omit the build block. Remove `pull_policy: never` for registry pulls. Keep the previous digest and verified backup for rollback.

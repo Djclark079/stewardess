@@ -82,12 +82,15 @@ jobs:
       - name: Rehearse scheduled encrypted backup and operator recovery
         run: sh tests/docker/backup-smoke.sh stewardess:local
 
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac
       - name: Upgrade the pinned AMD64 baseline and roll back from a stopped snapshot
         run: |
           set -eu
           baseline=$(docker compose -f compose.review.yml config --images)
           echo "$baseline" | grep -Eq '^ghcr.io/djclark079/stewardess@sha256:[a-f0-9]{64}$'
-          docker pull --platform linux/amd64 "$baseline"
+          sh tests/docker/verify-review.sh
+          revision=$(sed -n 's/^x-review-revision: "\([a-f0-9]*\)"$/\1/p' compose.review.yml)
+          sh scripts/verify-review.sh "$baseline" "$revision"
           sh tests/docker/rollback-smoke.sh "$baseline" stewardess:local
           sh tests/docker/token-migration.sh "$baseline" stewardess:local
 
