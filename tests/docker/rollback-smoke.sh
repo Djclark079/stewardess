@@ -53,11 +53,13 @@ JS
   docker stop -t 10 "$id" >/dev/null
   docker rm "$id" >/dev/null
   id=
+  docker run --rm -i --pull never --network none --cap-drop ALL -v "$2:/app/.steward" \
+    --entrypoint node "$1" --input-type=module - "$3" /app/.steward < tests/docker/rollback-state.mjs
 }
-boot "$old" "$original"
+boot "$old" "$original" seed
 docker run --rm --network none --user 0:0 -v "$original:/state:ro" --entrypoint tar "$old" -C /state -cf - . > "$work/snapshot.tar"
 tar tf "$work/snapshot.tar" | grep -q 'steward_state.db'
-boot "$new" "$original"
+boot "$new" "$original" upgrade
 docker run --rm -i --network none --user 0:0 -v "$restored:/state" --entrypoint tar "$old" -C /state -xf - < "$work/snapshot.tar"
-boot "$old" "$restored"
+boot "$old" "$restored" restore
 echo "Passed isolated upgrade and rollback to restored state"
