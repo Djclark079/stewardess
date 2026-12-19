@@ -1,5 +1,5 @@
 import { llmHealthController } from "@/lib/llm/health";
-import { backupStatus } from "@/lib/agent/backups";
+import { backupDiagnostics } from "@/lib/agent/backups";
 import { randomUUID } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { getAuthContext } from "@/lib/auth/guard";
@@ -23,9 +23,6 @@ export async function GET(request: NextRequest) {
     const settings = stateStore.getRuntimeSettings();
     const leader = health.leases.find(lease => lease.name === "control-plane.leader" && Date.parse(lease.expiresAt) > Date.now());
     const workers = leader ? "active" : settings.startWorkersOnBoot ? "unavailable" : "on-demand";
-    const { policy, version, lastRun } = backupStatus();
-    const backup = !policy.enabled ? "disabled"
-      : !lastRun || lastRun.version !== version ? "pending" : lastRun.status;
     const reasons = [
       ...(!unlocked ? ["vault-unavailable"] : []),
       ...(workers === "unavailable" ? ["leader-missing"] : []),
@@ -40,7 +37,7 @@ export async function GET(request: NextRequest) {
       workers, startWorkersOnBoot: settings.startWorkersOnBoot, leaderUpdatedAt: leader?.updatedAt ?? null,
       discoveryEnabled: settings.discoveryEnabled,
       providers: llmHealthController.summary(),
-      backups: { status: backup, lastVerified: lastRun?.lastVerified ?? null },
+      backups: backupDiagnostics(),
       lastScan: health.lastSuccessfulScannerRun?.startedAt ?? null,
       lastWake: health.lastSuccessfulAgentWake?.startedAt ?? null,
     }, { headers, status: ready ? 200 : 503 });

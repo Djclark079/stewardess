@@ -2,7 +2,7 @@ import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { GET, POST } from "@/app/api/settings/backups/route";
 import { getDb, getAuditDb } from "@/lib/state/db";
-import { backupStatus, runDueBackup } from "@/lib/agent/backups";
+import { backupDiagnostics, backupStatus, runDueBackup } from "@/lib/agent/backups";
 import { stateStore } from "@/lib/state/store";
 import { hashApiToken } from "@/lib/auth/token";
 
@@ -85,5 +85,50 @@ it("recovers interrupted jobs and ignores a late completion", async () => {
     await old;
     expect(current?.status).toBe("failed");
     expect(backupStatus().lastRun).toEqual(current);
+  } finally { vi.useRealTimers(); }
+});
+
+it("separates verification history by policy and detects missed retry deadlines", async () => {
+  vi.useFakeTimers();
+  try {
+    const now = Date.now();
+    expect(backupDiagnostics()).toMatchObject({ status: "disabled", nextDueAt: null, overdue: false });
+    await save(0);
+    expect(backupDiagnostics(now + 60000)).toMatchObject({ status: "pending", overdue: true });
+    await runDueBackup(async () => {});
+    const due = now + 4 * 3600000;
+    expect(backupDiagnostics(due)).toMatchObject({
+      status: "verified", currentPolicyVerifiedAt: now, nextDueAt: due, overdue: false,
+    });
+    expect(backupDiagnostics(due + 60000).overdue).toBe(true);
+    vi.advanceTimersByTime(4 * 3600000);
+    const fail = async () => { throw Error("private"); };
+    await runDueBackup(fail);
+    expect(backupDiagnostics()).toMatchObject({
+      status: "failed", currentPolicyVerifiedAt: now, nextDueAt: due + 900000, overdue: false,
+    });
+    await save(1, { ...policy, recipientSha256: "b".repeat(64) });
+    await runDueBackup(fail);
+    expect(backupDiagnostics(due + 960000)).toMatchObject({
+      status: "failed", currentPolicyVerifiedAt: null, lastVerified: now, overdue: true,
+    });
+    expect(JSON.stringify(backupDiagnostics())).not.toContain("private");
+  } finally { vi.useRealTimers(); }
+});
+
+it("reports a previous policy's ongoing claim without crediting it to the new policy", async () => {
+  vi.useFakeTimers();
+  try {
+    await save(0);
+    let finish!: () => void;
+    const started = Date.now();
+    const old = runDueBackup(() => new Promise<void>(resolve => { finish = resolve; }));
+    await save(1);
+    expect(backupDiagnostics()).toMatchObject({
+      status: "pending", nextDueAt: started + 31 * 60000, overdue: false,
+    });
+    finish();
+    await old;
+    expect(backupDiagnostics()).toMatchObject({ currentPolicyVerifiedAt: null, lastVerified: started });
   } finally { vi.useRealTimers(); }
 });

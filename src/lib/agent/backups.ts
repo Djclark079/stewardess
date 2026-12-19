@@ -10,6 +10,8 @@ import { stateStore } from "@/lib/state/store";
 const execute = promisify(execFile);
 const destination = "/backups";
 const timeout = 30 * 60_000;
+const tickMs = 60_000;
+const retryMs = 15 * tickMs;
 const key = "backups.lastRun";
 export const policySchema = z.discriminatedUnion("enabled", [
   z.object({ enabled: z.literal(false) }).strict(),
@@ -27,6 +29,7 @@ interface Run {
   status: "running" | "verified" | "failed";
   finished?: number;
   lastVerified?: number;
+  lastVerifiedVersion?: number;
 }
 
 function lastRun(): Run | null {
@@ -45,6 +48,32 @@ export function backupStatus(asOf?: string) {
     version: entry?.version ?? 0,
     effectiveFrom: entry?.effectiveFrom ?? null,
     lastRun: asOf ? undefined : lastRun(),
+  };
+}
+
+function verificationVersion(run?: Run | null) {
+  return run?.status === "verified" ? run.version : run?.lastVerifiedVersion;
+}
+
+function nextAttempt(run: Run, intervalHours: number) {
+  if (run.status === "running") return run.started + timeout + tickMs;
+  return (run.finished ?? run.started) + (run.status === "verified" ? intervalHours * 3600000 : retryMs);
+}
+
+export function backupDiagnostics(now = Date.now()) {
+  const { policy, version, lastRun, effectiveFrom } = backupStatus();
+  const lastVerified = lastRun?.lastVerified ?? null;
+  const current = policy.enabled && lastRun?.version === version ? lastRun : null;
+  const status = !policy.enabled ? "disabled" : current?.status ?? "pending";
+  const currentPolicyVerifiedAt = policy.enabled && verificationVersion(lastRun) === version ? lastVerified : null;
+  // A previous policy's running job still holds the single-writer claim.
+  const nextDueAt = !policy.enabled ? null
+    : lastRun?.status === "running" ? nextAttempt(lastRun, policy.intervalHours)
+    : current ? nextAttempt(current, policy.intervalHours)
+    : effectiveFrom ? Date.parse(effectiveFrom) : null;
+  return {
+    status, lastVerified, currentPolicyVerifiedAt, nextDueAt,
+    overdue: nextDueAt !== null && now >= nextDueAt + tickMs,
   };
 }
 
@@ -74,13 +103,11 @@ export async function runDueBackup(write = createArchive) {
     const { policy, version, lastRun: prior } = backupStatus();
     if (!policy.enabled || !db.prepare("SELECT 1 FROM auth_users WHERE role='Owner' AND disabled=0").get()) return;
     const now = Date.now();
-    if (prior?.status === "running" && now < prior.started + timeout + 60_000) return;
-    if (prior?.version === version && prior.finished !== undefined) {
-      const delay = prior.status === "verified" ? policy.intervalHours * 3600000 : 15 * 60_000;
-      if (now < prior.finished + delay) return;
-    }
+    if (prior && (prior.status === "running" || prior.version === version)
+      && now < nextAttempt(prior, policy.intervalHours)) return;
     const run: Run = {
       id: randomUUID(), version, started: now, status: "running", lastVerified: prior?.lastVerified,
+      lastVerifiedVersion: verificationVersion(prior),
     };
     record(run);
     return { run, recipient: policy.recipientSha256 };
@@ -92,6 +119,7 @@ export async function runDueBackup(write = createArchive) {
     await write(run.id, recipient);
     run.status = "verified";
     run.lastVerified = Date.now();
+    run.lastVerifiedVersion = run.version;
   } catch {
     run.status = "failed";
   }
@@ -111,5 +139,5 @@ export async function runDueBackup(write = createArchive) {
 export function registerBackups() {
   const tick = () => void runDueBackup().catch(() => console.error("Backup scheduler check failed"));
   tick();
-  setInterval(tick, 60_000).unref();
+  setInterval(tick, tickMs).unref();
 }
