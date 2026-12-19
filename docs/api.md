@@ -164,3 +164,5 @@ Global Owners can check `GET /api/sites/revocations` for the pending count and o
 ## Notification permissions and content
 
 Admin and Owner can read and manage notification channels. Auditor, Admin and Owner can read delivery history. The history API omits message bodies and replaces historical error text with a generic failure summary. New notifications mask recognized credential patterns, remove HTTP links and limit the title and body to 256 and 3,000 characters. Only device ID, action class and expiration are eligible metadata. Free text can still contain sensitive information. Use trusted destinations and avoid sensitive names and summaries.
+
+Channel writes recheck administrator access and compare the saved channel after staging a replacement secret. On 409 reload the channel before making a new decision. A credential change also invalidates pending deliveries bound to the previous reference. Clearing and replacing a secret in one request is invalid. A cleanup warning means the settings change committed but a retired vault entry may remain. Rotate the retired credential at its issuer.

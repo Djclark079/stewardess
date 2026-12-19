@@ -1,0 +1,82 @@
+import { afterAll, beforeEach, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+import { getDb, getAuditDb } from "@/lib/state/db";
+import { stateStore } from "@/lib/state/store";
+import { POST } from "@/app/api/notifications/channels/route";
+import { PATCH, DELETE } from "@/app/api/notifications/channels/[id]/route";
+
+const keys = new Map<string, string>();
+let authorized = true;
+let whileWriting: () => void = () => {};
+vi.mock("@/lib/auth/guard", () => ({
+  getAuthContext: () => ({ authorized, role: "Admin", user: { id: "operator" } }),
+}));
+vi.mock("@/lib/security/vault", () => ({ vault: {
+  setSecret: async (key: string, value: string) => { keys.set(key, value); whileWriting(); },
+  deleteSecret: async (key: string) => { keys.delete(key); },
+} }));
+vi.mock("@/lib/state/db", async original => {
+  const db = await original<typeof import("@/lib/state/db")>();
+  const Database = (await import("better-sqlite3")).default;
+  const state = new Database(":memory:");
+  const audit = new Database(":memory:");
+  db.applyStateSchemaAndMigrations(state);
+  db.applyAuditSchemaAndMigrations(audit, { stateDatabase: state });
+  return { ...db, getDb: () => state, getAuditDb: () => audit };
+});
+afterAll(() => { getDb().close(); getAuditDb().close(); });
+
+const request = (method: string, body?: object) => new NextRequest("https://test.invalid/api/notifications/channels", {
+  method, body: JSON.stringify(body),
+});
+let id: string;
+const context = () => ({ params: Promise.resolve({ id }) });
+const update = (body: object) => PATCH(request("PATCH", body), context());
+const current = () => stateStore.getNotificationChannelById(id)!;
+beforeEach(async () => {
+  authorized = true;
+  whileWriting = () => {};
+  keys.clear();
+  getDb().exec("DROP TRIGGER IF EXISTS offline; DELETE FROM notification_channels");
+  const response = await POST(request("POST", {
+    name: "Fixture", kind: "webhook", target: "https://fixture.invalid/hidden",
+    eventKinds: ["incident.opened"], secret: "initial-sentinel",
+  }));
+  expect(response.status).toBe(201);
+  const data = await response.json();
+  expect(JSON.stringify(data)).not.toMatch(/hidden|sentinel/);
+  id = data.channel.id;
+});
+
+it("keeps the original vault reference after SQLite rejects a replacement or clearing", async () => {
+  const prior = current();
+  getDb().exec("CREATE TRIGGER offline BEFORE UPDATE ON notification_channels BEGIN SELECT RAISE(ABORT,'offline'); END");
+  await expect(update({ secret: "new" })).rejects.toThrow("offline");
+  await expect(update({ clearSecret: true })).rejects.toThrow("offline");
+  expect(current()).toEqual(prior);
+  expect([...keys.values()]).toEqual(["initial-sentinel"]);
+});
+
+it("discards staging on concurrent edits and loss of authority", async () => {
+  whileWriting = () => { stateStore.upsertNotificationChannel({ ...current(), name: "winner" }); };
+  expect((await update({ secret: "new" })).status).toBe(409);
+  expect(current().name).toBe("winner");
+  whileWriting = () => { authorized = false; };
+  expect((await update({ secret: "new" })).status).toBe(403);
+  expect([...keys.values()]).toEqual(["initial-sentinel"]);
+});
+
+it("retains just the committed credential and attributes the change without secret data", async () => {
+  expect((await update({ secret: "new", clearSecret: true })).status).toBe(400);
+  expect((await update({ target: "https://other.invalid" })).status).toBe(409);
+  const previous = current().vaultSecretRef;
+  expect((await update({ secret: "new-sentinel" })).status).toBe(200);
+  expect(current().vaultSecretRef).not.toBe(previous);
+  expect([...keys.values()]).toEqual(["new-sentinel"]);
+  expect((await DELETE(request("DELETE"), context())).status).toBe(200);
+  expect(keys.size).toBe(0);
+  expect(current()).toBeNull();
+  const audit = JSON.stringify(getAuditDb().prepare("SELECT message, context FROM audit_events").all());
+  expect(audit).toContain("user:operator");
+  expect(audit).not.toMatch(/sentinel|hidden/);
+});
