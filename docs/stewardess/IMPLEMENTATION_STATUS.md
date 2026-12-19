@@ -1,5 +1,11 @@
 # Stewardess implementation status
 
+## Risk-based release assessment · December 19, 2026
+
+The [release policy](RELEASE_RISK.md) separates package matches from release decisions. A fresh check of the signed inventory at `25b79ed` found 799 matches across 356 advisory IDs. The highest severity per ID was critical for 4, high for 53, unknown for 1, medium for 153, low for 22 and negligible for 123. No ID matched the CISA catalog downloaded for that assessment. A missing version on 104 npm inventory records limits coverage. These are point-in-time totals for the pinned image. The lockfile update is separate.
+
+Stable approval remains open. Review exposure in both deployment modes, resolve inventory gaps, validate recovery with representative data and complete the sensitive evidence review. No exceptions were granted by this assessment.
+
 ## Initial release scope · December 18, 2026
 
 The [pinned review deployment](../../compose.review.yml) targets Linux AMD64. The [signed chat reliability release](https://github.com/Djclark079/stewardess/actions/runs/50457760420) at `25b79ed` passed signature, inventory and build verification. See [original issues A–H](#original-problem-reports) for the current results.

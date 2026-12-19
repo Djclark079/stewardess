@@ -73,7 +73,7 @@ Steward is designed to run inside the managed network.
 
 ## Release checklist
 
-Before public release:
+Apply the [release risk policy](stewardess/RELEASE_RISK.md) before publishing. Complete these checks for a public release.
 
 - run `npm run lint`
 - run `npm run test`
@@ -84,7 +84,7 @@ Before public release:
 
 ## Operational boundaries in the Stewardess test build
 
-The single service token defaults to ReadOnly when issued. Existing tokens retain Owner authority during migration. Review their use before rotating. Prefer individual cookie sessions for attribution. All clients holding the same token share one role and identity. The role limits API actions, but read access still includes operational state. There are no per-device scopes or automatic token expiration.
+The single service token defaults to ReadOnly when issued. Existing tokens retain Owner authority during migration. Review their use before rotating. Prefer individual cookie sessions for attribution. All clients holding the same token share one role and identity. The role limits API actions, but read access still includes operational state. Per-device scopes are unavailable. Set an explicit expiry when issuing a token. Tokens issued without an expiry require manual revocation.
 
 Browser token sign-in uses session storage. The first tab to read a legacy local-storage token moves it to session storage. Sign out to clear the tab's copy. Browser sign-out does not revoke the server credential. A service authorization header takes precedence over the cookie and an invalid token cannot fall back to a session. Remove stale authorization headers before using a cookie session. Never paste tokens into URLs, chat messages, screenshots or diagnostics. Protect both web and viewer connections with TLS outside the isolated test environment.
 

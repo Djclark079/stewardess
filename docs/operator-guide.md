@@ -187,9 +187,11 @@ Before enabling token-only access, verify an Owner token independently. Saving t
 
 ### Public AMD64 review images
 
-Use the signed digest from a successful public-image job on the review branch. The package is `ghcr.io/djclark079/stewardess`. Each candidate has a `sha-<full commit>` tag. Verify the digest before deployment. The tag can exist before signing completes. Test that an unauthenticated client can pull the digest before updating Arcane.
+Use the signed digest from a successful publish-image job on main or the documented legacy review baseline. The package is `ghcr.io/djclark079/stewardess`. Each candidate has a `sha-<full commit>` tag. Verify the digest before deployment. The tag can exist before signing completes. Test that an unauthenticated client can pull the digest before updating Arcane.
 
-A push to `codex/stewardess-amd64-review` in this public fork requests publication only when the tip subject starts with `[public-amd64] `. The job uses an allowlist of committed sources, tests the exact Linux AMD64 image with disposable fixtures before registry login, then signs the digest and attaches an SPDX inventory of detected OS and application packages with a signed build record. The job requires both Debian and npm package entries. Bundled browser components may have incomplete coverage. Grype reports aggregate match counts for review. Findings require triage before production use. A successful review build makes no assurance of zero vulnerabilities. The signing identity and commit are public.
+On `main`, use a commit subject starting with `[public-amd64] ` for isolated preview or `[stable-amd64] ` for stable. Both require the [release risk policy](stewardess/RELEASE_RISK.md). The workflow validates approved build inputs, tests and scans the exact candidate before registry login, then signs and verifies the digest, SPDX inventory and channel-specific build record. A failed signing job may leave a registry tag. Deploy only a verified digest.
+
+For new releases use `sh scripts/verify-review.sh "$ref" "$revision" preview` or explicitly request `stable`. The two-argument form verifies the older review-branch identity for the current pinned baseline only. When updating that pin to a main release, update the verification calls in CI and the README to require its channel.
 
 Review the staged diff and run `python3 tests/docker/release-context.py` on the release commit before pushing. Keep personal files, operator settings, credentials, the private assessment and backups outside the checkout. Automated checks catch common mistakes but cannot recognize all private content in valid source code. Never publish a running container snapshot.
 
@@ -205,9 +207,7 @@ In Arcane, retain the existing project, vault mount, loopback ports and volume. 
 
 ### Package review
 
-The review workflow reports severity totals, distinct high and critical advisory IDs and fix states. One advisory can match several packages. A `fixed` match means the scanner lists a fix. Confirm that the installed distribution offers the update and retest the image. Review `not-fixed`, `wont-fix` and unknown states for remaining exposure. Keep package-level decisions private.
-
-Run `python3 scripts/review-packages.py PATH_TO_GRYPE_JSON` to summarize an existing report locally. High or critical matches and unknown severities set `needsReview`. A malformed report stops the workflow. Review images can still be published with open findings. A clear summary alone cannot establish production readiness.
+Development and candidate builds report aggregate package risk. A release requires current private decisions for all critical, high, unknown and known-exploited IDs. Stable also requires explicit review of application and recovery evidence. See the [private review procedure](stewardess/RELEASE_RISK.md#private-review-procedure). The standalone `scripts/review-packages.py` command summarizes older reports only. It cannot authorize publication.
 
 ### OpenAI-compatible provider profiles
 
