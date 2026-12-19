@@ -8,6 +8,8 @@ import { getAuthContext } from "@/lib/auth/guard";
 import { GET, POST, DELETE } from "@/app/api/sites/[id]/grants/route";
 import { GET as backlog, POST as retry } from "@/app/api/sites/revocations/route";
 import { GET as inventory } from "@/app/api/sites/[id]/inventory/route";
+import * as inventoryRoutes from "@/app/api/sites/[id]/inventory/route";
+import * as addresses from "@/app/api/sites/[id]/addresses/route";
 
 vi.mock("@/lib/state/db", async (original) => {
   const db = await original<typeof import("@/lib/state/db")>();
@@ -45,6 +47,32 @@ it("limits delegated inventory by site, role and lifetime even with a global Own
   const result = await issue("ReadOnly");
   expect(result.status).toBe(201);
   const { token, id } = await result.json();
+  expect(Object.keys(inventoryRoutes).sort()).toEqual(["GET"]);
+  const assertReadOnly = async (credential: string, grantId: string) => {
+    // Every request also carries a valid Owner cookie. A site token must never inherit it.
+    const scoped = (method: string, path: string, body?: object) =>
+      request(method, body, credential, "sites/" + path);
+    const site = context("a");
+    const changes = () => db.prepare("SELECT total_changes()").pluck().get();
+    const before = changes();
+    for (const response of [
+      await GET(scoped("GET", "a/grants"), site),
+      await POST(scoped("POST", "a/grants", { role: "Auditor", hours: 1 }), site),
+      await DELETE(scoped("DELETE", "a/grants", { grantId }), site),
+      await addresses.GET(scoped("GET", "a/addresses"), site),
+      await addresses.POST(scoped("POST", "a/addresses", {
+        deviceId: "a", network: "local", address: "2001:db8::1",
+      }), site),
+      await addresses.DELETE(scoped("DELETE", "a/addresses", { id: grantId }), site),
+      await backlog(scoped("GET", "revocations")),
+      await retry(scoped("POST", "revocations")),
+    ]) {
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: "Not found" });
+    }
+    expect(changes()).toBe(before);
+  };
+  await assertReadOnly(token, id);
   applyStateSchemaAndMigrations(db);
   const summary = (site: string) => inventory(request("GET", undefined, token,
     "sites/" + site + "/inventory?view=summary"), context(site));
@@ -70,6 +98,7 @@ it("limits delegated inventory by site, role and lifetime even with a global Own
   expect((await DELETE(request("DELETE", { grantId: id }), context("a"))).status).toBe(200);
   expect((await read(token)).status).toBe(404);
   const auditor = await (await issue("Auditor")).json();
+  await assertReadOnly(auditor.token, auditor.id);
   const both = request("GET", undefined, auditor.token, "sites/a/inventory");
   both.headers.set("x-steward-token", auditor.token);
   expect((await inventory(both, context("a"))).status).toBe(404);

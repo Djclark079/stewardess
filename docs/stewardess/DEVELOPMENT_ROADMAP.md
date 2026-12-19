@@ -2,6 +2,8 @@
 
 See [implementation status and validation](IMPLEMENTATION_STATUS.md) for work after the initial audit.
 
+The initial release targets Linux AMD64. P4.3 uses one shared control plane in one trust domain. ReadOnly and Auditor site grants permit only inventory and summary reads. Owners retain grant management, address annotations and revocation replay. Delegated writes, remote execution, site credential access and independent tenant hosting are deferred. See the [site API](../api.md#delegated-site-inventory).
+
 Priorities run from P0 release gates to P4 expansion. Complexity is relative. **S** is a focused change, **M** spans related modules, and **L** spans subsystems or includes a persisted-data migration. Dependencies are work items below. See [engineering](ENGINEERING_AUDIT.md) for issues A–H.
 
 ## P0 — Security and data integrity
