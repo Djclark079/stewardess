@@ -12,6 +12,10 @@ const schema = z.object({
   network: z.string().regex(/^[a-z0-9][a-z0-9.-]{0,62}$/),
   address: z.string().max(45),
 }).strict();
+const selection = schema.pick({ deviceId: true, network: true }).extend({
+  family: z.enum(["4", "6"]),
+  addressId: z.string().uuid().optional(),
+}).strict();
 const missing = () => NextResponse.json({ error: "Not found" }, { status: 404 });
 const invalid = () => NextResponse.json({ error: "Invalid inventory address" }, { status: 400 });
 
@@ -26,11 +30,25 @@ function owner(request: NextRequest) {
 export async function GET(request: NextRequest, context: Context) {
   const { id } = await context.params;
   if (!owner(request)) return missing();
-  const addresses = getDb().prepare(`
+  const query = request.nextUrl.searchParams;
+  const args = Object.fromEntries(query);
+  if (Object.keys(args).length !== query.size) return invalid();
+  const selected = query.size ? selection.safeParse(args) : undefined;
+  if (selected && !selected.success) return invalid();
+  const filter = selected?.data;
+  const sql = `
     SELECT a.id,a.deviceId,a.network,a.family,a.address,a.createdAt
     FROM site_inventory_addresses a JOIN devices d ON a.siteId=d.siteId AND a.deviceId=d.id
-    JOIN sites s ON s.id=a.siteId WHERE a.siteId=? ORDER BY a.network,a.deviceId,a.address
-  `).all(id);
+    JOIN sites s ON s.id=a.siteId WHERE a.siteId=?`;
+  const addresses = filter
+    ? getDb().prepare(sql + ` AND a.deviceId=? AND a.network=? AND a.family=?
+        AND (? IS NULL OR a.id=?) LIMIT 2`)
+      .all(id, filter.deviceId, filter.network, Number(filter.family), filter.addressId ?? null, filter.addressId ?? null)
+    : getDb().prepare(sql + " ORDER BY a.network,a.deviceId,a.address").all(id);
+  if (filter && !addresses.length) return missing();
+  if (filter && addresses.length > 1) {
+    return NextResponse.json({ error: "Select an addressId" }, { status: 409 });
+  }
   return NextResponse.json({ addresses }, { headers: { "Cache-Control": "private, no-store" } });
 }
 

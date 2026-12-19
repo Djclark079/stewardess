@@ -42,6 +42,26 @@ it("binds dual-stack inventory to stable site, network and device identities", a
   expect((await call("b", "POST", { ...data, deviceId: "b" })).status).toBe(201);
   expect((await call("a", "POST", { ...data, network: "physical" })).status).toBe(201);
   expect((await call("a", "POST", { ...data, address: "192.0.2.2" })).status).toBe(201);
+  const query = "deviceId=a&network=overlay&family=6";
+  const lookup = (site: string, params = query) => GET(
+    new NextRequest("https://test.invalid/api/sites/" + site + "/addresses?" + params),
+    { params: Promise.resolve({ id: site }) },
+  );
+  role = "Admin";
+  expect((await lookup("a")).status).toBe(404);
+  role = "Owner";
+  expect((await lookup("b")).status).toBe(404);
+  expect((await lookup("a", query.replace("overlay", "other"))).status).toBe(404);
+  for (const bad of ["family=6", query + "&family=4", query + "&extra=1", query + "0"]) {
+    expect((await lookup("a", bad)).status).toBe(400);
+  }
+  expect(await (await lookup("a")).json()).toMatchObject({ addresses: [{ id, family: 6 }] });
+  const second = await (await call("a", "POST", { ...data, address: "2001:db8::2" })).json();
+  expect((await lookup("a")).status).toBe(409);
+  const exact = query + "&addressId=" + id;
+  expect(await (await lookup("a", exact)).json()).toMatchObject({ addresses: [{ id }] });
+  expect((await lookup("a", exact.replace("overlay", "physical"))).status).toBe(404);
+  expect((await call("a", "DELETE", { id: second.id })).status).toBe(200);
   for (const address of ["::ffff:192.0.2.1", "fe80::1%lan", "example.invalid", "::", "2001:db8::/64"]) {
     expect((await call("a", "POST", { ...data, address })).status).toBe(400);
   }

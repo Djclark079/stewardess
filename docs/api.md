@@ -137,6 +137,8 @@ Delegates can request `GET /api/sites/{id}/inventory?view=summary` for total, on
 
 Only global Owners can use `/api/sites/{id}/addresses`. GET lists annotations. POST accepts an existing site member's `deviceId`, a lowercase `network` label and a literal `address`. DELETE takes the annotation `id` returned on creation. Use distinct labels for overlapping physical and overlay networks. IPv6 spellings normalize to one address per site and network. Zone suffixes, mapped IPv4, unspecified addresses, CIDRs and hostnames are rejected. Conflicting assignments return 409. Remove a stale assignment before reassigning it.
 
+For one inventory record, use GET with `?deviceId=a&network=overlay&family=6`. Supply all three fields once. Family accepts 4 or 6. A missing match returns 404. Multiple matches return 409 until you include the matching `addressId` from the unfiltered list. Unknown or repeated fields return 400.
+
 Annotations do not change device identity, primary addresses, routing, discovery permissions or adapter targets. Site inventory grants cannot access them. Successful changes record the acting principal and resource identifiers in audit. Removing a device or site removes its annotations.
 
 Current `GET /api/settings/runtime` responses include a passive `discoveryPreview` for saved rules. `usableIfEnabled` indicates an intersection with an attached private IPv4 interface after exclusions. `allAttachedIfEnabled` indicates full coverage of the detected private IPv4 interfaces. These flags do not test reachability or start workers. Historical responses omit the preview. Manual dispatch rejects an empty effective grant.
