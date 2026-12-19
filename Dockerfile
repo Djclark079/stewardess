@@ -44,6 +44,7 @@ RUN apt-get update \
   && rm packages-microsoft-prod.deb \
   && apt-get update \
   && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends powershell \
+  && rm -rf /opt/microsoft/powershell/7/Modules/Microsoft.PowerShell.PSResourceGet \
   && rm -rf /var/lib/apt/lists/*
 
 COPY --from=deps /app/node_modules/playwright ./node_modules/playwright

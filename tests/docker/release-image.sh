@@ -11,6 +11,12 @@ const { execFileSync } = require("node:child_process");
 for (const tool of ["nmap", "snmpget", "tshark", "pwsh"]) {
   execFileSync(tool, [tool === "snmpget" ? "-V" : "--version"], { timeout: 15000, stdio: ["ignore", "ignore", "inherit"] });
 }
+// Check command availability without opening any remote session.
+execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", [
+  "$ErrorActionPreference = 'Stop'",
+  "Get-Command New-PSSession, Invoke-Command, Remove-PSSession | Out-Null",
+  "if (Get-Module -ListAvailable Microsoft.PowerShell.PSResourceGet) { exit 1 }",
+].join("; ")], { timeout: 15000, stdio: ["ignore", "ignore", "inherit"] });
 assert.ok(fs.existsSync("/usr/bin/tshark"));
 assert.equal(process.getuid(), 1001);
 assert.deepEqual(fs.readdirSync(".steward"), []);

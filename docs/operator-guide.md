@@ -88,7 +88,7 @@ Some features depend on local tooling:
 - `tshark`
 - SNMP utilities
 - Playwright browser runtime
-- PowerShell
+- PowerShell (the Debian 13 review image omits the PSResourceGet package manager and retains the remoting commands)
 - `guacd` for remote desktop
 
 ## Data location
