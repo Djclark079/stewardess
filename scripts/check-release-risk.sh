@@ -13,7 +13,7 @@ set --
 if test -s "$tmp/register.json"; then set -- --register "$tmp/register.json"; fi
 status=0
 python3 scripts/release-risk.py "$dir/scan.json" "$dir/packages.json" "$tmp/kev.json" \
-  "$(git rev-parse 'HEAD^{tree}')" --channel "$channel" "$@" > "$tmp/summary" || status=$?
+  "$(git rev-parse 'HEAD^{tree}')" --runtime "$dir/runtime.json" --channel "$channel" "$@" > "$tmp/summary" || status=$?
 if test -s "$tmp/summary"; then
   printf 'Package review `%s`\n' "$(cat "$tmp/summary")" >> "$GITHUB_STEP_SUMMARY"
 fi

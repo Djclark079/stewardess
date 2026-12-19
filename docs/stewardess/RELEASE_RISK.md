@@ -35,8 +35,12 @@ Use fresh, unfiltered Grype JSON created directly from the candidate SPDX JSON. 
 
 ```sh
 python3 scripts/release-risk.py "$scan" "$spdx" "$kev" "$(git rev-parse 'HEAD^{tree}')" \
-  --template "$private_template"
+  --runtime "$runtime" --template "$private_template"
 ```
+
+Generate the runtime supplement from the same clean candidate with `sh scripts/runtime-inventory.sh "$image" "$dir"`. The directory must contain `packages.json` from the candidate and the script writes `runtime.json`. Set the shell variable `runtime` to that file. The CI gate binds its content to each release decision and the signed build record includes the supplement.
+
+The runtime check records the Node, Chromium, SQLite and PowerShell versions and fingerprints bundled framework directories even where individual manifests lack versions. [Next build references](../../scripts/next-bundles.json) map compiled directory names to the upstream lockfile's Next or workspace dependencies, including aliases. These are leads for review. A bundled file can contain changes or only part of an upstream package. Three entries have parent-level provenance only. Keep unknown SPDX versions visible. When Next changes, recheck the source revision, integrity, upstream resolutions and installed paths before updating this mapping.
 
 The new file lists the scope and fingerprints for review. Group only findings supported by the same evidence. Copy the scope and selected ID-to-fingerprint pairs into a separate private JSON register. Never pass the template as approval. The following example illustrates the structure. Replace every placeholder and date. Omit `baseline` if the previous release's full advisory ID list is unavailable. An empty list denotes a verified clean baseline. The summary counts added and absent IDs, which can change with scanner coverage.
 

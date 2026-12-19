@@ -34,6 +34,7 @@ jobs:
           python3 tests/docker/release-context.py
           python3 tests/docker/review-packages.py
           python3 tests/docker/release-risk.py
+          python3 tests/docker/inventory.py
 
       - name: Verify fail-closed registry checks
         run: sh tests/docker/private-package.sh
@@ -74,6 +75,8 @@ jobs:
           output-file: ${{ runner.temp }}/packages.json
           upload-artifact: false
           upload-release-assets: false
+      - name: Account for bundled components and native runtimes
+        run: sh scripts/runtime-inventory.sh stewardess:local "$RUNNER_TEMP"
       - name: Scan installed packages without uploading a findings report
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6
         with:
@@ -92,7 +95,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: amd64-inventory
-          path: ${{ runner.temp }}/packages.json
+          path: |
+            ${{ runner.temp }}/packages.json
+            ${{ runner.temp }}/runtime.json
           retention-days: 1
           if-no-files-found: error
 
@@ -188,6 +193,8 @@ jobs:
           output-file: ${{ runner.temp }}/packages.json
           upload-artifact: false
           upload-release-assets: false
+      - name: Account for bundled components and native runtimes
+        run: sh scripts/runtime-inventory.sh "$IMAGE:sha-$GITHUB_SHA" "$RUNNER_TEMP"
       - name: Scan installed packages without uploading a findings report
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6
         with:
@@ -204,10 +211,10 @@ jobs:
       - name: Record approved channel and inventory
         run: |
           set -euo pipefail
-          jq -n --arg channel "$CHANNEL" --arg revision "$GITHUB_SHA" --arg workflow "$GITHUB_WORKFLOW_REF" \
+          jq -n --slurpfile runtime "$RUNNER_TEMP/runtime.json" --arg channel "$CHANNEL" --arg revision "$GITHUB_SHA" --arg workflow "$GITHUB_WORKFLOW_REF" \
             --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --arg inventory "$(sha256sum "$RUNNER_TEMP/packages.json" | cut -d' ' -f1)" \
-            '{channel:$channel,revision:$revision,workflow:$workflow,run:$run,platform:"linux/amd64",spdxSha256:$inventory}' > "$RUNNER_TEMP/build.json"
+            '{runtime:$runtime[0],channel:$channel,revision:$revision,workflow:$workflow,run:$run,platform:"linux/amd64",spdxSha256:$inventory}' > "$RUNNER_TEMP/build.json"
       - name: Publish, sign and verify the tested digest
         env:
           GH_TOKEN: ${{ github.token }}
