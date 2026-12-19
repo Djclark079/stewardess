@@ -68,3 +68,38 @@ it("keeps 40 sites isolated across an audit outage, a restart and multiple revoc
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("flags resurrected and expired grants on a restored copy until revocation and audit replay", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const root = mkdtempSync(join(tmpdir(), "site-restore-"));
+  const path = join(root, "steward_state.db");
+  const inspect = () => spawnSync(process.execPath, ["scripts/check-restored-grants.mjs", root], { encoding: "utf8" });
+  state = new Database(":memory:");
+  audit = new Database(":memory:");
+  try {
+    expect(inspect().status).toBe(1);
+    applyStateSchemaAndMigrations(state);
+    applyAuditSchemaAndMigrations(audit, { stateDatabase: state });
+    state.exec(`INSERT INTO sites VALUES ('site','site','site','UTC','a','b');
+      INSERT INTO site_grants VALUES
+        ('first','site','ReadOnly','private-marker','fixture','2020-01-01','2099-01-01',NULL,NULL),
+        ('expired','site','Auditor','other-marker','fixture','2020-01-01','2021-01-01',NULL,NULL)`);
+    await state.backup(path);
+    expect(stateStore.revokeSiteGrant("site", "first", "fixture")).toBe(true);
+    const result = inspect();
+    expect(result.status).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual({ unrevoked: 2, pendingAudit: 0 });
+    expect(result.stdout + result.stderr).not.toContain("private-marker");
+    state.close();
+    state = new Database(path);
+    for (const id of ["first", "expired"]) expect(stateStore.revokeSiteGrant("site", id, "fixture")).toBe(true);
+    const pending = inspect();
+    expect(pending.status).toBe(2);
+    expect(JSON.parse(pending.stdout)).toEqual({ unrevoked: 0, pendingAudit: 2 });
+    expect(stateStore.flushSiteRevocations()).toBe(true);
+    expect(inspect().status).toBe(0);
+  } finally {
+    state.close(); audit.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -124,6 +124,18 @@ Use fresh output paths each time. Restore authenticates the encrypted manifest a
 
 Test a copy in a fresh isolated volume with service ownership (normally UID 1001), the matching key and the corresponding image version. Compare expected records, evidence and vault status before switching. For rollback, restore the previous snapshot with its image and key in a separate volume. Never run an older image against a migrated volume without checking schema compatibility. On database errors, preserve files and investigate before retrying.
 
+### Restored site access
+
+A snapshot can contain a site token revoked after backup. Before reconnecting, keep the restored instance isolated from users, networks and devices. After migrating the working copy, stop the service. From a matching source checkout with Node 22.24 or later, run the read-only check on that copy.
+
+```sh
+node scripts/check-restored-grants.mjs rehearsal/state
+```
+
+Exit 2 means unrevoked grants or pending revocation records remain. This includes expired tokens in case the clock changes. Start only the isolated copy, use the Owner [grant API](api.md#delegated-site-inventory) to revoke every remaining grant, then drain the audit backlog via `POST /api/sites/revocations`. Stop the service and repeat the check. Reissue only the approved grants after recovery.
+
+Exit 1 means the check could not verify the copy. Exit 0 covers only those two counts. Review global accounts, sessions, service tokens, device credentials and queued work separately. The script runs from the repository and requires no vault key.
+
 ## Provider and network setup
 
 For a custom OpenAI-compatible server, enter the API root including any required version path and optionally a key. List models before saving. Choose the API style supported by the gateway and select Omit for endpoints that reject temperature. Disconnect attached credentials before changing the endpoint. Use TLS for remote connections. Plain HTTP exposes credentials and conversation content in transit even when the browser supports the chat ID fallback.
