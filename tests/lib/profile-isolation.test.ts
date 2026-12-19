@@ -49,3 +49,51 @@ it("rejects substituted source, identity, permission and untrusted signers", () 
   expect(() => isolatedProfile({ ...manifest, provides: ["protocol"] }, source, () => signer)).toThrow();
   expect(() => isolatedProfile(manifest, source, () => ({ ...signer, trustScope: "community" }))).toThrow();
 });
+
+it("serializes overlapping profiles, limits waiting and rejects unloaded results", async () => {
+  let finish!: (value: number) => void;
+  const invoke = vi.fn(async () => 0.6).mockImplementationOnce(() => new Promise<number>(done => { finish = done; }));
+  const profile = isolatedProfile(manifest, source, () => signer, invoke);
+  let current = true;
+  const transient = { ...context, isCurrent: () => current };
+  const first = profile.match!(device, transient);
+  await Promise.resolve();
+  const revoked = profile.match!(device, transient);
+  const second = profile.match!(device, context);
+  const third = profile.match!(device, context);
+  expect(await profile.match!(device, context)).toBeNull();
+  expect(invoke).toHaveBeenCalledTimes(1);
+  current = false;
+  finish(1);
+  expect(await first).toBeNull();
+  expect(await revoked).toBeNull();
+  expect(await Promise.all([second, third])).toMatchObject([{ confidence: 0.6 }, { confidence: 0.6 }]);
+  expect(invoke).toHaveBeenCalledTimes(3);
+});
+
+it("expires queued work and releases the slot after runner errors", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: () => void;
+    const invoke = vi.fn(async () => 1)
+      .mockImplementationOnce(() => new Promise<number>(resolve => { finish = () => resolve(1); }))
+      .mockRejectedValueOnce(Error("runner offline"));
+    const profile = isolatedProfile(manifest, source, () => signer, invoke);
+    const first = profile.match!(device, context);
+    const queued = profile.match!(device, context);
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(await queued).toBeNull();
+    finish();
+    await first;
+    await expect(profile.match!(device, context)).rejects.toThrow("runner offline");
+    expect(await profile.match!(device, context)).toMatchObject({ confidence: 1 });
+    expect(invoke).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
+});
+
+it("retains the signed identity when the supplied manifest changes", async () => {
+  const copy = structuredClone(manifest);
+  const profile = isolatedProfile(copy, source, () => signer, async () => 0.4);
+  copy.id = "different";
+  expect(await profile.match!(device, context)).toMatchObject({ profileId: manifest.id, adapterId: manifest.id });
+});

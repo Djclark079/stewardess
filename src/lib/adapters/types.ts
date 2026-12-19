@@ -154,6 +154,7 @@ export interface AdapterManifest {
 export type AdapterSource = "file" | "managed";
 
 export interface AdapterRuntimeContext {
+  isCurrent?: () => boolean;
   adapterId: string;
   source: AdapterSource;
   manifest: AdapterManifest;

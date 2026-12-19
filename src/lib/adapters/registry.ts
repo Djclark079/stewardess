@@ -604,6 +604,7 @@ class AdapterRegistry {
   private runtimeContext(id: string, entry: LoadedAdapterEntry): AdapterRuntimeContext {
     return {
       adapterId: id,
+      isCurrent: () => this.loaded.get(id) === entry,
       source: entry.source,
       manifest: entry.manifest,
       config: { ...entry.config },
@@ -1320,9 +1321,10 @@ class AdapterRegistry {
 
   /** Aggregate: deterministic device profile matches from loaded profile adapters. */
   async getDeviceProfileMatches(device: Device): Promise<AdapterProfileMatch[]> {
-    const matches: AdapterProfileMatch[] = [];
+    const batches: { id: string; entry: LoadedAdapterEntry; rows: AdapterProfileMatch[] }[] = [];
 
-    for (const [id, entry] of this.loaded) {
+    for (const [id, entry] of Array.from(this.loaded)) {
+      if (this.loaded.get(id) !== entry) continue;
       if (!entry.adapter.match) {
         continue;
       }
@@ -1335,22 +1337,26 @@ class AdapterRegistry {
             ? [result]
             : [];
 
+        const rows: AdapterProfileMatch[] = [];
+        batches.push({ id, entry, rows });
         for (const match of normalized) {
           if (!match || typeof match !== "object") {
             continue;
           }
-          matches.push({
+          const row: AdapterProfileMatch = {
             ...match,
             adapterId: match.adapterId ?? id,
             name: match.name ?? entry.manifest.name,
             kind: match.kind ?? "primary",
-          });
+          };
+          rows.push(row);
         }
       } catch (err) {
         console.warn(`[adapters] Profile match error in ${id}:`, err);
       }
     }
 
+    const matches = batches.flatMap(({ id, entry, rows }) => this.loaded.get(id) === entry ? rows : []);
     matches.sort((left, right) => {
       if ((left.kind ?? "primary") !== (right.kind ?? "primary")) {
         const rank = (value: string) => (value === "primary" ? 0 : value === "fallback" ? 1 : 2);

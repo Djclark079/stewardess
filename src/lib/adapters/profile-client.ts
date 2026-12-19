@@ -32,9 +32,44 @@ async function score(payload: string): Promise<number | null> {
   });
 }
 
+// One child at a time in the networkless runner. Bound local contention before
+// opening a socket and recheck the signer when a waiting request reaches the front.
+let running = false;
+const waiting = new Set<() => void>();
+
+async function acquireSlot() {
+  if (!running) {
+    running = true;
+    return true;
+  }
+  if (waiting.size >= 3) return false;
+  return new Promise<boolean>(resolve => {
+    const admit = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    const timer = setTimeout(() => {
+      waiting.delete(admit);
+      resolve(false);
+    }, 1000);
+    waiting.add(admit);
+  });
+}
+
+function releaseSlot() {
+  const next = waiting.values().next().value;
+  if (!next) {
+    running = false;
+    return;
+  }
+  waiting.delete(next);
+  next();
+}
+
 export function isolatedProfile(manifest: AdapterManifest, source: string,
   lookup: (id: string) => PackSignerRecord | undefined, invoke = score): StewardAdapter {
-  const runner = manifest.runner;
+  const runner = manifest.runner ? { ...manifest.runner } : undefined;
+  const id = manifest.id;
   if (!runner || runner.sdk !== "stewardess.profile.v1" || manifest.entry !== "index.js"
     || manifest.provides.length !== 1 || manifest.provides[0] !== "profile"
     || manifest.webFlows?.length || manifest.toolSkills?.length || manifest.configSchema?.length
@@ -52,14 +87,21 @@ export function isolatedProfile(manifest: AdapterManifest, source: string,
   };
   if (!authorized()) throw Error("Profile signer or signature is invalid");
   return {
-    async match(device) {
-      if (!authorized()) return null;
-      const input = { type: String(device.type).slice(0, 64), vendor: device.vendor?.slice(0, 96),
-        os: device.os?.slice(0, 96) };
-      const confidence = await invoke(JSON.stringify({ source, input }));
-      if (!confidence || confidence > 1 || confidence < 0 || !authorized()) return null;
-      return { profileId: manifest.id, adapterId: manifest.id, kind: "supporting",
-        confidence, summary: "Signed isolated profile match" };
+    async match(device, context) {
+      const permitted = () => (context.isCurrent?.() ?? true) && authorized();
+      if (!permitted() || !await acquireSlot()) return null;
+      try {
+        if (!permitted()) return null;
+        const input = { type: String(device.type).slice(0, 64), vendor: device.vendor?.slice(0, 96),
+          os: device.os?.slice(0, 96) };
+        const confidence = await invoke(JSON.stringify({ source, input }));
+        if (typeof confidence !== "number" || !Number.isFinite(confidence)
+          || confidence <= 0 || confidence > 1 || !permitted()) return null;
+        return { profileId: id, adapterId: id, kind: "supporting",
+          confidence, summary: "Signed isolated profile match" };
+      } finally {
+        releaseSlot();
+      }
     },
   };
 }
