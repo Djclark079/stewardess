@@ -58,12 +58,13 @@ RUN DEBIAN_FRONTEND=noninteractive node node_modules/playwright/cli.js install-d
 # The standalone server and offline tools invoke Node directly.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 RUN mkdir -p /run/steward-profiles && chown nextjs:nodejs /run/steward-profiles
-RUN mkdir -p /app/.steward && chown -R nextjs:nodejs /app/.steward /ms-playwright
+RUN mkdir -p /app/.steward /run/steward-capture && chown -R nextjs:nodejs /app/.steward /run/steward-capture /ms-playwright
 
 # Keep the browser and OS layers reusable across source-only rebuilds.
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
+COPY src/lib/discovery/capture-worker.ts /usr/lib/stewardess/capture-worker.ts
 COPY tools/profile-runner.mjs ./tools/profile-runner.mjs
 COPY tools/offline-state.mjs ./tools/offline-state.mjs
 

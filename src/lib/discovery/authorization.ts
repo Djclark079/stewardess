@@ -82,3 +82,9 @@ export function discoveryCheckpoint(initial: DiscoveryAuthority, attached: Local
     }
   };
 }
+
+export function authorizedCaptureInterface(settings: DiscoveryAuthority, interfaces: LocalIpv4Interface[]) {
+  if (!settings.enablePacketIntel || !discoveryAuthorization(settings, interfaces).allAttached) return null;
+  const name = settings.discoveryInterfaces?.find(value => interfaces.some(item => item.name === value));
+  return name && name !== "any" && !/^[-0-9]+$/.test(name) ? name : null;
+}

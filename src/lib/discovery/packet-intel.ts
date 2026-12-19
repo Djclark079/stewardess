@@ -1,5 +1,10 @@
 import { buildObservation, dedupeObservations } from "@/lib/discovery/evidence";
-import { runCommand, runShell } from "@/lib/utils/shell";
+import { existsSync } from "node:fs";
+import { runCommand } from "@/lib/utils/shell";
+import { captureArgs, requestCapture } from "./capture-worker";
+import { discoveryCheckpoint, authorizedCaptureInterface } from "./authorization";
+import { getLocalIpv4Interfaces } from "./local";
+
 import type { DiscoveryObservationInput } from "@/lib/state/types";
 
 interface HostTrafficProfile {
@@ -40,23 +45,13 @@ export interface PacketIntelSnapshot {
 }
 
 export interface PacketIntelOptions {
+  readSettings: () => Parameters<typeof authorizedCaptureInterface>[0];
   signal?: AbortSignal;
   durationSec?: number;
   maxPackets?: number;
   topTalkers?: number;
   timeoutMs?: number;
 }
-
-const TSHARK_FIELDS = [
-  "ip.src",
-  "ip.dst",
-  "_ws.col.Protocol",
-  "dns.qry.name",
-  "dns.resp.name",
-  "tls.handshake.extensions_server_name",
-  "http.host",
-  "dhcp.option.hostname",
-];
 
 const isPrivateIp = (ip: string): boolean => {
   const octets = ip.split(".").map((value) => Number(value));
@@ -92,27 +87,6 @@ const topEntries = (
     .sort((a, b) => b[1] - a[1])
     .slice(0, limit)
     .map(([label, packets]) => (key === "protocol" ? { protocol: label, packets } : { ip: label, packets }));
-
-const hasTsharkInstalled = async (): Promise<boolean> => {
-  const probe = await runShell(process.platform === "win32" ? "where tshark" : "command -v tshark", 1_500);
-  return probe.ok && probe.stdout.trim().length > 0;
-};
-
-const captureArgs = (durationSec: number, maxPackets: number): string[] => {
-  const fieldArgs = TSHARK_FIELDS.flatMap(field => ["-e", field]);
-  return [
-    "-l",
-    "-n",
-    "-Q",
-    "-a", `duration:${durationSec}`,
-    "-c", String(maxPackets),
-    "-T", "fields",
-    ...fieldArgs,
-    "-E", "separator=\t",
-    "-E", "header=n",
-    "-E", "quote=n",
-  ];
-};
 
 const ensureProfile = (profiles: Map<string, HostTrafficProfile>, ip: string): HostTrafficProfile => {
   const existing = profiles.get(ip);
@@ -190,28 +164,46 @@ const parseTsharkLine = (
 };
 
 export async function collectPacketIntelSnapshot(
-  options: PacketIntelOptions = {},
+  options: PacketIntelOptions,
 ): Promise<PacketIntelSnapshot | null> {
   options.signal?.throwIfAborted();
-  const tsharkInstalled = await hasTsharkInstalled();
-  if (!tsharkInstalled) {
-    return null;
-  }
-
+  const initial = options.readSettings();
+  const attached = getLocalIpv4Interfaces();
+  const name = authorizedCaptureInterface(initial, attached);
+  if (!name) return null;
+  const validate = discoveryCheckpoint(initial, attached);
   const durationSec = Math.max(1, Math.min(60, Math.floor(options.durationSec ?? 5)));
   const maxPackets = Math.max(100, Math.min(50_000, Math.floor(options.maxPackets ?? 2_500)));
   const topTalkers = Math.max(1, Math.min(100, Math.floor(options.topTalkers ?? 12)));
   const timeoutMs = Math.max(3_000, Math.min(120_000, Math.floor(options.timeoutMs ?? (durationSec + 3) * 1_000)));
 
   options.signal?.throwIfAborted();
-  const probe = await runCommand("tshark", captureArgs(durationSec, maxPackets), timeoutMs, undefined, options.signal);
-  options.signal?.throwIfAborted();
-  if (!probe.ok && !probe.stdout) {
-    return null;
+  const job = { name, durationSec, maxPackets };
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs), ...(options.signal ? [options.signal] : [])]);
+  const check = () => {
+    try { validate(options.readSettings(), getLocalIpv4Interfaces()); }
+    catch { controller.abort(); }
+  };
+  const watch = setInterval(check, 500);
+  let output: string | null;
+  try {
+    // The container always ships the dedicated worker. Never fall back to local capture there.
+    if (existsSync("/usr/lib/stewardess/capture-worker.ts")) {
+      output = await requestCapture(job, signal);
+    } else {
+      const result = await runCommand("tshark", captureArgs(job), timeoutMs, undefined, signal);
+      output = result.ok ? result.stdout : null;
+    }
+    check();
+    options.signal?.throwIfAborted();
+    if (signal.aborted || !output) return null;
+  } finally {
+    clearInterval(watch);
   }
 
   const profiles = new Map<string, HostTrafficProfile>();
-  for (const line of probe.stdout.split("\n")) {
+  for (const line of output.split("\n")) {
     if (line.trim().length === 0) {
       continue;
     }

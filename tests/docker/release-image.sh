@@ -39,3 +39,19 @@ for (const file of files) {
 assert(count > 0);
 console.log("Verified empty state and x86-64 native modules", count);
 JS
+
+# Validate the worker boundary and refusal path without capture privileges or network traffic.
+docker compose -f docker-compose.yml -f compose.capture.yml config --quiet
+docker run --rm -i --network none --cap-drop ALL --read-only --security-opt no-new-privileges \
+  --memory 384m --cpus 0.5 --pids-limit 32 --tmpfs /run/steward-capture:uid=1001,gid=1001,mode=0700,size=1m \
+  --entrypoint node "$image" --experimental-strip-types --input-type=module <<'JS'
+import {serve, requestCapture} from "/usr/lib/stewardess/capture-worker.ts";
+import {existsSync, statSync} from "node:fs";
+import assert from "node:assert/strict";
+assert(!existsSync("/run/secrets/steward_vault_key"));
+serve();
+await new Promise(resolve => setTimeout(resolve, 100));
+assert.equal(statSync("/run/steward-capture/worker.sock").mode & 0o777, 0o600);
+assert.equal(await requestCapture({name:"any",durationSec:1,maxPackets:100}, AbortSignal.timeout(2000)), null);
+process.exit(0);
+JS

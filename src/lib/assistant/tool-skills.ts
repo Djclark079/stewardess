@@ -4088,6 +4088,7 @@ export async function buildAdapterSkillTools(
       const includePacketIntel = args.include_packet_intel !== false;
       if (runtime.enablePacketIntel && includePacketIntel && tsharkAvailable) {
         const packetSnapshot = await collectPacketIntelSnapshot({
+          readSettings: () => stateStore.getRuntimeSettings(),
           durationSec: runtime.packetIntelDurationSec,
           maxPackets: runtime.packetIntelMaxPackets,
           topTalkers: runtime.packetIntelTopTalkers,
