@@ -2,7 +2,7 @@ import {
   requiresWebResearchApiKey,
   WEB_RESEARCH_PROVIDER_ORDER,
 } from "@/lib/assistant/web-research-config";
-import { loadPlaywrightChromiumRuntime } from "@/lib/runtime/playwright";
+import { researchDestination, researchRequest } from "./research-transport";
 import type { WebResearchFallbackStrategy, WebResearchProvider } from "@/lib/state/types";
 
 interface FetchTextResult {
@@ -85,7 +85,6 @@ const MAX_DEEP_READ_PAGES_LIMIT = 40;
 const MAX_SEARCH_PAGES_LIMIT = 10;
 const DEFAULT_RESULTS_PER_PAGE_HINT = 8;
 const MAX_DEEP_READ_CONCURRENCY = 4;
-const BLOCKED_HOST_SUFFIXES = [".local", ".internal", ".lan", ".home", ".home.arpa"];
 const NAMED_ENTITIES: Record<string, string> = {
   amp: "&",
   apos: "'",
@@ -93,24 +92,6 @@ const NAMED_ENTITIES: Record<string, string> = {
   lt: "<",
   nbsp: " ",
   quot: "\"",
-};
-
-type PlaywrightModule = {
-  chromium: {
-    launch: (options: Record<string, unknown>) => Promise<{
-      newContext: (options: Record<string, unknown>) => Promise<{
-        newPage: () => Promise<{
-          goto: (url: string, options: Record<string, unknown>) => Promise<unknown>;
-          title: () => Promise<string>;
-          url: () => string;
-          evaluate: <T>(fn: () => T | Promise<T>) => Promise<T>;
-          close: () => Promise<void>;
-        }>;
-        close: () => Promise<void>;
-      }>;
-      close: () => Promise<void>;
-    }>;
-  };
 };
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
@@ -162,35 +143,6 @@ function htmlTitle(raw: string): string {
   return collapseWhitespace(stripHtml(match?.[1] ?? ""));
 }
 
-function isPrivateIpv4(hostname: string): boolean {
-  const parts = hostname.split(".").map((part) => Number.parseInt(part, 10));
-  if (parts.length !== 4 || parts.some((part) => !Number.isFinite(part) || part < 0 || part > 255)) {
-    return false;
-  }
-  const [a, b] = parts;
-  return a === 10
-    || a === 127
-    || a === 0
-    || (a === 169 && b === 254)
-    || (a === 172 && b >= 16 && b <= 31)
-    || (a === 192 && b === 168);
-}
-
-function isBlockedResearchHost(hostname: string): boolean {
-  const host = hostname.trim().toLowerCase();
-  if (!host) return true;
-  if (host === "localhost" || host === "localhost.localdomain") return true;
-  if (BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return true;
-  if (isPrivateIpv4(host)) return true;
-  if (host.includes(":")) {
-    return host === "::1"
-      || host.startsWith("fe80:")
-      || host.startsWith("fc")
-      || host.startsWith("fd");
-  }
-  return false;
-}
-
 function toPublicUrl(raw: string | undefined): string | null {
   const value = decodeHtmlEntities(raw ?? "").trim();
   if (!value) {
@@ -199,10 +151,7 @@ function toPublicUrl(raw: string | undefined): string | null {
 
   try {
     const parsed = new URL(value, BRAVE_SEARCH_URL);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return null;
-    }
-    if (isBlockedResearchHost(parsed.hostname)) {
+    if (!researchDestination(parsed)) {
       return null;
     }
     return parsed.toString();
@@ -215,9 +164,8 @@ async function fetchText(url: string, timeoutMs: number): Promise<FetchTextResul
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, {
+    const response = await researchRequest(url, {
       method: "GET",
-      redirect: "follow",
       headers: {
         "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
         "Accept-Language": "en-CA,en-US;q=0.9,en;q=0.8",
@@ -229,18 +177,18 @@ async function fetchText(url: string, timeoutMs: number): Promise<FetchTextResul
     return {
       ok: response.ok,
       status: response.status,
-      text: (await response.text()).slice(0, MAX_PAGE_HTML_CHARS),
-      finalUrl: response.url,
-      contentType: response.headers.get("content-type") ?? "",
+      text: response.text.slice(0, MAX_PAGE_HTML_CHARS),
+      finalUrl: url,
+      contentType: response.contentType,
     };
-  } catch (error) {
+  } catch {
     return {
       ok: false,
       status: 0,
       text: "",
       finalUrl: url,
       contentType: "",
-      error: error instanceof Error ? error.message : String(error),
+      error: "Research request failed",
     };
   } finally {
     clearTimeout(timeout);
@@ -313,9 +261,8 @@ async function fetchJson(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, {
+    const response = await researchRequest(url, {
       method: init?.method ?? "GET",
-      redirect: "follow",
       headers: {
         Accept: "application/json,text/plain;q=0.9,*/*;q=0.5",
         "Accept-Language": "en-CA,en-US;q=0.9,en;q=0.8",
@@ -326,7 +273,7 @@ async function fetchJson(
       signal: controller.signal,
     });
 
-    const text = await response.text();
+    const text = response.text;
     let json: unknown = null;
     try {
       json = JSON.parse(text);
@@ -334,75 +281,26 @@ async function fetchJson(
       json = null;
     }
 
-    const fallbackError = truncate(stripHtml(text), 240);
-    const error = response.ok ? undefined : (describeJsonError(json) ?? (fallbackError || undefined));
+    const error = response.ok ? undefined : `Provider returned HTTP ${response.status}`;
 
     return {
       ok: response.ok,
       status: response.status,
-      finalUrl: response.url,
+      finalUrl: url,
       json,
       error,
     };
-  } catch (error) {
+  } catch {
     return {
       ok: false,
       status: 0,
       finalUrl: url,
       json: null,
-      error: error instanceof Error ? error.message : String(error),
+      error: "Research request failed",
     };
   } finally {
     clearTimeout(timeout);
   }
-}
-
-function describeJsonError(json: unknown): string | undefined {
-  if (!json || typeof json !== "object") {
-    return undefined;
-  }
-
-  const messageParts: string[] = [];
-  const record = json as Record<string, unknown>;
-
-  if (typeof record.error === "string" && record.error.trim()) {
-    messageParts.push(record.error.trim());
-  }
-  if (typeof record.message === "string" && record.message.trim()) {
-    messageParts.push(record.message.trim());
-  }
-
-  const nestedError = typeof record.error === "object" && record.error
-    ? record.error as Record<string, unknown>
-    : null;
-
-  if (nestedError) {
-    const detail = typeof nestedError.detail === "string" ? nestedError.detail.trim() : "";
-    if (detail) {
-      messageParts.push(detail);
-    }
-
-    const meta = typeof nestedError.meta === "object" && nestedError.meta
-      ? nestedError.meta as Record<string, unknown>
-      : null;
-    const errors = Array.isArray(meta?.errors) ? meta.errors : [];
-    if (errors.length > 0) {
-      const first = errors[0];
-      if (first && typeof first === "object") {
-        const firstRecord = first as Record<string, unknown>;
-        const loc = Array.isArray(firstRecord.loc)
-          ? firstRecord.loc.filter((part): part is string => typeof part === "string").join(".")
-          : "";
-        const msg = typeof firstRecord.msg === "string" ? firstRecord.msg.trim() : "";
-        if (loc || msg) {
-          messageParts.push([loc, msg].filter(Boolean).join(": "));
-        }
-      }
-    }
-  }
-
-  const unique = Array.from(new Set(messageParts.filter(Boolean)));
-  return unique.length > 0 ? unique.join(" | ") : undefined;
 }
 
 function toHit(raw: { title: string; url: string; snippet?: string }, position: number): WebResearchHit | null {
@@ -600,7 +498,8 @@ function parseBraveNextPageUrl(html: string): string | null {
     ?? html.match(/<a[^>]+aria-label="Next"[^>]*href="([^"]+)"/i)?.[1]
     ?? html.match(/<a[^>]+href="([^"]+)"[^>]*rel="next"/i)?.[1]
     ?? html.match(/<a[^>]+rel="next"[^>]*href="([^"]+)"/i)?.[1];
-  return toPublicUrl(nextHref);
+  const next = toPublicUrl(nextHref);
+  return next && new URL(next).origin === new URL(BRAVE_SEARCH_URL).origin ? next : null;
 }
 
 function buildDuckDuckGoSearchUrl(query: string, page: number): string {
@@ -693,57 +592,6 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-async function loadPlaywright(): Promise<PlaywrightModule | null> {
-  const chromium = await loadPlaywrightChromiumRuntime();
-  return chromium ? { chromium: chromium as PlaywrightModule["chromium"] } : null;
-}
-
-async function renderPageWithPlaywright(url: string, timeoutMs: number): Promise<WebResearchPage | null> {
-  const playwright = await loadPlaywright();
-  if (!playwright) {
-    return null;
-  }
-
-  let browser: Awaited<ReturnType<PlaywrightModule["chromium"]["launch"]>> | null = null;
-  try {
-    browser = await playwright.chromium.launch({ headless: true });
-    const context = await browser.newContext({
-      ignoreHTTPSErrors: false,
-      userAgent: DEFAULT_USER_AGENT,
-    });
-    const page = await context.newPage();
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
-    const finalUrl = toPublicUrl(page.url()) ?? url;
-    const text = collapseWhitespace(await page.evaluate(() => document.body?.innerText ?? ""));
-    const title = collapseWhitespace(await page.title());
-    await page.close();
-    await context.close();
-
-    if (!text) {
-      return null;
-    }
-
-    return {
-      position: 0,
-      title: title || finalUrl,
-      url,
-      finalUrl,
-      excerpt: truncate(text, PAGE_EXCERPT_CHARS),
-      domain: new URL(finalUrl).hostname,
-    };
-  } catch {
-    return null;
-  } finally {
-    if (browser) {
-      try {
-        await browser.close();
-      } catch {
-        // no-op
-      }
-    }
-  }
-}
-
 async function readPublicPage(url: string, timeoutMs: number): Promise<WebResearchPage | null> {
   const fetched = await fetchText(url, timeoutMs);
   if (fetched.ok) {
@@ -768,7 +616,7 @@ async function readPublicPage(url: string, timeoutMs: number): Promise<WebResear
     }
   }
 
-  return renderPageWithPlaywright(url, timeoutMs);
+  return null;
 }
 
 export async function runWebResearch(
