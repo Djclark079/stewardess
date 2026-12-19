@@ -1,5 +1,11 @@
 # Stewardess implementation status
 
+## December 18, 2026 · Debian 13 AMD64 candidate
+
+The [signed review image](https://github.com/Djclark079/stewardess/actions/runs/50445442429) at `2170998` pins the Linux AMD64 Debian 13 base and verifies the Microsoft feed installer checksum. The image includes packet capture with the usual opt-in requirement. It omits PowerShell's PSResourceGet module. The read-only smoke test gives the service user temporary home storage and checks command availability without connecting to a remote machine.
+
+The release passed native module, browser, worker restart, recovery, upgrade and rollback tests. The simulated two-day run with 200 devices measured 63.5 ms per routing and persistence round at the 95th percentile. The release compile took 70 seconds. Host validation of this candidate remains pending. The previous image at `2f10bb5` passed an isolated Ubuntu rollout, including both database integrity checks and anonymous denial for protected routes.
+
 ## December 18, 2026 · Isolated AMD64 review
 
 The [signed release](https://github.com/Djclark079/stewardess/actions/runs/50440376370) at `2f10bb5` supersedes `6bae979`. Local tests passed across 68 files (310 tests), with TypeScript and lint clean. CI verified the release digest, build attestation and SPDX inventory. Offline compilation took 68 seconds. The 200-device, two-day simulation measured 88.3 ms at the 95th percentile over 2,880 routing and persistence rounds with 400 alerts. This measures simulated monitoring, not production incident latency.
