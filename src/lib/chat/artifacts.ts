@@ -27,9 +27,12 @@ export function saveChatImage(scope: ArtifactScope | undefined, base64: string):
     pruneExpiredChatImages();
     const expiresAt = new Date(Date.now() + days * 86_400_000).toISOString();
     const id = randomUUID();
-    getDb().prepare("INSERT INTO chat_images(id, sessionId, principal, content, expiresAt) VALUES (?, ?, ?, ?, ?)")
-      .run(id, scope.sessionId, scope.principal, bytes, expiresAt);
-    return id;
+    const result = getDb().prepare(`
+      INSERT INTO chat_images(id, sessionId, principal, content, expiresAt)
+      SELECT ?, id, ?, ?, ? FROM chat_sessions
+      WHERE id = ? AND (principal IS NULL OR principal = ?)
+    `).run(id, scope.principal, bytes, expiresAt, scope.sessionId, scope.principal);
+    return result.changes === 1 ? id : undefined;
   } catch {
     // The transcript must never fall back to embedding the private image.
     return;
@@ -38,7 +41,8 @@ export function saveChatImage(scope: ArtifactScope | undefined, base64: string):
 
 export function readChatImage(id: string, principal: string): Buffer | undefined {
   const row = getDb().prepare(`
-    SELECT content FROM chat_images WHERE id = ? AND principal = ?
+    SELECT i.content FROM chat_images i JOIN chat_sessions s ON s.id = i.sessionId
+    WHERE i.id = ? AND i.principal = ? AND (s.principal IS NULL OR s.principal = i.principal)
     AND (expiresAt IS NULL OR julianday(expiresAt) > julianday('now'))
   `).get(id, principal) as { content: Buffer } | undefined;
   return row?.content;

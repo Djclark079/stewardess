@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import { groupVersions, compare } from "../../scripts/review-bundles.mjs";
+const requests = groupVersions({ buildReferences: { a: ["pkg", "1.0.0"], b: ["pkg", "2.0.0"], c: null } });
+const item = { severity: "high", vulnerable_versions: "<1.5", url: "https://github.com/advisories/GHSA-private-marker" };
+const first = compare(requests, { pkg: [item] });
+assert.equal(first.findings.length, 1);
+assert.equal(first.summary.counts.high, 1);
+assert(!JSON.stringify(first.summary).includes("private-marker"));
+assert.notEqual(first.summary.digest, compare(requests, {}).summary.digest);
+assert.throws(() => compare(requests, { other: [item] }));
+assert.throws(() => compare(requests, { pkg: [{ ...item, severity: "invalid" }] }));
+assert.throws(() => compare(requests, { pkg: [{ ...item, vulnerable_versions: "bad" }] }));
+console.log("Verified upstream version filtering and aggregate-only output");

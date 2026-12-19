@@ -56,7 +56,7 @@ docker compose -f compose.review.yml up -d --no-build --wait
 docker compose -f compose.review.yml exec steward cat /app/.steward/setup-code
 ```
 
-**4. Choose what to enable.** Discovery, automatic worker startup, packet capture, and scheduled backups start disabled. Set an authorized discovery scope and review approval policies before enabling work. The image includes `tshark`. Capture requires [additional setup](./docs/operator-guide.md#packet-capture-opt-in).
+**4. Choose what to enable.** Discovery, automatic worker startup, packet capture, and scheduled backups start disabled. Set an authorized discovery scope and review approval policies before enabling work. The image includes `tshark`. Current source builds use an [optional isolated capture worker](./docs/operator-guide.md#packet-capture-opt-in) from the same image. The pinned legacy image predates that worker.
 
 ## Core capabilities
 
@@ -148,7 +148,7 @@ If you are contributing:
 ### Main branch statistics
 
 <p align="center">
-  <a href="https://github.com/braedonsaunders/codeflow"><img src=".github/codeflow-card.svg" alt="Main branch codebase stats — powered by codeflow" width="100%" /></a>
+  <a href="https://github.com/braedonsaunders/codeflow"><img src="https://raw.githubusercontent.com/Djclark079/stewardess/codeflow-card/card.svg" alt="Main branch codebase stats — powered by codeflow" width="100%" /></a>
 </p>
 
 ## License

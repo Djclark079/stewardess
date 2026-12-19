@@ -86,3 +86,14 @@ it("stops new captures at zero and denies expired images before physical cleanup
   expect(pruneExpiredChatImages()).toBe(0);
   stateStore.setRuntimeSettings(settings);
 });
+
+it("checks the attributed session on both insert and read", async () => {
+  const db = getDb();
+  db.exec("INSERT INTO chat_sessions(id,title,principal,createdAt,updatedAt) VALUES ('scope','fixture','user:one','1','1')");
+  const scope = { sessionId: "scope", principal: "user:one" };
+  expect(saveChatImage({ ...scope, principal: "user:two" }, png.toString("base64"))).toBeUndefined();
+  const image = saveChatImage(scope, png.toString("base64"))!;
+  expect((await read(image)).status).toBe(200);
+  db.exec("UPDATE chat_sessions SET principal='user:two' WHERE id='scope'");
+  expect((await read(image)).status).toBe(404);
+});

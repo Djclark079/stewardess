@@ -1145,6 +1145,7 @@ export const runDiscovery = async (options: DiscoveryRunOptions = {}): Promise<D
         telemetry: phaseTelemetry,
       },
       async (stepBudgetMs) => collectPacketIntelSnapshot({
+        readSettings: () => stateStore.getRuntimeSettings(),
         signal: AbortSignal.any([AbortSignal.timeout(Math.ceil(stepBudgetMs)), ...(options.signal ? [options.signal] : [])]),
         durationSec: Math.min(60, settings.packetIntelDurationSec + (deepScan ? 2 : 0)),
         maxPackets: deepScan ? settings.packetIntelMaxPackets * 2 : settings.packetIntelMaxPackets,

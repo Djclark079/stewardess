@@ -8,7 +8,10 @@ KIND = "https://github.com/Djclark079/stewardess/build/v1"
 WORKFLOW = "Djclark079/stewardess/.github/workflows/ci.yml@refs/heads/codex/stewardess-amd64-review"
 
 
-def matches(envelope, digest, revision):
+def matches(envelope, digest, revision, channel="legacy"):
+    if channel not in ("legacy", "preview", "stable"):
+        return False
+    workflow = WORKFLOW if channel == "legacy" else WORKFLOW.split("@")[0] + "@refs/heads/main"
     statement = json.loads(base64.b64decode(envelope["payload"], validate=True))
     if statement["predicateType"] != KIND:
         return False
@@ -18,7 +21,8 @@ def matches(envelope, digest, revision):
     record = statement["predicate"]
     return (
         record["revision"] == revision
-        and record["workflow"] == WORKFLOW
+        and record["workflow"] == workflow
+        and record.get("channel", "legacy") == channel
         and record["platform"] == "linux/amd64"
         and re.fullmatch(r"https://github\.com/Djclark079/stewardess/actions/runs/[1-9][0-9]*", record["run"])
         and re.fullmatch(r"[0-9a-f]{64}", record["spdxSha256"])

@@ -33,11 +33,19 @@ it("counts restored access and unfinished work without disclosing records or cha
       VALUES ('1','fixture','private-marker','processing','a','a','a'),
              ('2','fixture','private-marker','pending','a','a','a'),
              ('3','fixture','private-marker','completed','a','a','a')`);
+    state.exec(`
+      INSERT INTO chat_sessions(id,title,principal,createdAt,updatedAt)
+        VALUES ('c','private-marker','user:a','1','1'),('d','private-marker',NULL,'1','1');
+      INSERT INTO chat_images(id,sessionId,principal,content,expiresAt)
+        VALUES ('img','c','user:b',x'00','2000-01-01'),('old','d','user:a',x'01',NULL);
+    `);
     const before = [state.serialize(), audit.serialize()];
     const result = review();
     expect(result.status).toBe(2);
     expect(result.stdout + result.stderr).not.toContain("private-marker");
     expect(JSON.parse(result.stdout)).toEqual({
+      unattributedChats: 1, transcriptMessages: 0, retainedImages: 2, undatedImages: 1,
+      staleImages: 1, reviewImageOwnership: 2, sharedObservations: 0,
       unrevoked: 0, pendingAudit: 0, enabledAccounts: 1, sessions: 1, pendingSignIns: 1,
       serviceTokens: 1, reviewPlaybooks: 1, toolApprovals: 0, automaticMissions: 1,
       scheduledAutomations: 0, unfinishedJobs: 2,

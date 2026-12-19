@@ -14,7 +14,7 @@ Steward does not use environment variables for product behavior.
 
 SQLite limits validly shaped login requests to eight per normalized username across local and LDAP methods in a 60-second window. Owner enrollment has a separate eight-attempt window. Both share a 60-request ceiling per 60 seconds. Successful attempts count too. A shared limit can temporarily block legitimate users. No forwarded client address is trusted. Role changes and disabling an account invalidate existing sessions. Supply fresh secrets when moving a configured directory or identity provider to a different destination.
 
-New chat screenshots are stored as ordinary SQLite content, outside the encrypted credential vault. By default new images expire after 30 days. A zero-day setting disables new captures. Existing images retain their prior deadlines, including any with no deadline. Expiration does not erase backups. Each image is limited to 8 MiB and is deleted logically with its chat session. Protect the volume, WAL, snapshots and backups. Each rotation assigns a new service identity. The previous identity's SQLite images remain linked to their chats but cannot be retrieved by the new token. Older files lack ownership metadata and are restricted to Owner authority. Earlier embedded images and existing transcripts are unchanged. Text preview masking covers common secrets but cannot detect everything, especially sensitive pixels. Use synthetic data during testing. Additional retention, access control and outbound filtering work remains.
+New chat screenshots are stored as ordinary SQLite content, outside the encrypted credential vault. By default new images expire after 30 days. A zero-day setting disables new captures. Existing images retain their prior deadlines, including any with no deadline. Expiration does not erase backups. Each image is limited to 8 MiB and is deleted logically with its chat session. Protect the volume, WAL, snapshots and backups. Each rotation assigns a new service identity. The previous identity's SQLite images remain linked to their chats but cannot be retrieved by the new token. Older files lack ownership metadata and are restricted to Owner authority. Earlier embedded images and existing transcripts are unchanged. Text preview masking covers common secrets but cannot detect everything, especially sensitive pixels. Use synthetic data during testing. Screenshot storage and retrieval recheck the attributed session principal. For legacy sessions, image ownership remains enforced separately. Review shared observations and embedded content separately from screenshot expiry. The [offline review](operator-guide.md#restored-site-access) reports only counts. Production data handling and outbound filtering still need deployment-specific review.
 
 ## Secrets and vault
 
@@ -73,7 +73,7 @@ Steward is designed to run inside the managed network.
 
 ## Release checklist
 
-Before public release:
+Apply the [release risk policy](stewardess/RELEASE_RISK.md) before publishing. Complete these checks for a public release.
 
 - run `npm run lint`
 - run `npm run test`
@@ -84,7 +84,7 @@ Before public release:
 
 ## Operational boundaries in the Stewardess test build
 
-The single service token defaults to ReadOnly when issued. Existing tokens retain Owner authority during migration. Review their use before rotating. Prefer individual cookie sessions for attribution. All clients holding the same token share one role and identity. The role limits API actions, but read access still includes operational state. There are no per-device scopes or automatic token expiration.
+The single service token defaults to ReadOnly when issued. Existing tokens retain Owner authority during migration. Review their use before rotating. Prefer individual cookie sessions for attribution. All clients holding the same token share one role and identity. The role limits API actions, but read access still includes operational state. Per-device scopes are unavailable. Set an explicit expiry when issuing a token. Tokens issued without an expiry require manual revocation.
 
 Browser token sign-in uses session storage. The first tab to read a legacy local-storage token moves it to session storage. Sign out to clear the tab's copy. Browser sign-out does not revoke the server credential. A service authorization header takes precedence over the cookie and an invalid token cannot fall back to a session. Remove stale authorization headers before using a cookie session. Never paste tokens into URLs, chat messages, screenshots or diagnostics. Protect both web and viewer connections with TLS outside the isolated test environment.
 

@@ -3,6 +3,12 @@ import { DiscoveryGuard } from "@/lib/agent/discovery-guard";
 import { collectPacketIntelSnapshot } from "@/lib/discovery/packet-intel";
 import { runCommand, runShell } from "@/lib/utils/shell";
 
+const readSettings = () => ({ discoveryEnabled: true, enablePacketIntel: true,
+  discoveryAllow: ["192.0.2.0/24"], discoveryInterfaces: ["lab"] });
+vi.mock("@/lib/discovery/local", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/discovery/local")>(),
+  getLocalIpv4Interfaces: () => [{ name: "lab", ip: "192.0.2.2", netmask: "255.255.255.0", virtual: false }],
+}));
 vi.mock("@/lib/utils/shell", () => ({ runShell: vi.fn(), runCommand: vi.fn() }));
 afterEach(() => { vi.useRealTimers(); vi.resetAllMocks(); });
 
@@ -12,10 +18,10 @@ it("discards late results and aborts the pending collector on lost authority", a
   const guard = new DiscoveryGuard(() => { if (!valid) throw Error("revoked"); });
   vi.mocked(runShell).mockResolvedValue({ ok: true, code: 0, stdout: "fixture", stderr: "" });
   vi.mocked(runCommand).mockImplementation((_file, _args, _timeout, _cwd, signal) => new Promise(resolve => {
-    expect(signal).toBe(guard.signal);
+    expect(signal?.aborted).toBe(false);
     signal!.addEventListener("abort", () => resolve({ ok: false, code: 1, stdout: "partial", stderr: "" }));
   }));
-  const pending = collectPacketIntelSnapshot({ signal: guard.signal });
+  const pending = collectPacketIntelSnapshot({ signal: guard.signal, readSettings });
   const observed = expect(pending).rejects.toMatchObject({ name: "AbortError" });
   await vi.advanceTimersByTimeAsync(500);
   expect(runCommand).toHaveBeenCalledOnce();
@@ -31,7 +37,7 @@ it("closing twice cancels a cycle before starting any transport", async () => {
   const guard = new DiscoveryGuard(() => {});
   guard.close();
   guard.close();
-  await expect(collectPacketIntelSnapshot({ signal: guard.signal })).rejects.toMatchObject({ name: "AbortError" });
+  await expect(collectPacketIntelSnapshot({ signal: guard.signal, readSettings })).rejects.toMatchObject({ name: "AbortError" });
   expect(runShell).not.toHaveBeenCalled();
   expect(runCommand).not.toHaveBeenCalled();
 });

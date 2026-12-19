@@ -16,6 +16,9 @@ function include(path) {
   hash.update(JSON.stringify([path, createHash("sha256").update(readFileSync(path)).digest("hex")]));
 }
 include(process.execPath);
+for (const file of execFileSync("dpkg-query", ["-L", "tshark"], {encoding:"utf8"}).split("\n").sort()) {
+  if (/^\/usr\/(bin\/(dumpcap|tshark)|lib\/.*\.so(\.[0-9]+)*)$/.test(file)) include(file);
+}
 include(require("playwright").chromium.executablePath());
 for (const file of readdirSync("node_modules", {recursive: true}).sort()) {
   if (file.endsWith(".node") || file.endsWith("/package.json")) include("node_modules/" + file);

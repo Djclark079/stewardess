@@ -88,8 +88,12 @@ Some features depend on local tooling:
 - `tshark`
 - SNMP utilities
 - Playwright browser runtime
-- PowerShell (the Debian 13 review image omits the PSResourceGet package manager and retains the remoting commands)
+- PowerShell (the Ubuntu 26.04 candidate omits the PSResourceGet package manager and retains the remoting commands)
 - `guacd` for remote desktop
+
+The Linux AMD64 candidate ships a separately built TShark with capture disabled by default. Apply [capture tool updates](stewardess/TSHARK.md) by rebuilding and replacing the image. Keep the control plane unprivileged. The optional worker is the only service that needs capture capabilities.
+
+Before replacing a running deployment, verify the signed digest, stop all writers and preserve the old image reference and a protected snapshot of state. Rehearse recovery offline. To roll back, restore that snapshot into a separate volume and start the previous digest against it. Review restored access and pending jobs before reconnecting.
 
 ## Data location
 
@@ -137,6 +141,8 @@ Exit 2 means unrevoked grants or pending revocation records remain. This include
 Exit 1 means the check could not verify the copy. Exit 0 covers only those two counts. Review global accounts, sessions, service tokens, device credentials and queued work separately. The script runs from the repository and requires no vault key.
 
 For a broader review, run `node scripts/check-restored-grants.mjs rehearsal/state --full` before starting the recovered copy. Both databases must come from the same stopped recovery copy. The report prints counts only. Exit 2 means at least one item needs review. A healthy restored installation with an enabled Owner normally returns 2. Preserve a verified Owner login.
+
+The full report also counts transcripts, unattributed chats, images without a deadline, expired or malformed deadlines, images needing ownership review and shared observations. Review these even if the recovered vault unlocks. A count indicates data to review, not necessarily a fault. Keep the recovery copy offline until you confirm access, retention, historical backup custody and interrupted work. Do not paste raw evidence into issues or logs. Expiry in the active database cannot erase older snapshots or embedded content.
 
 1. Compare enabled accounts with current authorization records. Review existing sessions, pending sign-ins and service tokens, including expired entries. Invalidate outdated access and rotate credentials before restoring connectivity.
 2. Check pending or approved local tool requests, unfinished or quarantined playbooks, and incomplete delivery and worker jobs against the last confirmed actions. Verify outcomes before retrying any interrupted changes.
@@ -187,9 +193,11 @@ Before enabling token-only access, verify an Owner token independently. Saving t
 
 ### Public AMD64 review images
 
-Use the signed digest from a successful public-image job on the review branch. The package is `ghcr.io/djclark079/stewardess`. Each candidate has a `sha-<full commit>` tag. Verify the digest before deployment. The tag can exist before signing completes. Test that an unauthenticated client can pull the digest before updating Arcane.
+Use the signed digest from a successful publish-image job on main or the documented legacy review baseline. The package is `ghcr.io/djclark079/stewardess`. Each candidate has a `sha-<full commit>` tag. Verify the digest before deployment. The tag can exist before signing completes. Test that an unauthenticated client can pull the digest before updating Arcane.
 
-A push to `codex/stewardess-amd64-review` in this public fork requests publication only when the tip subject starts with `[public-amd64] `. The job uses an allowlist of committed sources, tests the exact Linux AMD64 image with disposable fixtures before registry login, then signs the digest and attaches an SPDX inventory of detected OS and application packages with a signed build record. The job requires both Debian and npm package entries. Bundled browser components may have incomplete coverage. Grype reports aggregate match counts for review. Findings require triage before production use. A successful review build makes no assurance of zero vulnerabilities. The signing identity and commit are public.
+On `main`, use a commit subject starting with `[public-amd64] ` for isolated preview or `[stable-amd64] ` for stable. Both require the [release risk policy](stewardess/RELEASE_RISK.md). The workflow validates approved build inputs, tests and scans the exact candidate before registry login, then signs and verifies the digest, SPDX inventory and channel-specific build record. A failed signing job may leave a registry tag. Deploy only a verified digest.
+
+For new releases use `sh scripts/verify-review.sh "$ref" "$revision" preview` or explicitly request `stable`. The two-argument form verifies the older review-branch identity for the current pinned baseline only. When updating that pin to a main release, update the verification calls in CI and the README to require its channel.
 
 Review the staged diff and run `python3 tests/docker/release-context.py` on the release commit before pushing. Keep personal files, operator settings, credentials, the private assessment and backups outside the checkout. Automated checks catch common mistakes but cannot recognize all private content in valid source code. Never publish a running container snapshot.
 
@@ -205,9 +213,7 @@ In Arcane, retain the existing project, vault mount, loopback ports and volume. 
 
 ### Package review
 
-The review workflow reports severity totals, distinct high and critical advisory IDs and fix states. One advisory can match several packages. A `fixed` match means the scanner lists a fix. Confirm that the installed distribution offers the update and retest the image. Review `not-fixed`, `wont-fix` and unknown states for remaining exposure. Keep package-level decisions private.
-
-Run `python3 scripts/review-packages.py PATH_TO_GRYPE_JSON` to summarize an existing report locally. High or critical matches and unknown severities set `needsReview`. A malformed report stops the workflow. Review images can still be published with open findings. A clear summary alone cannot establish production readiness.
+Development and candidate builds report aggregate package risk. A release requires current private decisions for all critical, high, unknown and known-exploited IDs. Stable also requires explicit review of application and recovery evidence. See the [private review procedure](stewardess/RELEASE_RISK.md#private-review-procedure). The standalone `scripts/review-packages.py` command summarizes older reports only. It cannot authorize publication.
 
 ### OpenAI-compatible provider profiles
 
@@ -323,4 +329,8 @@ Browser observations use a bounded HTTP response and reject redirects. Optional 
 
 ### Packet capture opt-in
 
-The single AMD64 image includes tshark. Packet capture starts disabled even if an older release saved its former default of enabled. After upgrading, review the authorized interfaces and exclusions before explicitly enabling packet intelligence in runtime settings. The supplied Compose files drop all capabilities. A settings change alone grants no additional container privileges.
+The single AMD64 image includes tshark. Packet capture starts disabled even if an older release saved its former default of enabled. After upgrading, review the authorized interfaces and exclusions before explicitly enabling packet intelligence in runtime settings. The app drops all capabilities. For a source deployment, add the optional overlay with `docker compose -f docker-compose.yml -f compose.capture.yml up -d --build` only on an authorized network. The legacy pinned image predates the worker. Upgrade the app and worker together before using the overlay. Recreate the worker when replacing the app container.
+
+The worker uses the same AMD64 image, shares the app network namespace and a restricted Unix socket, and has no app volume or vault key. Only this optional worker receives NET_RAW and NET_ADMIN for dumpcap. These permissions can affect the shared network namespace. It has a read-only root, 384 MiB memory limit, half a CPU and a 32-process limit. Do not use host networking or mount the Docker socket. Without the worker the new container returns no capture results. Native development still uses the local tool and lacks this container isolation.
+
+Both scheduled and assistant requests require packet intelligence enabled and full grants for attached private IPv4 interfaces. The first configured attached interface is passed explicitly. An interface can carry other traffic. Only grant an entire interface you are authorized to observe. Review that interface before enabling capture. A detected scope change aborts the request and discards its result.
