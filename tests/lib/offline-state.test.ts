@@ -113,13 +113,18 @@ it("restores both databases and evidence, rotates only the wrapping key and reje
       const audit = new Database(path("source/steward_audit.db"));
       audit.pragma("journal_mode = WAL");
       let writes = 0;
+      let onCommit: ((sequence: number) => void) | undefined;
       const timer = setInterval(() => {
         db.prepare("INSERT INTO marker VALUES (?)").run(String(++writes));
         audit.prepare("INSERT INTO marker VALUES (?)").run(String(writes));
+        onCommit?.(writes);
+        onCommit = undefined;
       }, 2);
       try {
         let previous = 0;
         for (let round = 0; round < 3; round++) {
+          // Wait for both commits in this round before starting the snapshot.
+          const committed = await new Promise<number>((resolve) => { onCommit = resolve; });
           const archive = "online-" + round;
           const dest = "live-" + round;
           const child = spawn(process.execPath, [
@@ -135,6 +140,9 @@ it("restores both databases and evidence, rotates only the wrapping key and reje
             } finally { copy.close(); }
           };
           const sequence = latest("audit");
+          expect(writes).toBeGreaterThan(committed);
+          expect(sequence).toBeGreaterThanOrEqual(committed);
+          expect(sequence).toBeLessThanOrEqual(writes);
           expect(sequence).toBeGreaterThan(previous);
           expect([0, 1]).toContain(latest("state") - sequence);
           previous = sequence;
