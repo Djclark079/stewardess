@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync
 import { tmpdir, userInfo, hostname, homedir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
+import { applyStateSchemaAndMigrations, applyAuditSchemaAndMigrations } from "@/lib/state/db";
 import { expect, it } from "vitest";
 
 it("restores both databases and evidence, rotates only the wrapping key and rejects damaged archives", async () => {
@@ -43,12 +44,51 @@ it("restores both databases and evidence, rotates only the wrapping key and reje
     const publish = (name: string, fingerprint: string, file = "recipient") => spawnSync(process.execPath, [
       "tools/offline-state.mjs", "backup-public", path("source"), path(name), path(file), path("current"), fingerprint,
     ]);
+    // Exercise the real schema, a representative fleet and retained evidence on a separate copy.
+    const fleet = new Database(path("source/steward_state.db"));
+    const ledger = new Database(path("source/steward_audit.db"));
+    try {
+      applyStateSchemaAndMigrations(fleet);
+      applyAuditSchemaAndMigrations(ledger, { stateDatabase: fleet });
+      fleet.exec(`
+        WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<200)
+        INSERT INTO devices(id,name,ip,type,status,autonomyTier,firstSeenAt,lastSeenAt,lastChangedAt)
+          SELECT 'dev-'||x,'fixture','192.0.2.'||x,'server','online',1,'1','1','1' FROM n;
+        WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10)
+        INSERT INTO discovery_observations(id,deviceId,ip,source,evidenceType,confidence,observedAt,expiresAt)
+          SELECT id||'-'||x,id,ip,'fixture','fixture',1,'1','2' FROM devices CROSS JOIN n;
+        INSERT INTO chat_sessions(id,title,principal,createdAt,updatedAt)
+          VALUES('conversation','fixture','user:fixture','1','1');
+        INSERT INTO chat_messages(id,sessionId,role,content,createdAt)
+          VALUES('message','conversation','user','private-marker','1');
+        INSERT INTO chat_images(id,sessionId,principal,content,expiresAt)
+          VALUES('image','conversation','user:fixture',zeroblob(1048576),'2000-01-01');
+      `);
+      ledger.exec(`INSERT INTO durable_jobs(id,kind,payload,status,runAfter,createdAt,updatedAt)
+        VALUES ('unfinished','fixture','private-marker','processing','1','1','1')`);
+    } finally {
+      ledger.close();
+      fleet.close();
+    }
     expect(publish("wrong-pin", "0".repeat(64)).status).not.toBe(0);
     expect(publish("private-input", pin, "private").status).not.toBe(0);
     expect(publish("sealed", pin).status).toBe(0);
     const recover = (name: string, file = "private") => run("restore-private", "sealed/archive", name, file, "current");
     expect(recover("public-only", "recipient").status).not.toBe(0);
     expect(recover("recovered").status).toBe(0);
+    const review = spawnSync(process.execPath, ["scripts/check-restored-grants.mjs",
+      path("recovered/state"), "--full"], { encoding: "utf8" });
+    expect(review.status).toBe(2);
+    expect(review.stdout + review.stderr).not.toContain("private-marker");
+    expect(JSON.parse(review.stdout)).toMatchObject({
+      sharedObservations: 2000, staleImages: 1, retainedImages: 1, transcriptMessages: 1,
+      reviewImageOwnership: 0, unfinishedJobs: 1,
+    });
+    const restored = new Database(path("recovered/state/steward_state.db"), { readonly: true });
+    try {
+      expect(restored.prepare("SELECT count(*) FROM devices").pluck().get()).toBe(200);
+      expect(restored.prepare("SELECT content FROM chat_images").pluck().get()).toEqual(Buffer.alloc(1048576));
+    } finally { restored.close(); }
     expect(readFileSync(path("recovered/state/artifacts/event"), "utf8")).toBe("evidence");
     writeFileSync(path("sealed/archive/recipient.v1"), randomBytes(384));
     expect(recover("tampered").status).not.toBe(0);

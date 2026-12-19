@@ -138,6 +138,8 @@ Exit 1 means the check could not verify the copy. Exit 0 covers only those two c
 
 For a broader review, run `node scripts/check-restored-grants.mjs rehearsal/state --full` before starting the recovered copy. Both databases must come from the same stopped recovery copy. The report prints counts only. Exit 2 means at least one item needs review. A healthy restored installation with an enabled Owner normally returns 2. Preserve a verified Owner login.
 
+The full report also counts transcripts, unattributed chats, images without a deadline, expired or malformed deadlines, images needing ownership review and shared observations. Review these even if the recovered vault unlocks. A count indicates data to review, not necessarily a fault. Keep the recovery copy offline until you confirm access, retention, historical backup custody and interrupted work. Do not paste raw evidence into issues or logs. Expiry in the active database cannot erase older snapshots or embedded content.
+
 1. Compare enabled accounts with current authorization records. Review existing sessions, pending sign-ins and service tokens, including expired entries. Invalidate outdated access and rotate credentials before restoring connectivity.
 2. Check pending or approved local tool requests, unfinished or quarantined playbooks, and incomplete delivery and worker jobs against the last confirmed actions. Verify outcomes before retrying any interrupted changes.
 3. Review automatic missions and scheduled device automations before restoring network access. Check device credentials, discovery scope and backup settings separately. A zero count cannot establish that the deployment is safe to reconnect.

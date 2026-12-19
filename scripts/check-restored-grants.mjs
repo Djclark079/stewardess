@@ -23,6 +23,15 @@ function check(directory, full) {
       (SELECT count(*) FROM pending_site_revocations) AS pendingAudit`).get();
     if (!full) return grants;
     return { ...grants, ...db.prepare(`SELECT
+      (SELECT count(*) FROM chat_sessions WHERE principal IS NULL) AS unattributedChats,
+      (SELECT count(*) FROM chat_messages) AS transcriptMessages,
+      (SELECT count(*) FROM chat_images) AS retainedImages,
+      (SELECT count(*) FROM chat_images WHERE expiresAt IS NULL) AS undatedImages,
+      (SELECT count(*) FROM chat_images WHERE expiresAt IS NOT NULL AND
+        (julianday(expiresAt) IS NULL OR julianday(expiresAt) <= julianday('now'))) AS staleImages,
+      (SELECT count(*) FROM chat_images i LEFT JOIN chat_sessions s ON i.sessionId=s.id
+        WHERE s.id IS NULL OR s.principal IS NULL OR i.principal<>s.principal) AS reviewImageOwnership,
+      (SELECT count(*) FROM discovery_observations) AS sharedObservations,
       (SELECT count(*) FROM auth_users WHERE disabled=0) AS enabledAccounts,
       (SELECT count(*) FROM auth_sessions) AS sessions,
       (SELECT count(*) FROM auth_oidc_states) AS pendingSignIns,
