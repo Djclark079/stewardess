@@ -30,6 +30,28 @@ try {
     assert.equal(await invoke("module.exports.match = () => " + expression), "");
   }
   assert.equal(await invoke('module.exports.match = d => d.type === "server" ? 0.75 : 0'), "0.75");
+  // Partial requests must expire without blocking future evaluations.
+  const idle = Array.from({ length: 4 }, () => connect(path));
+  const signal = AbortSignal.timeout(5000);
+  let overflow;
+  try {
+    const closed = idle.map(socket => once(socket, "close", { signal }));
+    await Promise.all(idle.map(socket => once(socket, "connect", { signal })));
+    for (const socket of idle) socket.write("{");
+    overflow = connect(path);
+    const dropped = once(overflow, "close", { signal });
+    overflow.resume();
+    await dropped;
+    assert.ok(idle.every(socket => !socket.destroyed));
+    await Promise.all(closed);
+  } finally {
+    for (const socket of idle) socket.destroy();
+    overflow?.destroy();
+  }
+  assert.equal(await invoke(constant), "0.25");
+  assert.equal(await invoke("globalThis.fixture = 1; " + constant), "0.25");
+  assert.equal(await invoke("module.exports.match = () => globalThis.fixture ?? 0"), "0");
+  console.log("Passed connection limits, idle expiry and separation between requests");
   console.log("Passed profile runner bounds, denied APIs and recovery after timeout");
 } finally {
   server.close();
