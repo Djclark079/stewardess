@@ -1,5 +1,13 @@
 # Stewardess implementation status
 
+## December 18, 2026 · Verified Ubuntu upgrade
+
+The [signed Linux AMD64 release](https://github.com/Djclark079/stewardess/actions/runs/50450763059) at `7bf5f11` supersedes `2170998`. CI verified the signature, build record and SPDX inventory. Offline compilation took 67 seconds. The two-day Linux simulation measured 58.5 ms at the 95th percentile per routing and persistence round.
+
+The isolated Ubuntu project ran the verified digest for both the application and relay. All three services were healthy, both SQLite integrity checks passed, liveness returned 200 and anonymous state, vault, readiness and backup requests returned 401. The internal network, loopback bindings and unenrolled state remained intact. Capture, discovery and scheduled backups stayed off. The temporary rollback copy was removed after verification.
+
+The [restored grant check](../operator-guide.md#restored-site-access) ships in the source checkout separately from the image. Local checks including this recovery test passed 324 tests, TypeScript and lint. The production and site isolation reviews remain open.
+
 ## December 18, 2026 · Delivery recovery and weekly simulation
 
 Local TypeScript, lint and all 323 tests passed. The additional seven-day simulation ran 200 devices through 10,080 rounds, with 2,016,000 observations and 1,400 expected alerts. Routing and persistence took 34.6 ms at the 95th percentile and 2,897.5 ms at maximum on the local development machine. The fixture advances a simulated clock, reverses time and reopens both databases. It checks integrity, foreign keys and delivery completion. These timings exclude real network and provider latency.

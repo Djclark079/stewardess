@@ -1,8 +1,8 @@
 # No desktop, packet capture or scheduled backup mounts.
-x-review-revision: "217099896c520a7de8893ea8e6d06b078d5d733d"
+x-review-revision: "7bf5f11c5326170d125c4f5bc6aa7d50eb1b8c0e"
 services:
   steward:
-    image: ghcr.io/djclark079/stewardess@sha256:e9be2f61a19af17183f50f6ddca20454ebcd10172d314c2a290c8dd2f5e20e4c
+    image: ghcr.io/djclark079/stewardess@sha256:c7af1423d75d3c20d233e001f6fcbd9fccce8770edbfd153389fee5605cd3b3c
     platform: linux/amd64
     secrets:
       - steward_vault_key
