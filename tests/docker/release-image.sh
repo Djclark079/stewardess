@@ -2,14 +2,14 @@
 set -eu
 image=${1:?Supply an image}
 test "$(docker image inspect "$image" --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
-docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=32m --cap-drop ALL -i --entrypoint node "$image" <<'JS'
+docker run --rm --network none --read-only --tmpfs /home/nextjs:rw,nosuid,nodev,noexec,uid=1001,gid=1001,mode=0700,size=16m --tmpfs /tmp:rw,nosuid,nodev,size=32m --cap-drop ALL -i --entrypoint node "$image" <<'JS'
 const fs = require("node:fs");
 const assert = require("node:assert/strict");
 assert.equal(process.arch, "x64");
 assert.match(fs.readFileSync("/etc/os-release", "utf8"), /^VERSION_CODENAME=trixie$/m);
 const { execFileSync } = require("node:child_process");
 for (const tool of ["nmap", "snmpget", "tshark", "pwsh"]) {
-  execFileSync(tool, [tool === "snmpget" ? "-V" : "--version"], { timeout: 15000, stdio: "ignore" });
+  execFileSync(tool, [tool === "snmpget" ? "-V" : "--version"], { timeout: 15000, stdio: ["ignore", "ignore", "inherit"] });
 }
 assert.ok(fs.existsSync("/usr/bin/tshark"));
 assert.equal(process.getuid(), 1001);
