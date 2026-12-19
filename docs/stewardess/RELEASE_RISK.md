@@ -14,7 +14,7 @@ An unresolved authentication bypass, unauthorized secret or cross-site access, u
 
 ## How to decide
 
-1. Confirm the package, version, distribution backports and advisory applicability. Check aliases against the [CISA catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) and consult the [Debian tracker](https://security-tracker.debian.org/tracker/).
+1. Confirm the package, version, distribution backports and advisory applicability. Check aliases against the [CISA catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) and consult [Ubuntu security notices](https://ubuntu.com/security/notices) for Ubuntu 26.04. For the separately built capture tools, follow the [TShark update procedure](TSHARK.md) and verify the upstream version against each advisory.
 2. Identify the affected operation, trust boundary, reachable inputs and consequences. Evaluate default and capture-enabled settings separately. Disabled capture reduces exposure. A library shared with another network tool may still be used.
 3. Patch where available and retest. Otherwise record a tested mitigation, bounded exposure, or evidence of non-applicability. A missing vendor fix is never an automatic exception.
 4. Keep the detailed register private. Assign an owner, reference supporting evidence, record both deployment assessments and set a review deadline. Reopen when privileges, deployment assumptions or applicability change. Withdraw the register immediately if a control stops working.

@@ -20,8 +20,8 @@ match = dict(vulnerability=dict(id=marker, severity="High", fix=dict(state="not-
              artifact=dict(name="tshark", type="deb", version="1"))
 scan = dict(descriptor=dict(name="grype", timestamp=stamp, configuration={},
                             db=dict(status=dict(valid=True, built=stamp),
-                                    providers=dict(github={}, debian={}, kev={}))),
-            distro=dict(name="debian"), matches=[match])
+                                    providers=dict(github={}, ubuntu={}, kev={}))),
+            distro=dict(name="ubuntu", version="26.04"), matches=[match])
 
 
 runtime = {field: marker for field in ("next", "bundles", "node", "sqlite", "chromium", "powershell", "utilities")}
@@ -78,6 +78,11 @@ run(register=reviewed(action="block"))
 run(register=dict(ok, stableApproval={}))
 run(register=dict(ok, stableApproval=dict(ok["stableApproval"], reviewed=str(today-timedelta(days=7)))))
 run(report=dict(scan, matches=[]))
+run("development", report=dict(scan, distro=dict(name="debian", version="13")))
+run("development", report=dict(scan, distro=dict(name="ubuntu", version="24.04")))
+wrong_provider = copy.deepcopy(scan)
+wrong_provider["descriptor"]["db"]["providers"]["debian"] = wrong_provider["descriptor"]["db"]["providers"].pop("ubuntu")
+run("development", report=wrong_provider)
 run(register=reviewed(days=0))
 run(register=reviewed(days=31))
 run(register=reviewed(action="preview-only"))

@@ -46,14 +46,14 @@ def inventory(scan, spdx, kev, context, now):
     require(desc["name"] == "grype" and db["status"]["valid"] is True)
     fresh(db["status"]["built"], now, 5)
     fresh(desc["timestamp"], now, 1)
-    require(all(k in db["providers"] for k in ("debian", "github", "kev")))
+    require(all(k in db["providers"] for k in ("ubuntu", "github", "kev")))
     require(not scan.get("ignoredMatches") and isinstance(scan["matches"], list))
     config = desc["configuration"]
     require(not any(config.get(k) for k in ("only-fixed", "only-notfixed", "ignore-wontfix",
                                              "exclude", "vex-documents")))
     require(not any(i.get("vulnerability") for i in config.get("ignore") or []))
-    require(scan["distro"]["name"] == "debian")
-    # An empty result for this full Debian image needs independent verification.
+    require(scan["distro"]["name"] == "ubuntu" and scan["distro"]["version"] == "26.04")
+    # An empty result for this full Ubuntu image needs independent verification.
     require(scan["matches"])
     packages = spdx["packages"]
     require(isinstance(packages, list))
