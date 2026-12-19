@@ -102,6 +102,108 @@
           "total": 302
         }
       ]
+    },
+    {
+      "at": "2026-12-19T18:45:04.969Z",
+      "sha": "ecc40cc62f0a9634a2f1746c19ffe7cecce14f61",
+      "pr": null,
+      "actor": "Djclark079",
+      "files": 528,
+      "functions": 2217,
+      "loc": 149510,
+      "languages": 13,
+      "topLanguages": [
+        {
+          "ext": "ts",
+          "pct": 65,
+          "lines": 96585
+        },
+        {
+          "ext": "tsx",
+          "pct": 21,
+          "lines": 31491
+        },
+        {
+          "ext": "json",
+          "pct": 10,
+          "lines": 14703
+        },
+        {
+          "ext": "md",
+          "pct": 2,
+          "lines": 2517
+        },
+        {
+          "ext": "mjs",
+          "pct": 1,
+          "lines": 1862
+        }
+      ],
+      "dead": 51,
+      "deadPct": 2.3,
+      "circular": 1,
+      "godObjects": 1,
+      "avgCoupling": 3.8,
+      "securityIssues": 99,
+      "patterns": 10,
+      "duplicates": 28,
+      "layerViolations": 698,
+      "connections": 2014,
+      "avgFnLines": 15.8,
+      "longestFn": 16,
+      "testFiles": 75,
+      "testRatio": 14.2,
+      "topFolders": [
+        {
+          "name": "src",
+          "count": 389
+        },
+        {
+          "name": "tests",
+          "count": 93
+        },
+        {
+          "name": "scripts",
+          "count": 17
+        },
+        {
+          "name": "root",
+          "count": 15
+        },
+        {
+          "name": "docs",
+          "count": 11
+        }
+      ],
+      "folders": 5,
+      "grade": "D",
+      "score": 68,
+      "topBlast": {
+        "path": "src/lib/state/db.ts",
+        "direct": 53,
+        "transitive": 307,
+        "total": 360
+      },
+      "fragility": [
+        {
+          "path": "src/lib/state/db.ts",
+          "direct": 53,
+          "transitive": 307,
+          "total": 360
+        },
+        {
+          "path": "src/lib/state/store.ts",
+          "direct": 81,
+          "transitive": 248,
+          "total": 329
+        },
+        {
+          "path": "src/lib/auth/guard.ts",
+          "direct": 124,
+          "transitive": 196,
+          "total": 320
+        }
+      ]
     }
   ]
 }
