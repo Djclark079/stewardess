@@ -1850,7 +1850,10 @@ export async function POST(request: NextRequest) {
           return;
         }
         completed = true;
-        const friendlyMessage = normalizeChatError(rawError, provider);
+        const interrupted = assistantText.trim().length > 0 || toolEvents.length > 0;
+        const friendlyMessage = interrupted
+          ? "The provider stopped before the reply finished. Check the saved turn and any actions before retrying."
+          : normalizeChatError(rawError, provider);
 
         if (toolEvents.length > 0 && isPromptTooLongError(rawError)) {
           const fallback = `${buildToolOnlyFallback(toolEvents)}\n\nI hit Steward's prompt budget while summarizing the tool results. Ask a narrower follow-up like 'summarize the backup status from the last run' and I'll continue from the existing evidence.`;
@@ -1872,8 +1875,8 @@ export async function POST(request: NextRequest) {
         }
 
         if (sessionId) {
-          const metadata: ChatMessageMetadata | undefined = toolEvents.length > 0
-            ? { toolEvents, interrupted: false }
+          const metadata: ChatMessageMetadata | undefined = interrupted
+            ? { toolEvents, interrupted: true }
             : undefined;
           stateStore.addChatMessage({
             id: randomUUID(),
@@ -2020,6 +2023,10 @@ export async function POST(request: NextRequest) {
             return;
           }
 
+          if (event.finishReason === "error") {
+            persistFriendlyError(new Error("Provider stream failed"));
+            return;
+          }
           let finalText = reconcileStreamedAssistantText(assistantText, event.text);
           const finalReasoning = event.reasoningText ?? reasoningText;
 
@@ -2042,6 +2049,7 @@ export async function POST(request: NextRequest) {
             abortSignal: streamAbortController.signal,
           });
 
+          if (completed || explicitlyCanceled) return;
           const mergedAutoContinuedText = reconcileStreamedAssistantText(finalText, autoContinued.text);
           if (mergedAutoContinuedText !== finalText) {
             const extra = appendedAssistantDelta(finalText, mergedAutoContinuedText);

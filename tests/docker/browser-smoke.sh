@@ -105,6 +105,13 @@ const fake = http.createServer((req, res) => {
         choices: [{ index: 0, message, finish_reason: "stop" }] }));
     }
     sawStream = true;
+    if (raw.includes("Drop the provider connection")) {
+      res.setHeader("Content-Type", "text/event-stream");
+      res.write("data: " + JSON.stringify({ ...meta, object: "chat.completion.chunk",
+        choices: [{ index: 0, delta: { role: "assistant", content: "Incomplete fixture" }, finish_reason: null }] }) + "\n\n");
+      setTimeout(() => res.destroy(), 300);
+      return;
+    }
     if (raw.includes("Hold this synthetic reply")) {
       res.setHeader("Content-Type", "text/event-stream");
       res.write("data: " + JSON.stringify({ ...meta, object: "chat.completion.chunk",
@@ -214,6 +221,24 @@ async function smoke() {
     await page.unroute("**/api/chat");
     assert.equal(await composer.inputValue(), "Keep this draft");
     console.log("Passed failed-turn draft preservation");
+
+    const dropped = await page.evaluate(async ({sessionId, deliveryId}) => {
+      const input = "Drop the provider connection";
+      const submit = () => fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sessionId, input, stream: true, deliveryId }) });
+      const events = (await (await submit()).text()).trim().split("\n").map(line => JSON.parse(line));
+      const duplicate = await submit();
+      const { messages } = await (await fetch("/api/chat/sessions/" + encodeURIComponent(sessionId))).json();
+      return {
+        errors: events.filter(e => e.type === "error").length,
+        completed: events.some(e => e.type === "finish"),
+        recorded: messages.filter(m => m.role === "user" && m.content === input).length,
+        interrupted: messages.some(m => m.role === "assistant" && m.error && m.metadata?.interrupted),
+        duplicate: duplicate.status,
+      };
+    }, { sessionId: stopped.request().postDataJSON().sessionId, deliveryId: crypto.randomUUID() });
+    assert.deepEqual(dropped, { errors: 1, completed: false, recorded: 1, interrupted: true, duplicate: 409 });
+    console.log("Passed provider disconnect and duplicate delivery checks");
 
     if (secure) {
       await new Promise(resolve => desktop.listen(4822, "127.0.0.1", resolve));

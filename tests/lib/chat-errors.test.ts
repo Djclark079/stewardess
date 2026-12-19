@@ -33,8 +33,8 @@ describe("chat error normalization", () => {
       "anthropic",
     );
 
-    expect(message).toContain("Anthropic authentication issue:");
-    expect(message).toContain("OAuth token missing required scope");
+    expect(message).toContain("Anthropic authentication issue.");
+    expect(message).not.toContain("OAuth token missing required scope");
     expect(message).toContain("Reconnect Anthropic in Settings");
   });
 
@@ -50,3 +50,11 @@ describe("chat error normalization", () => {
     );
   });
 });
+
+it.each(["invalid API key", "socket terminated", "quota", "prompt too long", "custom error"])(
+  "does not pass untrusted provider text into saved or streamed errors for %s", reason => {
+    const message = normalizeChatError({ cause: { message: reason + " private-sentinel" } }, "openai");
+    expect(message).not.toContain("private-sentinel");
+    expect(message).toContain("OpenAI");
+  },
+);
