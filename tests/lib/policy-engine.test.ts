@@ -63,3 +63,18 @@ describe("policy engine", () => {
     expect(result.reason).toContain("Production Class D changes outside a maintenance window are always denied.");
   });
 });
+
+it.each(["C", "D"] as const)("preserves explicit class %s denial through risk overrides", (actionClass) => {
+  const deny = { ...defaultPolicyRules()[0], decision: "DENY" as const, actionClasses: [actionClass] };
+  const window = {
+    id: "daily", name: "Daily", deviceIds: [], enabled: true,
+    cronStart: "00:00", durationMinutes: 1440, createdAt: new Date().toISOString(),
+  };
+  for (const recentFailures of [0, 3]) {
+    const result = evaluatePolicy(actionClass, buildDevice(), [deny], [window], {
+      criticality: "high", blastRadius: "multi-device", recentFailures,
+    });
+    expect(result.decision).toBe("DENY");
+    expect(result.ruleId).toBe(deny.id);
+  }
+});

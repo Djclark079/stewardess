@@ -23,6 +23,7 @@ import {
   type AdapterToolSkill,
   type StewardAdapter,
 } from "@/lib/adapters/types";
+import { isolatedProfile } from "./profile-client";
 import { BUILTIN_ADAPTERS } from "@/lib/adapters/starter-pack";
 import type { DiscoveryCandidate } from "@/lib/discovery/types";
 import type { Device, PlaybookDefinition } from "@/lib/state/types";
@@ -196,6 +197,13 @@ function ensureRecord(value: unknown, label: string): Record<string, unknown> {
   return value;
 }
 
+async function validateProfileInstall(manifest: AdapterManifest, source: string) {
+  if (BUILTIN_ADAPTER_IDS.has(manifest.id)) throw Error("Reserved adapter identity");
+  if (manifest.skillMdPath !== DEFAULT_ADAPTER_SKILL_MD_PATH) throw Error("Custom skill paths are unsupported");
+  const { packRepository } = await import("@/lib/packs/repository");
+  isolatedProfile(manifest, source.trim(), id => packRepository.getSignerById(id));
+}
+
 function writeAdapterPackageFiles(
   targetDir: string,
   mutation: AdapterPackageMutation,
@@ -250,6 +258,7 @@ function buildManifestFromRow(row: Record<string, unknown>): AdapterManifest {
   const toolSkills = normalizeToolSkills(safeArray<AdapterToolSkill>(row.toolSkills));
 
   const manifest: AdapterManifest = {
+    runner: manifestFromRow.runner ? parseManifest(manifestFromRow).runner : undefined,
     id: String(manifestFromRow.id ?? row.id ?? ""),
     name: String(manifestFromRow.name ?? row.name ?? "Unnamed Adapter"),
     description: String(manifestFromRow.description ?? row.description ?? ""),
@@ -595,6 +604,7 @@ class AdapterRegistry {
   private runtimeContext(id: string, entry: LoadedAdapterEntry): AdapterRuntimeContext {
     return {
       adapterId: id,
+      isCurrent: () => this.loaded.get(id) === entry,
       source: entry.source,
       manifest: entry.manifest,
       config: { ...entry.config },
@@ -654,7 +664,9 @@ class AdapterRegistry {
         }
         const currentAdapterPath = path.join(dir, entry.name);
         try {
-          const manifest = readManifest(currentAdapterPath);
+          const builtin = BUILTIN_ADAPTERS.find(bundle => bundle.dirName === entry.name);
+          const manifest = builtin ? parseManifestMutation(builtin.manifest) : readManifest(currentAdapterPath);
+          if (!builtin && BUILTIN_ADAPTER_IDS.has(manifest.id)) continue;
           diskAdapters.set(manifest.id, { dirName: entry.name, manifest });
         } catch (err) {
           console.warn(`[adapters] Skipping ${entry.name}: ${err instanceof Error ? err.message : err}`);
@@ -697,7 +709,7 @@ class AdapterRegistry {
         config: JSON.stringify(mergedConfig),
         toolSkills: JSON.stringify(manifest.toolSkills ?? []),
         toolConfig: JSON.stringify(mergedToolConfig),
-        enabled: seedRow?.enabled === 0 ? 0 : 1,
+        enabled: seedRow ? Number(seedRow.enabled) : BUILTIN_ADAPTER_IDS.has(id) ? 1 : 0,
         status: typeof seedRow?.status === "string" ? String(seedRow.status) : "disabled",
         installedAt: seedRow?.installedAt ? String(seedRow.installedAt) : now,
       };
@@ -863,6 +875,8 @@ class AdapterRegistry {
 
   private resolveFileManifestForRow(row: Record<string, unknown>): AdapterManifest {
     const dirName = String(row.dirName ?? "");
+    const builtin = BUILTIN_ADAPTERS.find(bundle => bundle.dirName === dirName);
+    if (builtin) return parseManifestMutation(builtin.manifest);
     const onDiskPath = adapterPath(dirName);
     if (dirName && existsSync(path.join(onDiskPath, "manifest.json"))) {
       try {
@@ -958,6 +972,7 @@ class AdapterRegistry {
     }
 
     const targetDir = adapterPath(dirName);
+    await validateProfileInstall(manifest, mutation.entrySource);
     writeAdapterPackageFiles(targetDir, {
       ...mutation,
       manifest,
@@ -995,11 +1010,13 @@ class AdapterRegistry {
       throw new Error("Only file-backed adapters can be edited");
     }
 
+    if (BUILTIN_ADAPTER_IDS.has(id)) throw Error("Bundled adapter source is read-only");
     const manifest = parseManifestMutation(mutation.manifest);
     if (manifest.id !== id) {
       throw new Error("Adapter id cannot be changed");
     }
 
+    await validateProfileInstall(manifest, mutation.entrySource);
     writeAdapterPackageFiles(record.location, {
       ...mutation,
       manifest,
@@ -1304,9 +1321,10 @@ class AdapterRegistry {
 
   /** Aggregate: deterministic device profile matches from loaded profile adapters. */
   async getDeviceProfileMatches(device: Device): Promise<AdapterProfileMatch[]> {
-    const matches: AdapterProfileMatch[] = [];
+    const batches: { id: string; entry: LoadedAdapterEntry; rows: AdapterProfileMatch[] }[] = [];
 
-    for (const [id, entry] of this.loaded) {
+    for (const [id, entry] of Array.from(this.loaded)) {
+      if (this.loaded.get(id) !== entry) continue;
       if (!entry.adapter.match) {
         continue;
       }
@@ -1319,22 +1337,26 @@ class AdapterRegistry {
             ? [result]
             : [];
 
+        const rows: AdapterProfileMatch[] = [];
+        batches.push({ id, entry, rows });
         for (const match of normalized) {
           if (!match || typeof match !== "object") {
             continue;
           }
-          matches.push({
+          const row: AdapterProfileMatch = {
             ...match,
             adapterId: match.adapterId ?? id,
             name: match.name ?? entry.manifest.name,
             kind: match.kind ?? "primary",
-          });
+          };
+          rows.push(row);
         }
       } catch (err) {
         console.warn(`[adapters] Profile match error in ${id}:`, err);
       }
     }
 
+    const matches = batches.flatMap(({ id, entry, rows }) => this.loaded.get(id) === entry ? rows : []);
     matches.sort((left, right) => {
       if ((left.kind ?? "primary") !== (right.kind ?? "primary")) {
         const rank = (value: string) => (value === "primary" ? 0 : value === "fallback" ? 1 : 2);

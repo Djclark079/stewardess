@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { getSessionUserByToken, countAuthUsers } from "@/lib/auth/identity";
+import { getSessionUserByToken } from "@/lib/auth/identity";
 import { permissionForApiRoute, roleHasPermission, type RoutePermission } from "@/lib/auth/rbac";
 import { readSessionToken } from "@/lib/auth/session";
 import { constantTimeEqualHex, hashApiToken } from "@/lib/auth/token";
@@ -16,34 +16,31 @@ export interface AuthContext {
   role?: UserRole;
   user?: AuthUser;
   source?: IdentitySource;
+  serviceId?: string;
 }
 
 function presentedApiToken(request: NextRequest): string {
+  if (request.headers.has("authorization") && request.headers.has("x-steward-token")) return "";
   const bearer = request.headers.get("authorization") ?? "";
   const custom = request.headers.get("x-steward-token") ?? "";
-  const queryToken = request.nextUrl.searchParams.get("steward_token") ?? "";
-  return custom || (bearer.startsWith("Bearer ") ? bearer.replace("Bearer ", "") : "") || queryToken;
+  return custom || (bearer.startsWith("Bearer ") ? bearer.replace("Bearer ", "") : "");
 }
 
-function resolveTokenIdentity(request: NextRequest): { role: UserRole; source: IdentitySource } | null {
-  const requiredTokenHash = stateStore.getApiTokenHash();
-  if (!requiredTokenHash) {
-    return null;
-  }
-
+function resolveTokenIdentity(request: NextRequest) {
   const presented = presentedApiToken(request);
   if (!presented) {
     return null;
   }
 
+  const record = stateStore.getApiTokenRecord();
+  if (!record) return null;
   const presentedHash = hashApiToken(presented);
-  const valid = constantTimeEqualHex(presentedHash, requiredTokenHash);
+  const valid = constantTimeEqualHex(presentedHash, record.hash);
   if (!valid) {
     return null;
   }
 
-  // API token is treated as service-owner authority.
-  return { role: "Owner", source: "token" };
+  return { role: record.role, source: "token" as const, serviceId: record.id };
 }
 
 function resolveSessionIdentity(request: NextRequest): {
@@ -68,90 +65,34 @@ function resolveSessionIdentity(request: NextRequest): {
 
 export function getAuthContext(request: NextRequest): AuthContext {
   const permission = permissionForApiRoute(request.nextUrl.pathname, request.method);
+  if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && request.headers.get("sec-fetch-site") === "cross-site") {
+    return { authorized: false, status: 403, reason: "cross-site-mutation", permission };
+  }
+  const mode = stateStore.getAuthSettings().mode;
+  const tokenIdentity = mode === "session" ? null : resolveTokenIdentity(request);
+  // Explicit service credentials must never inherit a more privileged cookie.
+  const hasServiceHeader = request.headers.has("authorization") || request.headers.has("x-steward-token");
+  const sessionIdentity = mode === "token" || hasServiceHeader ? null : resolveSessionIdentity(request);
+  const identity = tokenIdentity ?? sessionIdentity;
+
   if (permission === "public") {
-    const tokenIdentity = resolveTokenIdentity(request);
-    const sessionIdentity = resolveSessionIdentity(request);
-    const identity = tokenIdentity ?? sessionIdentity;
     return {
       authorized: true,
       status: 200,
       reason: "public",
+      serviceId: tokenIdentity?.serviceId,
       permission,
       role: identity?.role,
-      user: sessionIdentity?.user,
+      user: tokenIdentity ? undefined : sessionIdentity?.user,
       source: identity?.source,
     };
   }
 
-  const authSettings = stateStore.getAuthSettings();
-  const usersCount = countAuthUsers();
-  const hasUsers = usersCount > 0;
-  const hasApiToken = Boolean(stateStore.getApiTokenHash());
-  const firstRunOpen = !hasUsers && !hasApiToken;
-
-  const tokenIdentity = resolveTokenIdentity(request);
-  const sessionIdentity = resolveSessionIdentity(request);
-  const identity = tokenIdentity ?? sessionIdentity;
-
-  const mode = authSettings.mode;
-  const modeRequiresToken = mode === "token";
-  const modeRequiresSession = mode === "session";
-  const modeOpen = mode === "open";
-  const legacyHybridOpen = mode === "hybrid"
-    && !hasApiToken
-    && !authSettings.oidc.enabled
-    && !authSettings.ldap.enabled;
-
   if (!identity) {
-    if (firstRunOpen || modeOpen || legacyHybridOpen) {
-      // Compatibility: preserve historical open installs unless an explicit
-      // auth surface (token/OIDC/LDAP) has been configured.
-      return {
-        authorized: true,
-        status: 200,
-        reason: firstRunOpen ? "first-run-open" : modeOpen ? "open-mode" : "legacy-hybrid-open",
-        permission,
-        role: "Owner",
-      };
-    }
-    if (modeRequiresToken) {
-      return {
-        authorized: false,
-        status: 401,
-        reason: "api-token-required",
-        permission,
-      };
-    }
-    if (modeRequiresSession) {
-      return {
-        authorized: false,
-        status: 401,
-        reason: "session-required",
-        permission,
-      };
-    }
     return {
       authorized: false,
       status: 401,
-      reason: "authentication-required",
-      permission,
-    };
-  }
-
-  if (modeRequiresToken && identity.source !== "token") {
-    return {
-      authorized: false,
-      status: 401,
-      reason: "api-token-required",
-      permission,
-    };
-  }
-
-  if (modeRequiresSession && identity.source !== "session") {
-    return {
-      authorized: false,
-      status: 401,
-      reason: "session-required",
+      reason: mode === "token" ? "api-token-required" : mode === "session" ? "session-required" : "authentication-required",
       permission,
     };
   }
@@ -164,7 +105,7 @@ export function getAuthContext(request: NextRequest): AuthContext {
       reason: `role-${identity.role}-missing-${permission}`,
       permission,
       role: identity.role,
-      user: sessionIdentity?.user,
+      user: tokenIdentity ? undefined : sessionIdentity?.user,
       source: identity.source,
     };
   }
@@ -172,10 +113,11 @@ export function getAuthContext(request: NextRequest): AuthContext {
   return {
     authorized: true,
     status: 200,
+    serviceId: tokenIdentity?.serviceId,
     reason: "authorized",
     permission,
     role: identity.role,
-    user: sessionIdentity?.user,
+    user: tokenIdentity ? undefined : sessionIdentity?.user,
     source: identity.source,
   };
 }

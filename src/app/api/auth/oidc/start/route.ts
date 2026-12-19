@@ -3,6 +3,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createOidcState } from "@/lib/auth/identity";
 import {
   buildOidcAuthorizeUrl,
+  oidcCookie,
+  oidcFlowKey,
   fetchOidcDiscovery,
   pkceCodeChallenge,
   randomBase64Url,
@@ -23,21 +25,22 @@ export async function GET(request: NextRequest) {
   let discovery;
   try {
     discovery = await fetchOidcDiscovery(settings.oidc.issuer);
-  } catch (error) {
+  } catch {
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : "OIDC discovery failed." },
+      { error: "OIDC discovery failed." },
       { status: 400 },
     );
   }
 
   const redirectUri = `${request.nextUrl.origin}/api/auth/oidc/callback`;
   const stateId = randomUUID();
+  const browser = randomBase64Url();
   const codeVerifier = randomBase64Url(48);
   const nonce = randomBase64Url(32);
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
   createOidcState({
-    id: stateId,
+    id: oidcFlowKey(stateId, browser, redirectUri, settings.oidc),
     codeVerifier,
     nonce,
     redirectUri,
@@ -53,9 +56,11 @@ export async function GET(request: NextRequest) {
     codeChallenge: pkceCodeChallenge(codeVerifier),
   });
 
-  return NextResponse.json({
-    ok: true,
-    authorizeUrl,
+  const response = NextResponse.json({ ok: true, authorizeUrl }, { headers: { "Cache-Control": "no-store" } });
+  response.cookies.set(oidcCookie, browser, {
+    httpOnly: true, secure: request.nextUrl.protocol === "https:", sameSite: "lax",
+    path: "/api/auth/oidc/callback", maxAge: 600,
   });
+  return response;
 }
 

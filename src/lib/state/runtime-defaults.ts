@@ -1,6 +1,7 @@
 import type { RuntimeSettings } from "@/lib/state/types";
 
 export const defaultRuntimeSettings = (): RuntimeSettings => ({
+  workerLogLevel: "warn",
   scannerIntervalMs: 120_000,
   agentWakeIntervalMs: 10 * 60 * 1000,
   deepScanIntervalMs: 30 * 60 * 1000,
@@ -11,6 +12,10 @@ export const defaultRuntimeSettings = (): RuntimeSettings => ({
   llmDiscoveryLimit: 10,
   incrementalFingerprintTargets: 16,
   deepFingerprintTargets: 96,
+  chatImageRetentionDays: 30,
+  startWorkersOnBoot: false,
+  discoveryEnabled: false,
+  discoveryAllow: [], discoveryExclude: [], discoveryInterfaces: [],
   enableMdnsDiscovery: true,
   enableSsdpDiscovery: true,
   enableSnmpProbe: true,
@@ -18,7 +23,7 @@ export const defaultRuntimeSettings = (): RuntimeSettings => ({
   nmapFingerprintTimeoutMs: 30_000,
   incrementalNmapTargets: 8,
   deepNmapTargets: 48,
-  enablePacketIntel: true,
+  enablePacketIntel: false,
   packetIntelDurationSec: 5,
   packetIntelMaxPackets: 2_500,
   packetIntelTopTalkers: 12,

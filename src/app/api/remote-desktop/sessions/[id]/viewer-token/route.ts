@@ -1,12 +1,12 @@
 ﻿import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { isAuthorized } from "@/lib/auth/guard";
+import { viewerPrincipal } from "@/lib/remote-desktop/grants";
+import { getAuthContext } from "@/lib/auth/guard";
 import { remoteDesktopManager, RemoteDesktopConflictError } from "@/lib/remote-desktop/manager";
 
 export const runtime = "nodejs";
 
 const schema = z.object({
-  holder: z.string().min(1).optional(),
   purpose: z.string().min(1).optional(),
   mode: z.enum(["observe", "command"]).optional(),
   exclusive: z.boolean().optional(),
@@ -18,7 +18,8 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  if (!isAuthorized(request)) {
+  const principal = viewerPrincipal(getAuthContext(request));
+  if (!principal) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -33,9 +34,12 @@ export async function POST(
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
 
+  if (viewerPrincipal(getAuthContext(request)) !== principal) {
+    return NextResponse.json({ error: "Access changed" }, { status: 403 });
+  }
   try {
     const access = await remoteDesktopManager.createViewerAccess(id, {
-      holder: parsed.data.holder ?? `api:${session.deviceId}`,
+      holder: principal,
       purpose: parsed.data.purpose ?? `Remote desktop viewer for ${session.summary ?? session.id}`,
       mode: parsed.data.mode ?? "observe",
       exclusive: parsed.data.exclusive,
@@ -51,7 +55,7 @@ export async function POST(
       viewerPath: access.viewerPath,
       viewerUrl: access.viewerPath,
       viewerTokenExpiresAt: access.viewerTokenExpiresAt,
-    });
+    }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to issue viewer token.";
     return NextResponse.json(

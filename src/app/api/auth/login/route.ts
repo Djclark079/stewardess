@@ -9,8 +9,10 @@ import {
   verifyLocalLogin,
 } from "@/lib/auth/identity";
 import { createSessionToken, setSessionCookie } from "@/lib/auth/session";
-import { getAuthSettingsWithSecretFlags, getLdapBindPassword } from "@/lib/auth/settings";
+import { authSnapshot } from "@/lib/auth/settings";
 import { stateStore } from "@/lib/state/store";
+
+import { rejectCrossSite, limitAuthAttempts } from "@/lib/auth/attempts";
 
 export const runtime = "nodejs";
 
@@ -21,12 +23,17 @@ const LoginSchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
-  const payload = LoginSchema.safeParse(await request.json());
+  const denied = rejectCrossSite(request);
+  if (denied) return denied;
+  const payload = LoginSchema.safeParse(await request.json().catch(() => null));
   if (!payload.success) {
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
   }
 
-  const authSettings = await getAuthSettingsWithSecretFlags();
+  const limited = limitAuthAttempts("login:" + payload.data.username);
+  if (limited) return limited;
+  const snapshot = await authSnapshot();
+  const authSettings = snapshot.settings;
   const { method, username, password } = payload.data;
 
   let user = null;
@@ -41,8 +48,9 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-      const bindPassword = await getLdapBindPassword();
+      const bindPassword = snapshot.ldapSecret;
       const resolved = await authenticateViaLdap(authSettings.ldap, username, password, bindPassword);
+      if (!snapshot.current()) return NextResponse.json({ error: "Sign-in settings changed." }, { status: 409 });
       user = getAuthUserByProviderExternal("ldap", resolved.externalId);
       if (!user) {
         if (!authSettings.ldap.autoProvision) {
@@ -56,9 +64,9 @@ export async function POST(request: NextRequest) {
           defaultRole: authSettings.ldap.defaultRole,
         });
       }
-    } catch (error) {
+    } catch {
       return NextResponse.json(
-        { error: error instanceof Error ? error.message : "LDAP authentication failed." },
+        { error: "LDAP authentication failed." },
         { status: 401 },
       );
     }

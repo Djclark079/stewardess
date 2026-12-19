@@ -87,12 +87,12 @@ export const configBackupPlaybooks: PlaybookDefinition[] = [
           timeoutMs: 20_000,
           brokerRequest: httpBrokerRequest({
             method: "GET",
-            schemes: ["https", "http"],
+            schemes: ["https"],
             path: "/api/config/export",
-            insecureSkipVerify: true,
+            insecureSkipVerify: false,
           }),
           commandTemplate:
-            "curl -s -k https://{{host}}/api/config/export 2>/dev/null || curl -s -k http://{{host}}/api/config/export 2>/dev/null || echo 'api-export-unsupported'",
+            "curl -fsS https://{{host}}/api/config/export",
           expectedSemanticTarget: "config:export",
           safety: readSafety,
         },

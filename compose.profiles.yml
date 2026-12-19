@@ -1,0 +1,29 @@
+# Optional overlay for docker-compose.yml. Both services must use the same reviewed image.
+services:
+  steward:
+    volumes:
+      - profile_socket:/run/steward-profiles:ro
+  profiles:
+    image: stewardess:local
+    platform: linux/amd64
+    pull_policy: never
+    entrypoint: ["node", "/app/tools/profile-runner.mjs"]
+    user: "1001:1001"
+    init: true
+    network_mode: none
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 192m
+    cpus: 0.5
+    pids_limit: 32
+    volumes:
+      - profile_socket:/run/steward-profiles
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/steward-profiles/runner.sock"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+volumes:
+  profile_socket:

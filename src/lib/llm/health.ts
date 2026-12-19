@@ -10,6 +10,17 @@ interface ProviderHealth {
 class LlmHealthController {
   private readonly health = new Map<string, ProviderHealth>();
 
+  // Only observations made in this process count. Reading health never probes a provider.
+  summary() {
+    const counts = { AVAILABLE: 0, DEGRADED: 0, UNAVAILABLE: 0, SAFE_MODE: 0 };
+    let latestObservation: string | null = null;
+    for (const { state, lastChangedAt } of this.health.values()) {
+      counts[state]++;
+      if (!latestObservation || latestObservation < lastChangedAt) latestObservation = lastChangedAt;
+    }
+    return { observed: this.health.size, counts, latestObservation };
+  }
+
   getState(provider: string): ProviderHealth {
     return this.health.get(provider) ?? {
       state: "AVAILABLE",

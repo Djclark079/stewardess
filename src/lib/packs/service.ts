@@ -22,11 +22,10 @@ function resolvedVerification(input: {
   verifiedAt?: string;
 } {
   if (input.trustMode === "builtin") {
-    return {
-      trustMode: "builtin",
-      verificationStatus: "builtin",
-      verifiedAt: nowIso(),
-    };
+    throw new Error("Managed packs cannot claim built-in trust.");
+  }
+  if ((input.signerId === undefined) !== (input.signature === undefined)) {
+    throw new Error("Supply both signerId and signature.");
   }
 
   if (!input.signerId || !input.signature) {

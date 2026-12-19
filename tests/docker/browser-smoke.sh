@@ -1,0 +1,335 @@
+#!/bin/sh
+# Run on the Linux AMD64 Docker host against a locally built image.
+set -eu
+image=${1:?Supply a local image tag}
+test "$(docker image inspect "$image" --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
+umask 077
+work=$(mktemp -d)
+id=
+cleanup() {
+  if [ -n "$id" ]; then docker stop -t 2 "$id" >/dev/null || true; fi
+  rm -f "$work/test-key" "$work/server.crt" "$work/server.pem"
+  rmdir "$work"
+}
+trap cleanup EXIT
+openssl rand -hex 32 > "$work/test-key"
+# All keys are disposable, local to the isolated fixture.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=steward.test" \
+  -addext "subjectAltName=DNS:steward.test" -keyout "$work/server.pem" -out "$work/server.crt" 2>/dev/null
+chmod 0444 "$work/test-key" "$work/server.crt" "$work/server.pem"
+id=$(docker run --pull never --rm -d --network none --cap-drop ALL \
+  --tmpfs /app/.steward:uid=1001,gid=1001,mode=0700 \
+  -v "$work/server.pem:/tmp/server.pem:ro" -v "$work/server.crt:/tmp/server.crt:ro" \
+  -v "$work/test-key:/run/secrets/steward_vault_key:ro" "$image")
+docker exec -i "$id" node - "${2:-http}" <<'JS'
+const { chromium } = require("playwright");
+const fs = require("node:fs");
+const http = require("node:http");
+const assert = require("node:assert/strict");
+const key = crypto.randomUUID();
+const secure = process.argv[2] === "https";
+const base = secure ? "https://steward.test:3443" : "http://steward.test:3000";
+const cert = fs.readFileSync("/tmp/server.crt");
+const { createHash, X509Certificate } = require("node:crypto");
+const pin = createHash("sha256").update(new X509Certificate(cert).publicKey.export({ type: "spki", format: "der" })).digest("base64");
+const proxy = require("node:https").createServer({ cert, key: fs.readFileSync("/tmp/server.pem") }, (req, res) => {
+  const upstream = http.request({
+    host: "127.0.0.1", port: 3000, path: req.url, method: req.method,
+    headers: { ...req.headers, host: "steward.test:3443", "x-forwarded-host": "steward.test:3443", "x-forwarded-proto": "https" },
+  }, response => {
+    res.writeHead(response.statusCode, response.headers);
+    response.pipe(res);
+    res.on("close", () => response.destroy());
+  });
+  upstream.on("error", () => res.destroy());
+  req.pipe(upstream);
+});
+// Synthetic guacd speaks only the handshake. It never opens a device connection.
+const net = require("node:net");
+let handshakes = 0;
+const desktop = net.createServer(socket => {
+  handshakes++;
+  socket.on("error", () => socket.destroy());
+  let buffer = "";
+  socket.on("data", chunk => {
+    buffer += chunk.toString();
+    const records = buffer.split(";");
+    buffer = records.pop();
+    for (const record of records) {
+      if (record.startsWith("6.select,")) socket.write("4.args,8.hostname;");
+      if (record.startsWith("7.connect,")) socket.write("5.ready,7.fixture;4.size,1.0,3.800,3.600;4.sync,1.1;");
+    }
+  });
+});
+let upgrades = 0;
+proxy.on("upgrade", (req, client, head) => {
+  if (!req.url.startsWith("/steward-viewer/?") || req.headers.origin !== base) return client.destroy();
+  const upstream = net.connect(3001, "127.0.0.1", () => {
+    upgrades++;
+    upstream.write("GET " + req.url + " HTTP/1.1\r\n" + Object.entries(req.headers)
+      .filter(([key]) => key !== "cookie").map(([key,value]) => key + ": " + value).join("\r\n") + "\r\n\r\n");
+    upstream.write(head);
+    client.pipe(upstream).pipe(client);
+  });
+  client.on("error", () => upstream.destroy());
+  client.on("close", () => upstream.destroy());
+  upstream.on("error", () => client.destroy());
+  upstream.on("close", () => client.destroy());
+});
+let sawStream = false;
+let rejectedParameter = false;
+const fake = http.createServer((req, res) => {
+  if (req.headers.authorization !== "Bearer " + key) {
+    res.writeHead(401);
+    return res.end();
+  }
+  res.setHeader("Content-Type", "application/json");
+  if (req.url === "/v1/models") return res.end(JSON.stringify({ data: [{ id: "test-alias" }] }));
+  if (req.url !== "/v1/chat/completions") {
+    res.writeHead(404);
+    return res.end();
+  }
+  let raw = "";
+  req.on("data", chunk => raw += chunk);
+  req.on("end", () => {
+    const body = JSON.parse(raw);
+    if (Object.hasOwn(body, "temperature")) {
+      rejectedParameter = true;
+      res.writeHead(400);
+      return res.end();
+    }
+    const meta = { id: "chatcmpl-local", created: Math.floor(Date.now()/1000), model: "test-alias" };
+    const message = { role: "assistant", content: "Synthetic reply confirmed" };
+    if (!body.stream) {
+      return res.end(JSON.stringify({ ...meta, object: "chat.completion",
+        choices: [{ index: 0, message, finish_reason: "stop" }] }));
+    }
+    sawStream = true;
+    if (raw.includes("Drop the provider connection")) {
+      res.setHeader("Content-Type", "text/event-stream");
+      res.write("data: " + JSON.stringify({ ...meta, object: "chat.completion.chunk",
+        choices: [{ index: 0, delta: { role: "assistant", content: "Incomplete fixture" }, finish_reason: null }] }) + "\n\n");
+      setTimeout(() => res.destroy(), 300);
+      return;
+    }
+    if (raw.includes("Hold this synthetic reply")) {
+      res.setHeader("Content-Type", "text/event-stream");
+      res.write("data: " + JSON.stringify({ ...meta, object: "chat.completion.chunk",
+        choices: [{ index: 0, delta: { role: "assistant", content: "Partial fixture" }, finish_reason: null }] }) + "\n\n");
+      const timer = setTimeout(() => res.end("data: [DONE]\n\n"), 15000);
+      res.on("close", () => clearTimeout(timer));
+      return;
+    }
+    res.setHeader("Content-Type", "text/event-stream");
+    for (const choice of [
+      { index: 0, delta: message, finish_reason: null },
+      { index: 0, delta: {}, finish_reason: "stop" },
+    ]) {
+      res.write("data: " + JSON.stringify({ ...meta, object: "chat.completion.chunk", choices: [choice] }) + "\n\n");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+});
+
+async function smoke() {
+  await new Promise(resolve => fake.listen(0, "127.0.0.1", resolve));
+  for (let i = 0; i < 60; i++) {
+    if (await fetch("http://127.0.0.1:3000/api/health").then(r => r.ok).catch(() => false)) break;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  if (secure) await new Promise(resolve => proxy.listen(3443, "127.0.0.1", resolve));
+  const browser = await chromium.launch({ headless: true, args: [
+    ...(secure ? ["--ignore-certificate-errors-spki-list=" + pin] : []),
+    "--host-resolver-rules=MAP steward.test 127.0.0.1", "--no-proxy-server",
+  ] });
+  try {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    page.setDefaultTimeout(20000);
+    const errors = [];
+    page.on("pageerror", e => errors.push(e.name));
+    page.on("response", r => {
+      if (r.status() === 401 && r.url() === base + "/api/chat/sessions") errors.push("Unauthorized chat fetch");
+    });
+    await page.goto(base + "/access?next=/settings");
+    await page.locator("#setup-code").waitFor();
+    assert.equal(await page.evaluate(() => window.isSecureContext || !!crypto.randomUUID), secure);
+    const inputs = page.locator("input");
+    await inputs.nth(0).fill("testowner");
+    await inputs.nth(1).fill("Test Owner");
+    await inputs.nth(2).fill(crypto.randomUUID());
+    await page.locator("#setup-code").fill(fs.readFileSync("/app/.steward/setup-code", "utf8").trim());
+    await page.getByRole("button", { name: "Create Owner" }).click();
+    await page.waitForURL(base + "/settings");
+    const cookie = (await page.context().cookies()).find(c => c.name === "steward_session");
+    assert.ok(cookie?.httpOnly && cookie.sameSite === "Lax");
+    assert.equal(cookie.secure, secure);
+    const stream = await page.evaluate(async () => {
+      const abort = new AbortController();
+      const timeout = setTimeout(() => abort.abort(), 10000);
+      try {
+        const response = await fetch("/api/state/stream", { signal: abort.signal });
+        const chunk = await response.body.getReader().read();
+        return response.ok && new TextDecoder().decode(chunk.value).startsWith("event: patch");
+      } finally { clearTimeout(timeout); abort.abort(); }
+    });
+    assert.equal(stream, true);
+    await page.getByRole("combobox").first().click();
+    await page.getByRole("option", { name: /Custom/ }).click();
+    await page.locator("#provider-url").fill("http://127.0.0.1:" + fake.address().port + "/v1");
+    await page.locator("#provider-key").fill(key);
+    await page.getByTitle("Test connection and load models").click();
+    await page.locator("#provider-model").getByText("test-alias").waitFor();
+    await page.getByLabel("Temperature").selectOption("omit");
+    await page.getByRole("button", { name: "Save", exact: true }).first().click();
+    await page.getByText("Configuration saved.").waitFor();
+    await page.goto(base + "/chat");
+    assert.equal(await page.title(), "Stewardess");
+    await page.getByPlaceholder("Ask Stewardess anything about your environment...").fill("Please say hello");
+    await page.getByRole("button", { name: "Send message" }).click();
+    await page.getByText("Synthetic reply confirmed", { exact: true }).first().waitFor();
+    assert.ok(sawStream && !rejectedParameter);
+    assert.deepEqual(errors, []);
+    console.log("Passed enrollment, secure cookie policy, state stream and chat", secure ? "HTTPS" : "HTTP");
+
+    // The old assistant response must not acknowledge a later failed turn.
+    const composer = page.getByPlaceholder("Ask Stewardess anything about your environment...");
+    await composer.fill("Hold this synthetic reply");
+    await page.getByRole("button", { name: "Send message" }).click();
+    await page.getByText("Partial fixture", { exact: true }).first().waitFor();
+    const cancel = page.waitForResponse(r => r.url() === base + "/api/chat/cancel");
+    await page.getByRole("button", { name: "Interrupt response" }).click();
+    const stopped = await cancel;
+    assert.ok(stopped.ok());
+    await page.getByRole("button", { name: "Send message" }).waitFor();
+    assert.equal(await composer.inputValue(), "");
+    const savedThread = await page.evaluate(async id => {
+      const response = await fetch("/api/chat/sessions/" + encodeURIComponent(id));
+      const { messages } = await response.json();
+      return messages.filter(m => m.role === "user" && m.content === "Hold this synthetic reply").length;
+    }, stopped.request().postDataJSON().sessionId);
+    assert.equal(savedThread, 1);
+    console.log("Passed partial stream cancellation and saved-turn reconciliation");
+
+    const failedPost = page.waitForResponse(response =>
+      response.url() === base + "/api/chat" && response.request().method() === "POST");
+    await page.route("**/api/chat", route => route.fulfill({ status: 503, body: "unavailable" }));
+    await composer.fill("Keep this draft");
+    await page.getByRole("button", { name: "Send message" }).click();
+    const initialFailure = await failedPost;
+    assert.equal(initialFailure.status(), 503);
+    await page.getByText(/Delivery could not be confirmed/).waitFor();
+    const retryPost = page.waitForResponse(r => r.url() === base + "/api/chat" && r.request().method() === "POST");
+    await page.getByRole("button", { name: "Send message" }).click();
+    const retried = await retryPost;
+    const originalTurn = initialFailure.request().postDataJSON();
+    assert.ok(originalTurn.deliveryId);
+    assert.equal(retried.request().postDataJSON().deliveryId, originalTurn.deliveryId);
+    assert.equal(retried.request().postDataJSON().sessionId, originalTurn.sessionId);
+    await page.getByText(/Delivery could not be confirmed/).waitFor();
+    await page.unroute("**/api/chat");
+    assert.equal(await composer.inputValue(), "Keep this draft");
+    console.log("Passed failed-turn draft preservation");
+
+    const dropped = await page.evaluate(async ({sessionId, deliveryId}) => {
+      const input = "Drop the provider connection";
+      const submit = () => fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sessionId, input, stream: true, deliveryId }) });
+      const events = (await (await submit()).text()).trim().split("\n").map(line => JSON.parse(line));
+      const duplicate = await submit();
+      const { messages } = await (await fetch("/api/chat/sessions/" + encodeURIComponent(sessionId))).json();
+      return {
+        errors: events.filter(e => e.type === "error").length,
+        completed: events.some(e => e.type === "finish"),
+        recorded: messages.filter(m => m.role === "user" && m.content === input).length,
+        interrupted: messages.some(m => m.role === "assistant" && m.error && m.metadata?.interrupted),
+        duplicate: duplicate.status,
+      };
+    }, { sessionId: stopped.request().postDataJSON().sessionId, deliveryId: crypto.randomUUID() });
+    assert.deepEqual(dropped, { errors: 1, completed: false, recorded: 1, interrupted: true, duplicate: 409 });
+    console.log("Passed provider disconnect and duplicate delivery checks");
+
+    if (secure) {
+      await new Promise(resolve => desktop.listen(4822, "127.0.0.1", resolve));
+      const { DatabaseSync } = require("node:sqlite");
+      const db = new DatabaseSync("/app/.steward/steward_state.db");
+      db.exec("PRAGMA busy_timeout=5000; INSERT INTO devices(id,name,ip,type,status,autonomyTier,firstSeenAt,lastSeenAt,lastChangedAt,protocols) VALUES ('fixture-viewer','Fixture','192.0.2.1','server','online',1,datetime('now'),datetime('now'),datetime('now'),'[\"vnc\"]')");
+      db.close();
+      const grant = await page.evaluate(async () => {
+        const post = (path, body) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+        const { settings } = await (await fetch("/api/settings/system")).json();
+        if (!(await post("/api/settings/system", { ...settings, viewerProxyPath: true })).ok) throw Error("Proxy setting failed");
+        const result = await post("/api/remote-desktop/sessions", { deviceId: "fixture-viewer", mode: "observe", protocol: "vnc" });
+        if (!result.ok) throw Error("Viewer grant failed " + result.status);
+        return (await result.json()).viewerPath;
+      });
+      const viewer = await context.newPage();
+      viewer.setDefaultTimeout(15000);
+      const phases = [];
+      viewer.on("pageerror", error => phases.push(error.name));
+      viewer.on("websocket", ws => phases.push(new URL(ws.url()).pathname === "/steward-viewer/" ? "proxy" : "other"));
+      try {
+        const document = await viewer.goto(base + grant);
+        phases.push(document.status());
+        if (await viewer.getByText("Remote desktop unavailable", { exact: true }).count()) phases.push("bootstrap-rejected");
+        await viewer.locator('[data-steward-remote-status="connected"]').waitFor();
+        assert.equal(upgrades, 1);
+        await Promise.all([viewer.waitForEvent("load"), viewer.getByRole("button", { name: "Reconnect" }).click()]);
+        await viewer.locator('[data-steward-remote-status="connected"]').waitFor();
+        assert.equal(upgrades, 2);
+      } catch {
+        console.log("Viewer stages", phases, "status elements", await viewer.locator("[data-steward-remote-status]").count());
+        throw Error("Isolated viewer handshake failed after " + upgrades + " upgrades and " + handshakes + " guacd connections");
+      } finally { await viewer.close(); }
+      console.log("Passed HTTPS viewer upgrade and fresh reconnect against simulated guacd");
+    }
+
+    const token = crypto.randomUUID();
+    await page.goto(base + "/settings");
+    await page.getByRole("tab", { name: "System", exact: true }).click();
+    const role = page.getByLabel("New token role");
+    assert.equal(await role.inputValue(), "ReadOnly");
+    await role.selectOption("Auditor");
+    await page.getByPlaceholder("Enter new token (min 16 chars)").fill(crypto.randomUUID());
+    const issued = page.waitForResponse(r => r.url() === base + "/api/settings/auth-token" && r.request().method() === "POST");
+    await page.getByRole("button", { name: "Set token", exact: true }).click();
+    const saved = await issued;
+    assert.equal(saved.status(), 200);
+    assert.equal((await saved.json()).apiTokenRole, "Auditor");
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("steward.apiToken")), null);
+    console.log("Passed token role selector and Owner session preservation");
+    const checks = await page.evaluate(async value => {
+      const headers = { authorization: "Bearer " + value };
+      const create = await fetch("/api/settings/auth-token", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: value }),
+      });
+      const me = await fetch("/api/auth/me", { headers }).then(r => r.json());
+      const restricted = await fetch("/api/settings/auth-token", {
+        method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ token: null }),
+      });
+      const owner = await fetch("/api/auth/me").then(r => r.json());
+      return [create.status, me.role, me.source, restricted.status, owner.role];
+    }, token);
+    assert.deepEqual(checks, [200, "ReadOnly", "token", 403, "Owner"]);
+    await page.goto(base + "/access");
+    await page.getByRole("button", { name: "Sign Out" }).click();
+    await page.getByLabel("API token", { exact: true }).fill(token);
+    await page.getByRole("button", { name: "Use token" }).click();
+    await page.waitForURL(base + "/");
+    await page.goto(base + "/access");
+    await page.getByText(/Signed in as.*ReadOnly/).first().waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem("steward.apiToken")), null);
+    await page.getByRole("button", { name: "Sign Out" }).click();
+    await page.getByRole("button", { name: "Use token" }).waitFor();
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("steward.apiToken")), null);
+    assert.deepEqual(errors, []);
+    console.log("Passed scoped API token, Owner cookie separation, browser sign-in and sign-out");
+  } finally {
+    await browser.close();
+  }
+}
+smoke().catch(e => {
+  console.error(e.message.slice(0, 300));
+  process.exitCode = 1;
+}).finally(() => { fake.close(); desktop.close(); proxy.close(); proxy.closeAllConnections(); });
+JS

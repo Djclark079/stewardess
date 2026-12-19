@@ -160,7 +160,7 @@ function providerLabel(provider: LLMProvider): string {
     case "xai":
       return "xAI";
     default:
-      return provider;
+      return "Model provider";
   }
 }
 
@@ -196,25 +196,26 @@ export function toFriendlyChatError(rawMessage: string, provider: LLMProvider): 
   const trimmed = rawMessage.trim();
   const label = providerLabel(provider);
 
-  if (
-    provider === "openai" &&
-    /missing scopes|insufficient permissions/i.test(trimmed)
-  ) {
-    return `OpenAI authentication issue: ${trimmed}. Disconnect and reconnect via OAuth in Settings, or add a Platform API key directly.`;
+  // Classify internally. Provider messages can echo request bodies, credentials
+  // or proxy diagnostics and must never become transcript or stream content.
+  if (/authentication|authorization|oauth|forbidden|permission|scope|unauthorized|unauthenticated|invalid x-api-key|invalid api key|\b40[13]\b/i.test(trimmed)) {
+    return `${label} authentication issue. Reconnect ${label} in Settings or check its API key and permissions.`;
   }
-
-  if (
-    provider === "anthropic" &&
-    /authentication|authorization|oauth|forbidden|permission|scope|unauthorized|unauthenticated|invalid x-api-key|invalid api key/i.test(trimmed)
-  ) {
-    return `Anthropic authentication issue: ${trimmed}. Reconnect Anthropic in Settings or add a valid API key directly.`;
+  if (/rate limit|quota|\b429\b/i.test(trimmed)) {
+    return `${label} reached a usage limit. Check the provider quota or retry later.`;
+  }
+  if (/context length|context window|prompt too long|too many tokens/i.test(trimmed)) {
+    return `${label} could not fit this request. Shorten the message or start a new conversation.`;
+  }
+  if (/timeout|timed out|socket|terminated|ECONN|network|fetch failed/i.test(trimmed)) {
+    return `${label} connection failed. Check connectivity and review the last saved turn before retrying.`;
   }
 
   if (!isMeaningfulErrorMessage(trimmed)) {
     return `${label} request failed without a usable error message. Check the provider connection or credentials in Settings, then retry.`;
   }
 
-  return trimmed;
+  return `${label} request failed. Check the selected model and connection in Settings before retrying.`;
 }
 
 export function normalizeChatError(value: unknown, provider: LLMProvider): string {

@@ -1,7 +1,10 @@
+import { desktopScope } from "@/lib/remote-desktop/credential-scope";
+import { isIPv4 } from "node:net";
 import { randomUUID } from "node:crypto";
 import {
   type HttpApiCredentialAuthMode,
   requiresHttpApiAccountLabel,
+  getHttpApiCredentialAuth,
   withHttpApiCredentialAuth,
 } from "@/lib/credentials/http-api";
 import { isSupportedCredentialProtocol, normalizeCredentialProtocol } from "@/lib/protocols/catalog";
@@ -97,13 +100,24 @@ function normalizeAccountLabel(value?: string): string {
   return value?.trim().toLowerCase() ?? "";
 }
 
+function bindHttpOrigin(device: { ip: string; siteId?: string }, scope: Record<string, unknown>) {
+  const port = scope.httpsPort ?? 443;
+  if (!isIPv4(device.ip) || typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw Error("HTTP credentials require a device IPv4 address and valid HTTPS port");
+  }
+  scope.origin = new URL("https://" + device.ip + ":" + port).origin;
+  scope.siteId = device.siteId ?? "site.local.default";
+}
+
 function scopeIdentityKey(protocol: string, scope?: Record<string, unknown>): string {
+  if (protocol === "rdp" || protocol === "vnc") return JSON.stringify([scope?.siteId, scope?.origin]);
   if (protocol !== "http-api") {
     return "";
   }
 
-  const auth = withHttpApiCredentialAuth(scope ?? {});
+  const auth = getHttpApiCredentialAuth(scope);
   return JSON.stringify({
+    origin: scope?.origin, siteId: scope?.siteId,
     mode: auth.mode,
     headerName: auth.headerName ?? null,
     queryParamName: auth.queryParamName ?? null,
@@ -144,6 +158,10 @@ export async function storeDeviceCredential(input: StoreDeviceCredentialInput): 
     throw new Error(`Unsupported credential protocol: ${input.protocol}`);
   }
   const scopeJson = mergeCredentialScope(protocol, undefined, input.scopeJson);
+  if (protocol === "http-api") bindHttpOrigin(device, scopeJson);
+  if (protocol === "rdp" || protocol === "vnc") {
+    Object.assign(scopeJson, desktopScope(device, protocol, scopeJson.desktopPort));
+  }
   const accountLabel = input.accountLabel?.trim() || undefined;
   if (protocol === "http-api" && requiresHttpApiAccountLabel(scopeJson) && !accountLabel) {
     throw new Error("HTTP Basic credentials require an accountLabel username.");
@@ -292,6 +310,21 @@ export async function updateDeviceCredential(input: UpdateDeviceCredentialInput)
     ? existing.accountLabel
     : input.accountLabel.trim() || undefined;
   const nextScope = mergeCredentialScope(nextProtocol, existing.scopeJson, input.scopeJson);
+  if (nextProtocol === "http-api") {
+    bindHttpOrigin(device, nextScope);
+    if (input.secret === undefined && (existing.protocol !== nextProtocol || existing.scopeJson.origin !== nextScope.origin
+      || existing.scopeJson.siteId !== nextScope.siteId)) throw Error("Re-enter the secret to authorize this HTTPS origin");
+  }
+  if (nextProtocol === "rdp" || nextProtocol === "vnc") {
+    Object.assign(nextScope, desktopScope(device, nextProtocol, nextScope.desktopPort));
+    if (input.secret === undefined && (existing.scopeJson.origin !== nextScope.origin
+      || existing.scopeJson.siteId !== nextScope.siteId || existing.accountLabel !== nextAccountLabel)) {
+      throw Error("Re-enter the secret to authorize this desktop target");
+    }
+  }
+  if (nextProtocol !== existing.protocol && input.secret === undefined) {
+    throw Error("Re-enter the secret to change protocol");
+  }
   if (nextProtocol === "http-api" && requiresHttpApiAccountLabel(nextScope) && !nextAccountLabel) {
     throw new Error("HTTP Basic credentials require an accountLabel username.");
   }

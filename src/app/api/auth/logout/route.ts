@@ -3,9 +3,13 @@ import { deleteSessionByToken } from "@/lib/auth/identity";
 import { clearSessionCookie, readSessionToken } from "@/lib/auth/session";
 import { stateStore } from "@/lib/state/store";
 
+import { rejectCrossSite } from "@/lib/auth/attempts";
+
 export const runtime = "nodejs";
 
 export async function POST(request: NextRequest) {
+  const denied = rejectCrossSite(request);
+  if (denied) return denied;
   const token = readSessionToken(request);
   if (token) {
     deleteSessionByToken(token);

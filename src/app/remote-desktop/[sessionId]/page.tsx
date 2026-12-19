@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { NextRequest } from "next/server";
+import { viewerPrincipal } from "@/lib/remote-desktop/grants";
+import { getAuthContext } from "@/lib/auth/guard";
 import { headers } from "next/headers";
 import { AlertTriangle } from "lucide-react";
 import { RemoteDesktopViewer } from "@/components/remote-desktop-viewer";
@@ -33,7 +37,7 @@ export default async function RemoteDesktopPage(
   const viewerToken = typeof query.viewerToken === "string" ? query.viewerToken : "";
 
   if (!viewerToken) {
-    return renderError("This remote desktop viewer requires a signed Steward viewer token.");
+    return renderError("This remote desktop viewer requires a signed Stewardess viewer token.");
   }
 
   let bootstrap:
@@ -43,14 +47,18 @@ export default async function RemoteDesktopPage(
 
   try {
     const headerList = await headers();
+    const request = new NextRequest("http://localhost/api/remote-desktop/sessions", {
+      method: "POST", headers: new Headers(headerList),
+    });
+    const proof = request.cookies.get("steward_viewer_proof")?.value;
     bootstrap = await remoteDesktopManager.resolveViewerBootstrap({
+      principal: () => proof ? "automation:" + createHash("sha256").update(proof).digest("hex")
+        : viewerPrincipal(getAuthContext(request)),
       sessionId,
       viewerToken,
-      hostHeader: headerList.get("x-forwarded-host") ?? headerList.get("host") ?? "127.0.0.1:3010",
-      requestProtocol: headerList.get("x-forwarded-proto") ?? "http",
     });
-  } catch (error) {
-    errorMessage = error instanceof Error ? error.message : "Failed to load remote desktop viewer.";
+  } catch {
+    errorMessage = "Viewer access is unavailable. Sign in and request a fresh viewer grant.";
   }
 
   if (!bootstrap) {

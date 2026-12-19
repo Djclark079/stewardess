@@ -1,33 +1,11 @@
 import type { PlaybookRun } from "@/lib/state/types";
 
-const parseApprovalExpiryMs = (run: PlaybookRun): number | null => {
-  if (!run.expiresAt) {
-    return null;
-  }
+export function approvalWithinDeadline(run: PlaybookRun, nowMs = Date.now()): boolean {
+  return Date.parse(run.expiresAt ?? "") > nowMs;
+}
 
-  const expiresAtMs = Date.parse(run.expiresAt);
-  if (!Number.isFinite(expiresAtMs)) {
-    return 0;
-  }
-
-  return expiresAtMs;
-};
-
-export const isPlaybookApprovalExpired = (
-  run: PlaybookRun,
-  nowMs: number = Date.now(),
-): boolean => {
-  if (run.status !== "pending_approval") {
-    return false;
-  }
-
-  const expiresAtMs = parseApprovalExpiryMs(run);
-  if (expiresAtMs === null) {
-    return false;
-  }
-
-  return expiresAtMs <= nowMs;
-};
+export const isPlaybookApprovalExpired = (run: PlaybookRun, nowMs = Date.now()): boolean =>
+  run.status === "pending_approval" && !approvalWithinDeadline(run, nowMs);
 
 export const filterActivePlaybookApprovals = (
   runs: PlaybookRun[],

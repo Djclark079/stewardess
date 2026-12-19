@@ -1,4 +1,8 @@
+import { validScope } from "@/lib/discovery/authorization";
+import { auditContext, maskSecrets } from "@/lib/llm/prompt-firewall";
 import { randomUUID } from "node:crypto";
+import { requestProfileSchema } from "@/lib/llm/request-profile";
+import { TokenConflict } from "@/lib/auth/token";
 import type Database from "better-sqlite3";
 import {
   getAuditDb,
@@ -34,6 +38,7 @@ import type {
   AgentRunRecord,
   AuthSettings,
   ChatMessage,
+  ChatAccess,
   ChatSession,
   ControlPlaneHealth,
   ControlPlaneLeaseRecord,
@@ -133,6 +138,7 @@ function deviceFromRow(row: Record<string, unknown>): Device {
     role: (row.role as string) ?? undefined,
     type: row.type as Device["type"],
     status: row.status as Device["status"],
+    environmentLabel: row.environmentLabel as Device["environmentLabel"],
     autonomyTier: row.autonomyTier as Device["autonomyTier"],
     tags: JSON.parse(row.tags as string) as string[],
     protocols: JSON.parse(row.protocols as string) as string[],
@@ -193,8 +199,8 @@ function actionFromRow(row: Record<string, unknown>): ActionLog {
     at: row.at as string,
     actor: row.actor as ActionLog["actor"],
     kind: row.kind as ActionLog["kind"],
-    message: row.message as string,
-    context: JSON.parse(row.context as string) as Record<string, unknown>,
+    message: maskSecrets(String(row.message)),
+    context: auditContext(JSON.parse(row.context as string)),
   };
 }
 
@@ -233,6 +239,9 @@ function providerConfigFromRow(row: Record<string, unknown>): ProviderConfig {
   if (row.oauthTokenUrl) config.oauthTokenUrl = row.oauthTokenUrl as string;
   if (row.oauthScopes) config.oauthScopes = JSON.parse(row.oauthScopes as string) as string[];
   if (row.baseUrl) config.baseUrl = row.baseUrl as string;
+  if (row.temperatureMode === "omit" || row.temperatureMode === "send" || row.temperatureMode === "auto") config.temperatureMode = row.temperatureMode;
+  if (row.requestProfile) config.requestProfile = requestProfileSchema.parse(JSON.parse(String(row.requestProfile)));
+  if (row.apiStyle === "chat" || row.apiStyle === "responses") config.apiStyle = row.apiStyle;
   if (row.extraHeaders) config.extraHeaders = JSON.parse(row.extraHeaders as string) as Record<string, string>;
   return config;
 }
@@ -1164,7 +1173,15 @@ class StateStore {
       return fallback;
     };
 
+    const scope = {
+      discoveryAllow: asStringArray(raw.discoveryAllow, raw.discoveryAllow === undefined ? [] : ["!invalid"]),
+      discoveryExclude: asStringArray(raw.discoveryExclude, raw.discoveryExclude === undefined ? [] : ["!invalid"]),
+      discoveryInterfaces: asStringArray(raw.discoveryInterfaces, raw.discoveryInterfaces === undefined ? [] : ["!invalid"]),
+      discoveryEnabled: asBool(raw.discoveryEnabled, defaults.discoveryEnabled),
+    };
     return {
+      ...scope,
+      discoveryEnabled: scope.discoveryEnabled && validScope(scope),
       scannerIntervalMs: asPositiveInt(raw.scannerIntervalMs ?? legacyAgentIntervalMs, defaults.scannerIntervalMs),
       agentWakeIntervalMs: asPositiveInt(raw.agentWakeIntervalMs, defaults.agentWakeIntervalMs),
       deepScanIntervalMs: asPositiveInt(raw.deepScanIntervalMs, defaults.deepScanIntervalMs),
@@ -1181,6 +1198,9 @@ class StateStore {
         defaults.deepFingerprintTargets,
         asPositiveInt(raw.deepFingerprintTargets, defaults.deepFingerprintTargets),
       ),
+      chatImageRetentionDays: Number(raw.chatImageRetentionDays) === 0 ? 0 : Math.min(3650, asPositiveInt(raw.chatImageRetentionDays, defaults.chatImageRetentionDays)),
+      workerLogLevel: raw.workerLogLevel === "error" || raw.workerLogLevel === "info" ? raw.workerLogLevel : "warn",
+      startWorkersOnBoot: asBool(raw.startWorkersOnBoot, defaults.startWorkersOnBoot),
       enableMdnsDiscovery: asBool(raw.enableMdnsDiscovery, defaults.enableMdnsDiscovery),
       enableSsdpDiscovery: asBool(raw.enableSsdpDiscovery, defaults.enableSsdpDiscovery),
       enableSnmpProbe: asBool(raw.enableSnmpProbe, defaults.enableSnmpProbe),
@@ -1367,6 +1387,7 @@ class StateStore {
       digestHourLocal: parseBoundedInt(raw.digestHourLocal, defaults.digestHourLocal, 0, 23),
       digestMinuteLocal: parseBoundedInt(raw.digestMinuteLocal, defaults.digestMinuteLocal, 0, 59),
       upgradeChannel,
+      viewerProxyPath: raw.viewerProxyPath === true || raw.viewerProxyPath === "true",
     };
   }
 
@@ -1418,6 +1439,8 @@ class StateStore {
       : {};
 
     return {
+      apiTokenExpiresAt: typeof raw.apiTokenExpiresAt === "string" ? raw.apiTokenExpiresAt : undefined,
+      apiTokenRole: parseRole(raw.apiTokenRole, "ReadOnly"),
       apiTokenEnabled: parseBool(raw.apiTokenEnabled, defaults.apiTokenEnabled),
       mode: parseMode(raw.mode),
       sessionTtlHours: Math.min(24 * 30, parsePositiveInt(raw.sessionTtlHours, defaults.sessionTtlHours)),
@@ -1508,9 +1531,13 @@ class StateStore {
   }
 
   private readRuntimeSettings(db: Database.Database, asOf?: string): RuntimeSettings {
-    const snapshot = this.getLatestSettingsHistoryEntry<RuntimeSettings>(db, "runtime", asOf);
+    const snapshot = this.getLatestSettingsHistoryEntry<RuntimeSettings & { captureOptInVersion?: number }>(db, "runtime", asOf);
     if (snapshot) {
-      return this.coerceRuntimeSettings(snapshot.payload);
+      // Prior releases seeded true even without consent. Only settings written
+      // under the opt-in contract can authorize capture in current operation.
+      const settings = this.coerceRuntimeSettings(snapshot.payload);
+      if (!asOf && snapshot.payload.captureOptInVersion !== 1) settings.enablePacketIntel = false;
+      return settings;
     }
 
     const rows = db.prepare("SELECT key, value FROM metadata WHERE key LIKE 'runtime.%'").all() as Array<{ key: string; value: string }>;
@@ -1526,6 +1553,13 @@ class StateStore {
       llmDiscoveryLimit: map.get("runtime.llmDiscoveryLimit"),
       incrementalFingerprintTargets: map.get("runtime.incrementalFingerprintTargets"),
       deepFingerprintTargets: map.get("runtime.deepFingerprintTargets"),
+      chatImageRetentionDays: map.get("runtime.chatImageRetentionDays"),
+      workerLogLevel: map.get("runtime.workerLogLevel"),
+      startWorkersOnBoot: map.get("runtime.startWorkersOnBoot"),
+      discoveryAllow: map.get("runtime.discoveryAllow"),
+      discoveryExclude: map.get("runtime.discoveryExclude"),
+      discoveryInterfaces: map.get("runtime.discoveryInterfaces"),
+      discoveryEnabled: map.get("runtime.discoveryEnabled"),
       enableMdnsDiscovery: map.get("runtime.enableMdnsDiscovery"),
       enableSsdpDiscovery: map.get("runtime.enableSsdpDiscovery"),
       enableSnmpProbe: map.get("runtime.enableSnmpProbe"),
@@ -1533,7 +1567,7 @@ class StateStore {
       nmapFingerprintTimeoutMs: map.get("runtime.nmapFingerprintTimeoutMs"),
       incrementalNmapTargets: map.get("runtime.incrementalNmapTargets"),
       deepNmapTargets: map.get("runtime.deepNmapTargets"),
-      enablePacketIntel: map.get("runtime.enablePacketIntel"),
+      enablePacketIntel: false, // Legacy metadata alone is never consent.
       packetIntelDurationSec: map.get("runtime.packetIntelDurationSec"),
       packetIntelMaxPackets: map.get("runtime.packetIntelMaxPackets"),
       packetIntelTopTalkers: map.get("runtime.packetIntelTopTalkers"),
@@ -1592,6 +1626,7 @@ class StateStore {
       digestScheduleEnabled: this.readSettingFromMetadata(db, "system.digestScheduleEnabled"),
       digestHourLocal: this.readSettingFromMetadata(db, "system.digestHourLocal"),
       digestMinuteLocal: this.readSettingFromMetadata(db, "system.digestMinuteLocal"),
+      viewerProxyPath: this.readSettingFromMetadata(db, "system.viewerProxyPath"),
       upgradeChannel: this.readSettingFromMetadata(db, "system.upgradeChannel") as SystemSettings["upgradeChannel"] | undefined,
     });
   }
@@ -1599,13 +1634,22 @@ class StateStore {
   private readAuthSettings(db: Database.Database, asOf?: string): AuthSettings {
     const snapshot = this.getLatestSettingsHistoryEntry<AuthSettings>(db, "auth", asOf);
     if (snapshot) {
-      return this.coerceAuthSettings(snapshot.payload);
+      const settings = this.coerceAuthSettings(snapshot.payload);
+      if (!asOf) {
+        const active = this.readTokenRecord(db);
+        settings.apiTokenEnabled = Boolean(active);
+        settings.apiTokenRole = active?.role ?? "ReadOnly";
+        settings.apiTokenExpiresAt = this.readTokenRecord(db, true)?.expiresAt;
+      }
+      else if (snapshot.payload.apiTokenRole === undefined && settings.apiTokenEnabled) settings.apiTokenRole = "Owner";
+      return settings;
     }
 
-    const hash = this.readSettingFromMetadata(db, "auth.apiTokenHash");
-    const enabledRaw = this.readSettingFromMetadata(db, "auth.apiTokenEnabled");
+    const active = this.readTokenRecord(db);
     return this.coerceAuthSettings({
-      apiTokenEnabled: Boolean(hash) || enabledRaw === "true" || enabledRaw === "1",
+      apiTokenRole: active?.role,
+      apiTokenEnabled: Boolean(active),
+      apiTokenExpiresAt: this.readTokenRecord(db, true)?.expiresAt,
       mode: this.readSettingFromMetadata(db, "auth.mode"),
       sessionTtlHours: this.readSettingFromMetadata(db, "auth.sessionTtlHours"),
       oidc: {
@@ -1831,502 +1875,125 @@ class StateStore {
     };
   }
 
-  async updateState(
-    updater: (state: StewardState) => StewardState | Promise<StewardState>,
-  ): Promise<StewardState> {
-    const current = await this.getState();
-    const next = await updater(current);
-    this.writeFullState(next);
-    return next;
+  // Read and write under the same SQLite writer lock. Callbacks are synchronous
+  // so a network request can never hold this transaction open.
+  updateProviderConfigs(update: (configs: ProviderConfig[]) => ProviderConfig[]): void {
+    this.withDbRecovery("StateStore.updateProviderConfigs", db => db.transaction(() => {
+      const configs = (db.prepare("SELECT * FROM provider_configs").all() as Record<string, unknown>[]).map(providerConfigFromRow);
+      const before = new Map(configs.map(config => [config.provider, JSON.stringify(config)]));
+      for (const config of update(configs)) {
+        if (before.get(config.provider) !== JSON.stringify(config)) {
+          this.writeProviderConfig(db, { ...config, updatedAt: new Date().toISOString() });
+        }
+      }
+    }).immediate());
   }
 
-  private writeFullState(state: StewardState): void {
-    this.withDbRecovery("StateStore.writeFullState", (db) => {
-      const writeTx = db.transaction(() => {
-      // Metadata
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('version', ?)").run(String(state.version));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('initializedAt', ?)").run(state.initializedAt);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.scannerIntervalMs', ?)").run(String(state.runtimeSettings.scannerIntervalMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.agentIntervalMs', ?)").run(String(state.runtimeSettings.scannerIntervalMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.agentWakeIntervalMs', ?)").run(String(state.runtimeSettings.agentWakeIntervalMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.deepScanIntervalMs', ?)").run(String(state.runtimeSettings.deepScanIntervalMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.incrementalActiveTargets', ?)").run(String(state.runtimeSettings.incrementalActiveTargets));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.deepActiveTargets', ?)").run(String(state.runtimeSettings.deepActiveTargets));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.incrementalPortScanHosts', ?)").run(String(state.runtimeSettings.incrementalPortScanHosts));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.deepPortScanHosts', ?)").run(String(state.runtimeSettings.deepPortScanHosts));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.llmDiscoveryLimit', ?)").run(String(state.runtimeSettings.llmDiscoveryLimit));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.incrementalFingerprintTargets', ?)").run(String(state.runtimeSettings.incrementalFingerprintTargets));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.deepFingerprintTargets', ?)").run(String(state.runtimeSettings.deepFingerprintTargets));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.enableMdnsDiscovery', ?)").run(state.runtimeSettings.enableMdnsDiscovery ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.enableSsdpDiscovery', ?)").run(state.runtimeSettings.enableSsdpDiscovery ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.enableSnmpProbe', ?)").run(state.runtimeSettings.enableSnmpProbe ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.enableAdvancedNmapFingerprint', ?)").run(state.runtimeSettings.enableAdvancedNmapFingerprint ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.nmapFingerprintTimeoutMs', ?)").run(String(state.runtimeSettings.nmapFingerprintTimeoutMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.incrementalNmapTargets', ?)").run(String(state.runtimeSettings.incrementalNmapTargets));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.deepNmapTargets', ?)").run(String(state.runtimeSettings.deepNmapTargets));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.enablePacketIntel', ?)").run(state.runtimeSettings.enablePacketIntel ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.packetIntelDurationSec', ?)").run(String(state.runtimeSettings.packetIntelDurationSec));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.packetIntelMaxPackets', ?)").run(String(state.runtimeSettings.packetIntelMaxPackets));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.packetIntelTopTalkers', ?)").run(String(state.runtimeSettings.packetIntelTopTalkers));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.enableBrowserObservation', ?)").run(state.runtimeSettings.enableBrowserObservation ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.browserObservationTimeoutMs', ?)").run(String(state.runtimeSettings.browserObservationTimeoutMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.incrementalBrowserObservationTargets', ?)").run(String(state.runtimeSettings.incrementalBrowserObservationTargets));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.deepBrowserObservationTargets', ?)").run(String(state.runtimeSettings.deepBrowserObservationTargets));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.browserObservationCaptureScreenshots', ?)").run(state.runtimeSettings.browserObservationCaptureScreenshots ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.enableWebResearch', ?)").run(state.runtimeSettings.enableWebResearch ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.webResearchProvider', ?)").run(String(state.runtimeSettings.webResearchProvider));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.webResearchFallbackStrategy', ?)").run(String(state.runtimeSettings.webResearchFallbackStrategy));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.webResearchTimeoutMs', ?)").run(String(state.runtimeSettings.webResearchTimeoutMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.webResearchMaxResults', ?)").run(String(state.runtimeSettings.webResearchMaxResults));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.webResearchDeepReadPages', ?)").run(String(state.runtimeSettings.webResearchDeepReadPages));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.enableDhcpLeaseIntel', ?)").run(state.runtimeSettings.enableDhcpLeaseIntel ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.dhcpLeaseCommandTimeoutMs', ?)").run(String(state.runtimeSettings.dhcpLeaseCommandTimeoutMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.ouiUpdateIntervalMs', ?)").run(String(state.runtimeSettings.ouiUpdateIntervalMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.laneBEnabled', ?)").run(state.runtimeSettings.laneBEnabled ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.laneBAllowedEnvironments', ?)").run(JSON.stringify(state.runtimeSettings.laneBAllowedEnvironments));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.laneBAllowedFamilies', ?)").run(JSON.stringify(state.runtimeSettings.laneBAllowedFamilies));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.laneCMutationsInLab', ?)").run(state.runtimeSettings.laneCMutationsInLab ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.laneCMutationsInProd', ?)").run(state.runtimeSettings.laneCMutationsInProd ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.mutationRequireDryRunWhenSupported', ?)").run(state.runtimeSettings.mutationRequireDryRunWhenSupported ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.approvalTtlClassBMs', ?)").run(String(state.runtimeSettings.approvalTtlClassBMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.approvalTtlClassCMs', ?)").run(String(state.runtimeSettings.approvalTtlClassCMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.approvalTtlClassDMs', ?)").run(String(state.runtimeSettings.approvalTtlClassDMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.quarantineThresholdCount', ?)").run(String(state.runtimeSettings.quarantineThresholdCount));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.quarantineThresholdWindowMs', ?)").run(String(state.runtimeSettings.quarantineThresholdWindowMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.availabilityScannerAlertsEnabled', ?)").run(state.runtimeSettings.availabilityScannerAlertsEnabled ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.securityScannerAlertsEnabled', ?)").run(state.runtimeSettings.securityScannerAlertsEnabled ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.serviceContractScannerAlertsEnabled', ?)").run(state.runtimeSettings.serviceContractScannerAlertsEnabled ? "true" : "false");
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.ignoredIncidentTypes', ?)").run(JSON.stringify(state.runtimeSettings.ignoredIncidentTypes));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.localToolInstallPolicy', ?)").run(state.runtimeSettings.localToolInstallPolicy);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.localToolExecutionPolicy', ?)").run(state.runtimeSettings.localToolExecutionPolicy);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.localToolApprovalTtlMs', ?)").run(String(state.runtimeSettings.localToolApprovalTtlMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.localToolHealthCheckIntervalMs', ?)").run(String(state.runtimeSettings.localToolHealthCheckIntervalMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.localToolAutoInstallBuiltins', ?)").run(String(state.runtimeSettings.localToolAutoInstallBuiltins));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.protocolSessionSweepIntervalMs', ?)").run(String(state.runtimeSettings.protocolSessionSweepIntervalMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.protocolSessionDefaultLeaseTtlMs', ?)").run(String(state.runtimeSettings.protocolSessionDefaultLeaseTtlMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.protocolSessionMaxLeaseTtlMs', ?)").run(String(state.runtimeSettings.protocolSessionMaxLeaseTtlMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.protocolSessionMessageRetentionLimit', ?)").run(String(state.runtimeSettings.protocolSessionMessageRetentionLimit));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.protocolSessionReconnectBaseMs', ?)").run(String(state.runtimeSettings.protocolSessionReconnectBaseMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('runtime.protocolSessionReconnectMaxMs', ?)").run(String(state.runtimeSettings.protocolSessionReconnectMaxMs));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('system.nodeIdentity', ?)").run(state.systemSettings.nodeIdentity);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('system.timezone', ?)").run(state.systemSettings.timezone);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('system.digestScheduleEnabled', ?)").run(String(state.systemSettings.digestScheduleEnabled));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('system.digestHourLocal', ?)").run(String(state.systemSettings.digestHourLocal));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('system.digestMinuteLocal', ?)").run(String(state.systemSettings.digestMinuteLocal));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('system.upgradeChannel', ?)").run(state.systemSettings.upgradeChannel);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.apiTokenEnabled', ?)").run(String(state.authSettings.apiTokenEnabled));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.mode', ?)").run(state.authSettings.mode);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.sessionTtlHours', ?)").run(String(state.authSettings.sessionTtlHours));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.oidc.enabled', ?)").run(String(state.authSettings.oidc.enabled));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.oidc.issuer', ?)").run(state.authSettings.oidc.issuer);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.oidc.clientId', ?)").run(state.authSettings.oidc.clientId);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.oidc.scopes', ?)").run(state.authSettings.oidc.scopes);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.oidc.autoProvision', ?)").run(String(state.authSettings.oidc.autoProvision));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.oidc.defaultRole', ?)").run(state.authSettings.oidc.defaultRole);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.oidc.clientSecretConfigured', ?)").run(String(state.authSettings.oidc.clientSecretConfigured));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.ldap.enabled', ?)").run(String(state.authSettings.ldap.enabled));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.ldap.url', ?)").run(state.authSettings.ldap.url);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.ldap.baseDn', ?)").run(state.authSettings.ldap.baseDn);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.ldap.bindDn', ?)").run(state.authSettings.ldap.bindDn);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.ldap.userFilter', ?)").run(state.authSettings.ldap.userFilter);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.ldap.uidAttribute', ?)").run(state.authSettings.ldap.uidAttribute);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.ldap.autoProvision', ?)").run(String(state.authSettings.ldap.autoProvision));
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.ldap.defaultRole', ?)").run(state.authSettings.ldap.defaultRole);
-      db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.ldap.bindPasswordConfigured', ?)").run(String(state.authSettings.ldap.bindPasswordConfigured));
+  updateIncidents(update: (items: Incident[]) => Incident[]): void {
+    this.withDbRecovery("StateStore.updateIncidents", db => db.transaction(() => {
+      this.writeIncidents(db, update(this.getIncidents()));
+    }).immediate());
+  }
 
-      // Devices (upsert + delete stale; avoid full-table delete to preserve FK-linked child rows)
-      const upsertDevice = db.prepare(`
-        INSERT INTO devices (id, siteId, name, ip, mac, hostname, vendor, os, role, type, status, autonomyTier, tags, protocols, services, firstSeenAt, lastSeenAt, lastChangedAt, metadata, secondaryIps)
-        VALUES (@id, @siteId, @name, @ip, @mac, @hostname, @vendor, @os, @role, @type, @status, @autonomyTier, @tags, @protocols, @services, @firstSeenAt, @lastSeenAt, @lastChangedAt, @metadata, @secondaryIps)
-        ON CONFLICT(id) DO UPDATE SET
-          siteId = excluded.siteId,
-          name = excluded.name,
-          ip = excluded.ip,
-          mac = excluded.mac,
-          hostname = excluded.hostname,
-          vendor = excluded.vendor,
-          os = excluded.os,
-          role = excluded.role,
-          type = excluded.type,
-          status = excluded.status,
-          autonomyTier = excluded.autonomyTier,
-          tags = excluded.tags,
-          protocols = excluded.protocols,
-          services = excluded.services,
-          firstSeenAt = excluded.firstSeenAt,
-          lastSeenAt = excluded.lastSeenAt,
-          lastChangedAt = excluded.lastChangedAt,
-          metadata = excluded.metadata,
-          secondaryIps = excluded.secondaryIps
-      `);
-      const nextDeviceIds = new Set<string>();
-      for (const d of state.devices) {
-        nextDeviceIds.add(d.id);
-        upsertDevice.run({
-          id: d.id, siteId: d.siteId ?? "site.local.default", name: d.name, ip: d.ip, mac: d.mac ?? null, hostname: d.hostname ?? null,
-          vendor: d.vendor ?? null, os: d.os ?? null, role: d.role ?? null, type: d.type,
-          status: d.status, autonomyTier: d.autonomyTier, tags: JSON.stringify(d.tags),
-          protocols: JSON.stringify(d.protocols), services: JSON.stringify(d.services),
-          firstSeenAt: d.firstSeenAt, lastSeenAt: d.lastSeenAt, lastChangedAt: d.lastChangedAt,
-          metadata: JSON.stringify(d.metadata), secondaryIps: JSON.stringify(d.secondaryIps ?? []),
-        });
-      }
-      if (nextDeviceIds.size === 0) {
-        db.prepare("DELETE FROM devices").run();
-      } else {
-        const placeholders = Array.from(nextDeviceIds).map(() => "?").join(",");
-        db.prepare(`DELETE FROM devices WHERE id NOT IN (${placeholders})`).run(...Array.from(nextDeviceIds));
-      }
+  updateRecommendations(update: (items: Recommendation[]) => Recommendation[]): void {
+    this.withDbRecovery("StateStore.updateRecommendations", db => db.transaction(() => {
+      this.writeRecommendations(db, update(this.getRecommendations()));
+    }).immediate());
+  }
 
-      // Sites
-      db.prepare("DELETE FROM sites").run();
-      const insertSite = db.prepare(`
-        INSERT INTO sites (id, slug, name, timezone, createdAt, updatedAt)
-        VALUES (@id, @slug, @name, @timezone, @createdAt, @updatedAt)
-      `);
-      for (const site of state.sites) {
-        insertSite.run(site);
-      }
+  reconcileInventory(update: (current: Pick<StewardState, "devices" | "incidents" | "recommendations" | "graph">)
+    => Pick<StewardState, "devices" | "incidents" | "recommendations" | "graph">): void {
+    this.withDbRecovery("StateStore.reconcileInventory", db => db.transaction(() => {
+      const devices = this.getDevices();
+      const graph = this.getGraph();
+      const deviceIds = devices.map(device => device.id);
+      const nodeIds = graph.nodes.map(node => node.id);
+      const edgeIds = graph.edges.map(edge => edge.id);
+      const next = update({ devices, graph, incidents: this.getIncidents(), recommendations: this.getRecommendations() });
+      const retained = new Set(next.devices.map(device => device.id));
+      const save = db.prepare("UPDATE devices SET status = ?, metadata = ? WHERE id = ?");
+      for (const device of next.devices) save.run(device.status, JSON.stringify(device.metadata), device.id);
 
-      // Baselines
-      db.prepare("DELETE FROM device_baselines").run();
-      const insertBaseline = db.prepare(`
-        INSERT INTO device_baselines (deviceId, avgLatencyMs, maxLatencyMs, minLatencyMs, samples, lastUpdatedAt)
-        VALUES (@deviceId, @avgLatencyMs, @maxLatencyMs, @minLatencyMs, @samples, @lastUpdatedAt)
-      `);
-      for (const b of state.baselines) {
-        insertBaseline.run(b);
+      const removed = deviceIds.filter(id => !retained.has(id));
+      if (!removed.length) return;
+      const nodes = new Set(next.graph.nodes.map(node => node.id));
+      const edges = new Set(next.graph.edges.map(edge => edge.id));
+      const removeEdge = db.prepare("DELETE FROM graph_edges WHERE id = ?");
+      const removeNode = db.prepare("DELETE FROM graph_nodes WHERE id = ?");
+      for (const id of edgeIds) if (!edges.has(id)) removeEdge.run(id);
+      for (const id of nodeIds) if (!nodes.has(id)) removeNode.run(id);
+      const removeBaseline = db.prepare("DELETE FROM device_baselines WHERE deviceId = ?");
+      const removeDevice = db.prepare("DELETE FROM devices WHERE id = ?");
+      for (const id of removed) {
+        removeBaseline.run(id);
+        removeDevice.run(id);
       }
-
-      // Incidents
-      db.prepare("DELETE FROM incidents").run();
-      const insertIncident = db.prepare(`
-        INSERT INTO incidents (id, title, summary, severity, deviceIds, status, detectedAt, updatedAt, timeline, diagnosis, remediationPlan, autoRemediated, metadata)
-        VALUES (@id, @title, @summary, @severity, @deviceIds, @status, @detectedAt, @updatedAt, @timeline, @diagnosis, @remediationPlan, @autoRemediated, @metadata)
-      `);
-      for (const inc of state.incidents) {
-        insertIncident.run({
-          id: inc.id, title: inc.title, summary: inc.summary, severity: inc.severity,
-          deviceIds: JSON.stringify(inc.deviceIds), status: inc.status,
-          detectedAt: inc.detectedAt, updatedAt: inc.updatedAt,
-          timeline: JSON.stringify(inc.timeline), diagnosis: inc.diagnosis ?? null,
-          remediationPlan: inc.remediationPlan ?? null,
-          autoRemediated: inc.autoRemediated ? 1 : 0,
-          metadata: JSON.stringify(inc.metadata),
-        });
-      }
-
-      // Recommendations
-      db.prepare("DELETE FROM recommendations").run();
-      const insertRec = db.prepare(`
-        INSERT INTO recommendations (id, title, rationale, impact, priority, relatedDeviceIds, createdAt, updatedAt, dismissed)
-        VALUES (@id, @title, @rationale, @impact, @priority, @relatedDeviceIds, @createdAt, @updatedAt, @dismissed)
-      `);
-      for (const r of state.recommendations) {
-        insertRec.run({
-          id: r.id, title: r.title, rationale: r.rationale, impact: r.impact,
-          priority: r.priority, relatedDeviceIds: JSON.stringify(r.relatedDeviceIds),
-          createdAt: r.createdAt, updatedAt: r.updatedAt, dismissed: r.dismissed ? 1 : 0,
-        });
-      }
-
-      // Graph nodes
-      db.prepare("DELETE FROM graph_nodes").run();
-      const insertNode = db.prepare(`
-        INSERT INTO graph_nodes (id, type, label, properties, createdAt, updatedAt)
-        VALUES (@id, @type, @label, @properties, @createdAt, @updatedAt)
-      `);
-      for (const n of state.graph.nodes) {
-        insertNode.run({
-          id: n.id, type: n.type, label: n.label,
-          properties: JSON.stringify(n.properties),
-          createdAt: n.createdAt, updatedAt: n.updatedAt,
-        });
-      }
-
-      // Graph edges
-      db.prepare("DELETE FROM graph_edges").run();
-      const insertEdge = db.prepare(`
-        INSERT INTO graph_edges (id, "from", "to", type, properties, createdAt, updatedAt)
-        VALUES (@id, @from, @to, @type, @properties, @createdAt, @updatedAt)
-      `);
-      for (const e of state.graph.edges) {
-        insertEdge.run({
-          id: e.id, from: e.from, to: e.to, type: e.type,
-          properties: JSON.stringify(e.properties),
-          createdAt: e.createdAt, updatedAt: e.updatedAt,
-        });
-      }
-
-      // Provider configs
-      db.prepare("DELETE FROM provider_configs").run();
-      const insertProvider = db.prepare(`
-        INSERT INTO provider_configs (provider, enabled, model, oauthTokenSecret, oauthAuthUrl, oauthTokenUrl, oauthScopes, baseUrl, extraHeaders, updatedAt)
-        VALUES (@provider, @enabled, @model, @oauthTokenSecret, @oauthAuthUrl, @oauthTokenUrl, @oauthScopes, @baseUrl, @extraHeaders, @updatedAt)
-      `);
-      for (const p of state.providerConfigs) {
-        insertProvider.run({
-          provider: p.provider, enabled: p.enabled ? 1 : 0, model: p.model,
-          oauthTokenSecret: p.oauthTokenSecret ?? null,
-          oauthAuthUrl: p.oauthAuthUrl ?? null, oauthTokenUrl: p.oauthTokenUrl ?? null,
-          oauthScopes: p.oauthScopes ? JSON.stringify(p.oauthScopes) : null,
-          baseUrl: p.baseUrl ?? null,
-          extraHeaders: p.extraHeaders ? JSON.stringify(p.extraHeaders) : null,
-          updatedAt: p.updatedAt ?? new Date().toISOString(),
-        });
-      }
-
-      // OAuth states
-      db.prepare("DELETE FROM oauth_states").run();
-      const insertOAuth = db.prepare(`
-        INSERT INTO oauth_states (id, provider, redirectUri, codeVerifier, createdAt, expiresAt)
-        VALUES (@id, @provider, @redirectUri, @codeVerifier, @createdAt, @expiresAt)
-      `);
-      for (const o of state.oauthStates) {
-        insertOAuth.run(o);
-      }
-
-      // Scanner runs
-      db.prepare("DELETE FROM scanner_runs").run();
-      const insertScannerRun = db.prepare(`
-        INSERT INTO scanner_runs (id, startedAt, completedAt, outcome, summary, details)
-        VALUES (@id, @startedAt, @completedAt, @outcome, @summary, @details)
-      `);
-      for (const r of state.scannerRuns) {
-        insertScannerRun.run({
-          id: r.id, startedAt: r.startedAt, completedAt: r.completedAt ?? null,
-          outcome: r.outcome, summary: r.summary, details: JSON.stringify(r.details),
-        });
-      }
-
-      // Agent runs
-      db.prepare("DELETE FROM agent_runs").run();
-      const insertRun = db.prepare(`
-        INSERT INTO agent_runs (id, startedAt, completedAt, outcome, summary, details)
-        VALUES (@id, @startedAt, @completedAt, @outcome, @summary, @details)
-      `);
-      for (const r of state.agentRuns) {
-        insertRun.run({
-          id: r.id, startedAt: r.startedAt, completedAt: r.completedAt ?? null,
-          outcome: r.outcome, summary: r.summary, details: JSON.stringify(r.details),
-        });
-      }
-
-      // Policy rules
-      db.prepare("DELETE FROM policy_rules").run();
-      const insertPolicyRule = db.prepare(`
-        INSERT INTO policy_rules (id, name, description, actionClasses, autonomyTiers, environmentLabels, deviceTypes, decision, priority, enabled, createdAt, updatedAt)
-        VALUES (@id, @name, @description, @actionClasses, @autonomyTiers, @environmentLabels, @deviceTypes, @decision, @priority, @enabled, @createdAt, @updatedAt)
-      `);
-      for (const rule of state.policyRules) {
-        insertPolicyRule.run({
-          id: rule.id, name: rule.name, description: rule.description,
-          actionClasses: JSON.stringify(rule.actionClasses ?? []),
-          autonomyTiers: JSON.stringify(rule.autonomyTiers ?? []),
-          environmentLabels: JSON.stringify(rule.environmentLabels ?? []),
-          deviceTypes: JSON.stringify(rule.deviceTypes ?? []),
-          decision: rule.decision, priority: rule.priority,
-          enabled: rule.enabled ? 1 : 0, createdAt: rule.createdAt, updatedAt: rule.updatedAt,
-        });
-      }
-
-      // Maintenance windows
-      db.prepare("DELETE FROM maintenance_windows").run();
-      const insertWindow = db.prepare(`
-        INSERT INTO maintenance_windows (id, name, deviceIds, cronStart, durationMinutes, enabled, createdAt)
-        VALUES (@id, @name, @deviceIds, @cronStart, @durationMinutes, @enabled, @createdAt)
-      `);
-      for (const w of state.maintenanceWindows) {
-        insertWindow.run({
-          id: w.id, name: w.name, deviceIds: JSON.stringify(w.deviceIds),
-          cronStart: w.cronStart, durationMinutes: w.durationMinutes,
-          enabled: w.enabled ? 1 : 0, createdAt: w.createdAt,
-        });
-      }
-
-      // Playbook runs
-      db.prepare("DELETE FROM playbook_runs").run();
-      const insertPlaybookRun = db.prepare(`
-        INSERT INTO playbook_runs (id, playbookId, family, name, deviceId, incidentId, actionClass, status, policyEvaluation, steps, verificationSteps, rollbackSteps, evidence, createdAt, startedAt, completedAt, approvedBy, approvedAt, deniedBy, deniedAt, denialReason, expiresAt, failureCount, updatedAt)
-        VALUES (@id, @playbookId, @family, @name, @deviceId, @incidentId, @actionClass, @status, @policyEvaluation, @steps, @verificationSteps, @rollbackSteps, @evidence, @createdAt, @startedAt, @completedAt, @approvedBy, @approvedAt, @deniedBy, @deniedAt, @denialReason, @expiresAt, @failureCount, @updatedAt)
-      `);
-      for (const pr of state.playbookRuns) {
-        insertPlaybookRun.run({
-          id: pr.id, playbookId: pr.playbookId, family: pr.family, name: pr.name,
-          deviceId: pr.deviceId, incidentId: pr.incidentId ?? null,
-          actionClass: pr.actionClass, status: pr.status,
-          policyEvaluation: JSON.stringify(pr.policyEvaluation),
-          steps: JSON.stringify(pr.steps),
-          verificationSteps: JSON.stringify(pr.verificationSteps),
-          rollbackSteps: JSON.stringify(pr.rollbackSteps),
-          evidence: JSON.stringify(pr.evidence),
-          createdAt: pr.createdAt, startedAt: pr.startedAt ?? null,
-          completedAt: pr.completedAt ?? null, approvedBy: pr.approvedBy ?? null,
-          approvedAt: pr.approvedAt ?? null, deniedBy: pr.deniedBy ?? null,
-          deniedAt: pr.deniedAt ?? null, denialReason: pr.denialReason ?? null,
-          expiresAt: pr.expiresAt ?? null, failureCount: pr.failureCount,
-          updatedAt: pr.updatedAt ?? pr.completedAt ?? pr.deniedAt ?? pr.approvedAt ?? pr.startedAt ?? pr.createdAt,
-        });
-      }
-
-      // Daily digests
-      db.prepare("DELETE FROM daily_digests").run();
-      const insertDigest = db.prepare(`
-        INSERT INTO daily_digests (id, generatedAt, periodStart, periodEnd, content)
-        VALUES (@id, @generatedAt, @periodStart, @periodEnd, @content)
-      `);
-      for (const d of state.dailyDigests) {
-        const { id, generatedAt, periodStart, periodEnd, ...content } = d;
-        insertDigest.run({
-          id, generatedAt, periodStart, periodEnd,
-          content: JSON.stringify(content),
-        });
-      }
-
-      // Local tools
-      db.prepare("DELETE FROM local_tool_approvals").run();
-      db.prepare("DELETE FROM local_tools").run();
-      const insertLocalTool = db.prepare(`
-        INSERT INTO local_tools (
-          id, manifestJson, enabled, status, healthStatus, installDir, binPathsJson, installedVersion,
-          lastInstalledAt, lastCheckedAt, lastRunAt, approvedAt, error, createdAt, updatedAt
-        )
-        VALUES (
-          @id, @manifestJson, @enabled, @status, @healthStatus, @installDir, @binPathsJson, @installedVersion,
-          @lastInstalledAt, @lastCheckedAt, @lastRunAt, @approvedAt, @error, @createdAt, @updatedAt
-        )
-      `);
-      for (const tool of state.localTools) {
-        insertLocalTool.run({
-          id: tool.id,
-          manifestJson: JSON.stringify(tool.manifest),
-          enabled: tool.enabled ? 1 : 0,
-          status: tool.status,
-          healthStatus: tool.healthStatus,
-          installDir: tool.installDir ?? null,
-          binPathsJson: JSON.stringify(tool.binPaths ?? {}),
-          installedVersion: tool.installedVersion ?? null,
-          lastInstalledAt: tool.lastInstalledAt ?? null,
-          lastCheckedAt: tool.lastCheckedAt ?? null,
-          lastRunAt: tool.lastRunAt ?? null,
-          approvedAt: tool.approvedAt ?? null,
-          error: tool.error ?? null,
-          createdAt: tool.createdAt,
-          updatedAt: tool.updatedAt,
-        });
-      }
-      const insertLocalToolApproval = db.prepare(`
-        INSERT INTO local_tool_approvals (
-          id, toolId, action, status, requestedBy, requestedAt, expiresAt, reason,
-          requestJson, approvedBy, approvedAt, deniedBy, deniedAt, denialReason, decisionJson
-        )
-        VALUES (
-          @id, @toolId, @action, @status, @requestedBy, @requestedAt, @expiresAt, @reason,
-          @requestJson, @approvedBy, @approvedAt, @deniedBy, @deniedAt, @denialReason, @decisionJson
-        )
-      `);
-      for (const approval of state.localToolApprovals) {
-        insertLocalToolApproval.run({
-          id: approval.id,
-          toolId: approval.toolId,
-          action: approval.action,
-          status: approval.status,
-          requestedBy: approval.requestedBy,
-          requestedAt: approval.requestedAt,
-          expiresAt: approval.expiresAt ?? null,
-          reason: approval.reason,
-          requestJson: JSON.stringify(approval.requestJson ?? {}),
-          approvedBy: approval.approvedBy ?? null,
-          approvedAt: approval.approvedAt ?? null,
-          deniedBy: approval.deniedBy ?? null,
-          deniedAt: approval.deniedAt ?? null,
-          denialReason: approval.denialReason ?? null,
-          decisionJson: JSON.stringify(approval.decisionJson ?? {}),
-        });
-      }
-
-      // Protocol sessions
-      db.prepare("DELETE FROM protocol_session_messages").run();
-      db.prepare("DELETE FROM protocol_session_leases").run();
-      db.prepare("DELETE FROM protocol_sessions").run();
-      const insertProtocolSession = db.prepare(`
-        INSERT INTO protocol_sessions (
-          id, deviceId, protocol, adapterId, desiredState, status, arbitrationMode, singleConnectionHint,
-          keepaliveAllowed, summary, configJson, activeLeaseId, lastConnectedAt, lastDisconnectedAt,
-          lastMessageAt, lastError, createdAt, updatedAt
-        )
-        VALUES (
-          @id, @deviceId, @protocol, @adapterId, @desiredState, @status, @arbitrationMode, @singleConnectionHint,
-          @keepaliveAllowed, @summary, @configJson, @activeLeaseId, @lastConnectedAt, @lastDisconnectedAt,
-          @lastMessageAt, @lastError, @createdAt, @updatedAt
-        )
-      `);
-      for (const session of state.protocolSessions) {
-        insertProtocolSession.run({
-          id: session.id,
-          deviceId: session.deviceId,
-          protocol: session.protocol,
-          adapterId: session.adapterId ?? null,
-          desiredState: session.desiredState,
-          status: session.status,
-          arbitrationMode: session.arbitrationMode,
-          singleConnectionHint: session.singleConnectionHint ? 1 : 0,
-          keepaliveAllowed: session.keepaliveAllowed ? 1 : 0,
-          summary: session.summary ?? null,
-          configJson: JSON.stringify(session.configJson ?? {}),
-          activeLeaseId: session.activeLeaseId ?? null,
-          lastConnectedAt: session.lastConnectedAt ?? null,
-          lastDisconnectedAt: session.lastDisconnectedAt ?? null,
-          lastMessageAt: session.lastMessageAt ?? null,
-          lastError: session.lastError ?? null,
-          createdAt: session.createdAt,
-          updatedAt: session.updatedAt,
-        });
-      }
-      const insertProtocolSessionLease = db.prepare(`
-        INSERT INTO protocol_session_leases (
-          id, sessionId, holder, purpose, mode, status, exclusive, requestedAt, grantedAt,
-          releasedAt, expiresAt, metadataJson
-        )
-        VALUES (
-          @id, @sessionId, @holder, @purpose, @mode, @status, @exclusive, @requestedAt, @grantedAt,
-          @releasedAt, @expiresAt, @metadataJson
-        )
-      `);
-      for (const lease of state.protocolSessionLeases) {
-        insertProtocolSessionLease.run({
-          id: lease.id,
-          sessionId: lease.sessionId,
-          holder: lease.holder,
-          purpose: lease.purpose,
-          mode: lease.mode,
-          status: lease.status,
-          exclusive: lease.exclusive ? 1 : 0,
-          requestedAt: lease.requestedAt,
-          grantedAt: lease.grantedAt ?? null,
-          releasedAt: lease.releasedAt ?? null,
-          expiresAt: lease.expiresAt,
-          metadataJson: JSON.stringify(lease.metadataJson ?? {}),
-        });
-      }
-      });
-
-      writeTx();
-    });
+      // Retain playbook history. Dispatch independently rejects missing targets.
+      this.writeIncidents(db, next.incidents);
+      this.writeRecommendations(db, next.recommendations);
+    }).immediate());
   }
 
   async addAction(log: Omit<ActionLog, "id" | "at">): Promise<void> {
-    this.withAuditDbRecovery("StateStore.addAction", (auditDb) => {
-      const entry: ActionLog = {
-        id: randomUUID(),
-        at: new Date().toISOString(),
-        ...log,
-      };
+    this.writeAction({ ...log, id: randomUUID(), at: new Date().toISOString() });
+  }
 
+  recordInventoryChange(actor: string, siteId: string, deviceId: string, addressId: string, remove: boolean) {
+    this.writeAction({
+      id: randomUUID(), at: new Date().toISOString(), actor: "user", kind: "config",
+      message: remove ? "Removed inventory address" : "Attached inventory address",
+      context: { actor, siteId, deviceId, addressId },
+    });
+  }
+
+  revokeSiteGrant(siteId: string, grantId: string, actor: string): boolean {
+    const db = getDb();
+    return db.transaction(() => {
+      const at = new Date().toISOString();
+      const result = db.prepare(`
+        UPDATE site_grants SET revokedAt = ?, revokedBy = ?
+        WHERE id = ? AND siteId = ? AND revokedAt IS NULL
+      `).run(at, actor, grantId, siteId);
+      if (!result.changes) {
+        return Boolean(db.prepare("SELECT 1 FROM pending_site_revocations WHERE siteId = ? AND grantId = ?").get(siteId, grantId));
+      }
+      db.prepare("INSERT INTO pending_site_revocations(eventId, grantId, siteId, revokedAt, revokedBy) VALUES (?, ?, ?, ?, ?)")
+        .run(randomUUID(), grantId, siteId, at, actor);
+      return true;
+    }).immediate();
+  }
+
+  flushSiteRevocations(grantId?: string): boolean {
+    const db = getDb();
+    const pending = db.prepare(`
+      SELECT eventId, grantId, siteId, revokedAt, revokedBy FROM pending_site_revocations
+      WHERE (? IS NULL OR grantId = ?) ORDER BY revokedAt, eventId LIMIT 32
+    `).all(grantId ?? null, grantId ?? null) as Array<{
+      eventId: string; grantId: string; siteId: string; revokedAt: string; revokedBy: string;
+    }>;
+    for (const item of pending) {
+      try {
+        this.writeAction({
+          id: item.eventId, at: item.revokedAt,
+          actor: "user", kind: "config", message: "Revoked site access", context: item,
+        });
+        db.prepare("DELETE FROM pending_site_revocations WHERE eventId = ?").run(item.eventId);
+      } catch {
+        console.error(JSON.stringify({ event: "site_revocation_audit_pending" }));
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private writeAction(raw: ActionLog): void {
+    const entry = { ...raw, message: maskSecrets(raw.message), context: auditContext(raw.context) };
+    this.withAuditDbRecovery("StateStore.addAction", (auditDb) => {
       const tx = auditDb.transaction(() => {
         auditDb.prepare(`
           INSERT INTO audit_events (id, at, actor, kind, message, context, idempotencyKey, createdAt)
           VALUES (@id, @at, @actor, @kind, @message, @context, @idempotencyKey, @createdAt)
+          ON CONFLICT(id) DO NOTHING
         `).run({
           id: entry.id, at: entry.at, actor: entry.actor, kind: entry.kind,
           message: entry.message,
@@ -2349,25 +2016,32 @@ class StateStore {
           updatedAt: entry.at,
         });
 
-        // Keep max 20k rows (delete oldest beyond limit)
+        // Limit by insertion order. Delayed events keep their original event
+        // time and must survive the very transaction that acknowledges them.
         auditDb.prepare(`
-          DELETE FROM audit_events WHERE id NOT IN (
-            SELECT id FROM audit_events ORDER BY at DESC LIMIT 20000
+          DELETE FROM audit_events WHERE rowid <= (
+            SELECT rowid FROM audit_events ORDER BY rowid DESC LIMIT 1 OFFSET 20000
           )
         `).run();
+        const receipt = auditDb.prepare(`
+          SELECT 1 FROM audit_events
+          WHERE id=? AND at=? AND actor=? AND kind=? AND message=? AND context=?
+        `).get(entry.id, entry.at, entry.actor, entry.kind, entry.message, JSON.stringify(entry.context));
+        if (!receipt) throw Error("Audit receipt mismatch");
       });
 
       tx();
     });
   }
 
-  async upsertDevice(device: Device): Promise<Device> {
-    this.withDbRecovery("StateStore.upsertDevice", (db) => {
-      db.prepare(`
-        INSERT INTO devices (id, siteId, name, ip, secondaryIps, mac, hostname, vendor, os, role, type, status, autonomyTier, tags, protocols, services, firstSeenAt, lastSeenAt, lastChangedAt, metadata)
-        VALUES (@id, @siteId, @name, @ip, @secondaryIps, @mac, @hostname, @vendor, @os, @role, @type, @status, @autonomyTier, @tags, @protocols, @services, @firstSeenAt, @lastSeenAt, @lastChangedAt, @metadata)
+  async upsertDevice(device: Device, policy: Pick<Partial<Device>, "autonomyTier" | "environmentLabel"> = {}): Promise<Device> {
+    // Background observations may carry stale policy. Only explicit administrative
+    // changes can update these fields on an existing device.
+    return this.withDbRecovery("StateStore.upsertDevice", (db) => {
+      const saved = db.prepare(`
+        INSERT INTO devices (id, siteId, name, ip, secondaryIps, mac, hostname, vendor, os, role, type, status, autonomyTier, environmentLabel, tags, protocols, services, firstSeenAt, lastSeenAt, lastChangedAt, metadata)
+        VALUES (@id, @siteId, @name, @ip, @secondaryIps, @mac, @hostname, @vendor, @os, @role, @type, @status, @autonomyTier, @environmentLabel, @tags, @protocols, @services, @firstSeenAt, @lastSeenAt, @lastChangedAt, @metadata)
         ON CONFLICT(id) DO UPDATE SET
-          siteId = excluded.siteId,
           name = excluded.name,
           ip = excluded.ip,
           secondaryIps = excluded.secondaryIps,
@@ -2378,7 +2052,8 @@ class StateStore {
           role = excluded.role,
           type = excluded.type,
           status = excluded.status,
-          autonomyTier = excluded.autonomyTier,
+          autonomyTier = COALESCE(@newTier, devices.autonomyTier),
+          environmentLabel = COALESCE(@newEnvironment, devices.environmentLabel),
           tags = excluded.tags,
           protocols = excluded.protocols,
           services = excluded.services,
@@ -2386,45 +2061,47 @@ class StateStore {
           lastSeenAt = excluded.lastSeenAt,
           lastChangedAt = excluded.lastChangedAt,
           metadata = excluded.metadata
-      `).run({
+        WHERE devices.siteId = excluded.siteId
+        RETURNING *
+      `).get({
+        newTier: policy.autonomyTier ?? null, newEnvironment: policy.environmentLabel ?? null,
+        environmentLabel: policy.environmentLabel ?? device.environmentLabel ?? "prod",
         id: device.id, siteId: device.siteId ?? "site.local.default", name: device.name, ip: device.ip,
         secondaryIps: JSON.stringify(device.secondaryIps ?? []),
         mac: device.mac ?? null, hostname: device.hostname ?? null,
         vendor: device.vendor ?? null, os: device.os ?? null, role: device.role ?? null,
-        type: device.type, status: device.status, autonomyTier: device.autonomyTier,
+        type: device.type, status: device.status, autonomyTier: policy.autonomyTier ?? device.autonomyTier,
         tags: JSON.stringify(device.tags), protocols: JSON.stringify(device.protocols),
         services: JSON.stringify(device.services), firstSeenAt: device.firstSeenAt,
         lastSeenAt: device.lastSeenAt, lastChangedAt: device.lastChangedAt,
         metadata: JSON.stringify(device.metadata),
       });
+      if (!saved) throw Error("Cannot update a device assigned to a different site");
+      return deviceFromRow(saved as Record<string, unknown>);
     });
-
-    return device;
   }
 
   async setIncidents(incidents: Incident[]): Promise<void> {
-    this.withDbRecovery("StateStore.setIncidents", (db) => {
-      const tx = db.transaction(() => {
-        db.prepare("DELETE FROM incidents").run();
-        const insert = db.prepare(`
-          INSERT INTO incidents (id, title, summary, severity, deviceIds, status, detectedAt, updatedAt, timeline, diagnosis, remediationPlan, autoRemediated, metadata)
-          VALUES (@id, @title, @summary, @severity, @deviceIds, @status, @detectedAt, @updatedAt, @timeline, @diagnosis, @remediationPlan, @autoRemediated, @metadata)
-        `);
-        for (const inc of incidents) {
-          insert.run({
-            id: inc.id, title: inc.title, summary: inc.summary, severity: inc.severity,
-            deviceIds: JSON.stringify(inc.deviceIds), status: inc.status,
-            detectedAt: inc.detectedAt, updatedAt: inc.updatedAt,
-            timeline: JSON.stringify(inc.timeline), diagnosis: inc.diagnosis ?? null,
-            remediationPlan: inc.remediationPlan ?? null,
-            autoRemediated: inc.autoRemediated ? 1 : 0,
-            metadata: JSON.stringify(inc.metadata),
-          });
-        }
-      });
+    this.withDbRecovery("StateStore.setIncidents", db => db.transaction(() => this.writeIncidents(db, incidents)).immediate());
+  }
 
-      tx();
-    });
+  private writeIncidents(db: Database.Database, incidents: Incident[]): void {
+    db.prepare("DELETE FROM incidents").run();
+    const insert = db.prepare(`
+      INSERT INTO incidents (id, title, summary, severity, deviceIds, status, detectedAt, updatedAt, timeline, diagnosis, remediationPlan, autoRemediated, metadata)
+      VALUES (@id, @title, @summary, @severity, @deviceIds, @status, @detectedAt, @updatedAt, @timeline, @diagnosis, @remediationPlan, @autoRemediated, @metadata)
+    `);
+    for (const inc of incidents) {
+      insert.run({
+        id: inc.id, title: inc.title, summary: inc.summary, severity: inc.severity,
+        deviceIds: JSON.stringify(inc.deviceIds), status: inc.status,
+        detectedAt: inc.detectedAt, updatedAt: inc.updatedAt,
+        timeline: JSON.stringify(inc.timeline), diagnosis: inc.diagnosis ?? null,
+        remediationPlan: inc.remediationPlan ?? null,
+        autoRemediated: inc.autoRemediated ? 1 : 0,
+        metadata: JSON.stringify(inc.metadata),
+      });
+    }
   }
 
   getIncidents(): Incident[] {
@@ -2434,24 +2111,22 @@ class StateStore {
   }
 
   async setRecommendations(recommendations: Recommendation[]): Promise<void> {
-    this.withDbRecovery("StateStore.setRecommendations", (db) => {
-      const tx = db.transaction(() => {
-        db.prepare("DELETE FROM recommendations").run();
-        const insert = db.prepare(`
-          INSERT INTO recommendations (id, title, rationale, impact, priority, relatedDeviceIds, createdAt, updatedAt, dismissed)
-          VALUES (@id, @title, @rationale, @impact, @priority, @relatedDeviceIds, @createdAt, @updatedAt, @dismissed)
-        `);
-        for (const r of recommendations) {
-          insert.run({
-            id: r.id, title: r.title, rationale: r.rationale, impact: r.impact,
-            priority: r.priority, relatedDeviceIds: JSON.stringify(r.relatedDeviceIds),
-            createdAt: r.createdAt, updatedAt: r.updatedAt, dismissed: r.dismissed ? 1 : 0,
-          });
-        }
-      });
+    this.withDbRecovery("StateStore.setRecommendations", db => db.transaction(() => this.writeRecommendations(db, recommendations)).immediate());
+  }
 
-      tx();
-    });
+  private writeRecommendations(db: Database.Database, recommendations: Recommendation[]): void {
+    db.prepare("DELETE FROM recommendations").run();
+    const insert = db.prepare(`
+      INSERT INTO recommendations (id, title, rationale, impact, priority, relatedDeviceIds, createdAt, updatedAt, dismissed)
+      VALUES (@id, @title, @rationale, @impact, @priority, @relatedDeviceIds, @createdAt, @updatedAt, @dismissed)
+    `);
+    for (const r of recommendations) {
+      insert.run({
+        id: r.id, title: r.title, rationale: r.rationale, impact: r.impact,
+        priority: r.priority, relatedDeviceIds: JSON.stringify(r.relatedDeviceIds),
+        createdAt: r.createdAt, updatedAt: r.updatedAt, dismissed: r.dismissed ? 1 : 0,
+      });
+    }
   }
 
   getRecommendations(): Recommendation[] {
@@ -2619,19 +2294,22 @@ class StateStore {
   }
 
   async setProviderConfig(config: ProviderConfig): Promise<void> {
-    this.withDbRecovery("StateStore.setProviderConfig", (db) => {
-      db.prepare(`
-        INSERT OR REPLACE INTO provider_configs (provider, enabled, model, oauthTokenSecret, oauthAuthUrl, oauthTokenUrl, oauthScopes, baseUrl, extraHeaders, updatedAt)
-        VALUES (@provider, @enabled, @model, @oauthTokenSecret, @oauthAuthUrl, @oauthTokenUrl, @oauthScopes, @baseUrl, @extraHeaders, @updatedAt)
-      `).run({
-        provider: config.provider, enabled: config.enabled ? 1 : 0, model: config.model,
-        oauthTokenSecret: config.oauthTokenSecret ?? null,
-        oauthAuthUrl: config.oauthAuthUrl ?? null, oauthTokenUrl: config.oauthTokenUrl ?? null,
-        oauthScopes: config.oauthScopes ? JSON.stringify(config.oauthScopes) : null,
-        baseUrl: config.baseUrl ?? null,
-        extraHeaders: config.extraHeaders ? JSON.stringify(config.extraHeaders) : null,
-        updatedAt: config.updatedAt ?? new Date().toISOString(),
-      });
+    this.withDbRecovery("StateStore.setProviderConfig", db => db.transaction(() => this.writeProviderConfig(db, config)).immediate());
+  }
+
+  private writeProviderConfig(db: Database.Database, config: ProviderConfig): void {
+    db.prepare(`
+      INSERT OR REPLACE INTO provider_configs (provider, enabled, model, oauthTokenSecret, oauthAuthUrl, oauthTokenUrl, oauthScopes, baseUrl, extraHeaders, temperatureMode, apiStyle, requestProfile, updatedAt)
+      VALUES (@provider, @enabled, @model, @oauthTokenSecret, @oauthAuthUrl, @oauthTokenUrl, @oauthScopes, @baseUrl, @extraHeaders, @temperatureMode, @apiStyle, @requestProfile, @updatedAt)
+    `).run({
+      provider: config.provider, enabled: config.enabled ? 1 : 0, model: config.model,
+      oauthTokenSecret: config.oauthTokenSecret ?? null,
+      oauthAuthUrl: config.oauthAuthUrl ?? null, oauthTokenUrl: config.oauthTokenUrl ?? null,
+      oauthScopes: config.oauthScopes ? JSON.stringify(config.oauthScopes) : null,
+      baseUrl: config.baseUrl ?? null,
+      temperatureMode: config.temperatureMode ?? null, apiStyle: config.apiStyle ?? null, requestProfile: config.requestProfile ? JSON.stringify(config.requestProfile) : null,
+      extraHeaders: config.extraHeaders ? JSON.stringify(config.extraHeaders) : null,
+      updatedAt: config.updatedAt ?? new Date().toISOString(),
     });
   }
 
@@ -2980,13 +2658,10 @@ class StateStore {
           WHERE name = ?
           LIMIT 1
         `).get(name) as Record<string, unknown> | undefined;
-          const existing = row ? runtimeLeaseFromRow(row) : null;
-          const nowMs = Date.now();
-          const existingPidRaw = Number(existing?.metadataJson.pid);
-        const existingHolderAlive = !Number.isFinite(existingPidRaw) || processExists(existingPidRaw);
-        const expired = !existing || Number.isNaN(Date.parse(existing.expiresAt))
-          || Date.parse(existing.expiresAt) <= nowMs
-          || !existingHolderAlive;
+        const existing = row ? runtimeLeaseFromRow(row) : null;
+        const nowMs = Date.now();
+        // Local PIDs cannot establish liveness in a different container.
+        const expired = !existing || !(Date.parse(existing.expiresAt) > nowMs);
 
         if (!existing || existing.holder === holder || expired) {
           const updatedAt = new Date(nowMs).toISOString();
@@ -3015,7 +2690,7 @@ class StateStore {
         lease = existing;
       });
 
-      tx();
+      tx.immediate();
       return { acquired, lease };
     });
   }
@@ -3042,10 +2717,10 @@ class StateStore {
   }
 
   getControlPlaneHealth(): ControlPlaneHealth {
-    this.cleanupExpiredRuntimeLeases();
-    const leases = this.getRuntimeLeases();
+    const now = Date.now();
+    const leases = this.getRuntimeLeases().filter(lease => Date.parse(lease.expiresAt) > now);
     const longRunningThresholdMs = 5 * 60_000;
-    const longRunningCutoffIso = new Date(Date.now() - longRunningThresholdMs).toISOString();
+    const longRunningCutoffIso = new Date(now - longRunningThresholdMs).toISOString();
     const queueSnapshot = this.withAuditDbRecovery("StateStore.getControlPlaneHealth.queue", (auditDb) => {
       const rows = auditDb.prepare(`
         SELECT
@@ -3055,13 +2730,14 @@ class StateStore {
           MIN(CASE WHEN status = 'pending' THEN runAfter END) AS oldestPendingRunAfter,
           MIN(CASE WHEN status = 'processing' THEN updatedAt END) AS oldestProcessingUpdatedAt,
           MAX(updatedAt) AS newestUpdatedAt,
+          SUM(CASE WHEN status = 'pending' AND runAfter <= ? THEN 1 ELSE 0 END) AS overduePending,
           SUM(CASE WHEN status = 'processing' AND updatedAt <= ? THEN 1 ELSE 0 END) AS longRunningProcessing
         FROM durable_jobs
         WHERE kind <> 'action_log'
           AND status IN ('pending', 'processing')
         GROUP BY kind
         ORDER BY kind ASC
-      `).all(longRunningCutoffIso) as Array<Record<string, unknown>>;
+      `).all(longRunningCutoffIso, longRunningCutoffIso) as Array<Record<string, unknown>>;
 
       const queue = rows.map((row) => {
         const lane: ControlPlaneQueueLane = {
@@ -3084,6 +2760,7 @@ class StateStore {
 
       return {
         queue,
+        overduePending: rows.reduce((total, row) => total + Number(row.overduePending ?? 0), 0),
         longRunningProcessing: rows.reduce(
           (total, row) => total + Number(row.longRunningProcessing ?? 0),
           0,
@@ -3095,6 +2772,11 @@ class StateStore {
     const summary = {
       pending: queue.reduce((total, lane) => total + lane.pending, 0),
       processing: queue.reduce((total, lane) => total + lane.processing, 0),
+      overduePending: queueSnapshot.overduePending,
+      oldestPendingDelayMs: queue.reduce((delay, lane) => {
+        const due = Date.parse(lane.oldestPendingRunAfter ?? "");
+        return Number.isFinite(due) ? Math.max(delay, now - due) : delay;
+      }, 0),
       longRunningProcessing: queueSnapshot.longRunningProcessing,
     };
 
@@ -3120,11 +2802,43 @@ class StateStore {
     return this.withDbRecovery("StateStore.getAuthSettings", (db) => this.readAuthSettings(db, asOf));
   }
 
+  private readTokenRecord(db: Database.Database, includeExpired = false) {
+    const row = db.prepare(`
+      SELECT h.value AS hash, r.value AS role, i.value AS id
+      FROM metadata h JOIN metadata r ON r.key = 'auth.apiTokenRole'
+      JOIN metadata i ON i.key = 'auth.apiTokenId'
+      WHERE h.key = 'auth.apiTokenHash'
+    `).get() as { hash: string; role: AuthSettings["apiTokenRole"]; id: string } | undefined;
+    if (!row?.id || !/^[a-f0-9]{64}$/.test(row.hash)
+      || !["Owner", "Admin", "Operator", "Auditor", "ReadOnly"].includes(row.role)) return null;
+    // Keep the deadline with the identity so a missing metadata key cannot extend a grant.
+    const [id, deadline, extra] = row.id.split("|");
+    if (!id || extra !== undefined) return null;
+    if (deadline !== undefined) {
+      const ms = Date.parse(deadline);
+      if (!Number.isFinite(ms) || new Date(ms).toISOString() !== deadline
+        || (!includeExpired && ms <= Date.now())) return null;
+    }
+    return { ...row, id, expiresAt: deadline };
+  }
+
+  getApiTokenRecord() {
+    return this.withDbRecovery("StateStore.getApiTokenRecord", db => this.readTokenRecord(db));
+  }
+
   getApiTokenHash(): string | null {
     return this.withDbRecovery("StateStore.getApiTokenHash", (db) => {
       const row = db.prepare("SELECT value FROM metadata WHERE key = 'auth.apiTokenHash'").get() as { value: string } | undefined;
       return row?.value ?? null;
     });
+  }
+
+  backupPolicy(asOf?: string) {
+    return this.getLatestSettingsHistoryEntry(getDb(), "backups", asOf);
+  }
+
+  recordBackupPolicy(payload: Record<string, unknown>) {
+    return this.appendSettingsHistory(getDb(), "backups", payload);
   }
 
   getSettingsHistory(
@@ -3162,6 +2876,13 @@ class StateStore {
         put.run("runtime.llmDiscoveryLimit", String(normalized.llmDiscoveryLimit));
         put.run("runtime.incrementalFingerprintTargets", String(normalized.incrementalFingerprintTargets));
         put.run("runtime.deepFingerprintTargets", String(normalized.deepFingerprintTargets));
+        put.run("runtime.chatImageRetentionDays", String(normalized.chatImageRetentionDays));
+        put.run("runtime.workerLogLevel", normalized.workerLogLevel ?? "warn");
+        put.run("runtime.startWorkersOnBoot", String(normalized.startWorkersOnBoot));
+        put.run("runtime.discoveryAllow", JSON.stringify(normalized.discoveryAllow));
+        put.run("runtime.discoveryExclude", JSON.stringify(normalized.discoveryExclude));
+        put.run("runtime.discoveryInterfaces", JSON.stringify(normalized.discoveryInterfaces));
+        put.run("runtime.discoveryEnabled", String(normalized.discoveryEnabled));
         put.run("runtime.enableMdnsDiscovery", String(normalized.enableMdnsDiscovery));
         put.run("runtime.enableSsdpDiscovery", String(normalized.enableSsdpDiscovery));
         put.run("runtime.enableSnmpProbe", String(normalized.enableSnmpProbe));
@@ -3216,7 +2937,7 @@ class StateStore {
         this.appendSettingsHistory(
           db,
           "runtime",
-          normalized as unknown as Record<string, unknown>,
+          { ...normalized, captureOptInVersion: 1 },
           options?.actor ?? "user",
           options?.effectiveFrom,
         );
@@ -3239,6 +2960,7 @@ class StateStore {
         put.run("system.digestHourLocal", String(normalized.digestHourLocal));
         put.run("system.digestMinuteLocal", String(normalized.digestMinuteLocal));
         put.run("system.upgradeChannel", normalized.upgradeChannel);
+        put.run("system.viewerProxyPath", String(normalized.viewerProxyPath));
         this.appendSettingsHistory(
           db,
           "system",
@@ -3253,31 +2975,47 @@ class StateStore {
 
   setApiTokenHash(
     hash: string | null,
-    options?: { actor?: SettingsHistoryEntry["actor"]; effectiveFrom?: string },
+    options?: { actor?: SettingsHistoryEntry["actor"]; role?: AuthSettings["apiTokenRole"]; serviceId?: string; expiresAt?: string },
   ): void {
     this.withDbRecovery("StateStore.setApiTokenHash", (db) => {
       const write = db.transaction(() => {
+        if (options?.serviceId && options.serviceId !== this.readTokenRecord(db)?.id) {
+          throw new TokenConflict("This token has already been replaced");
+        }
+        const role = hash ? options?.role ?? "ReadOnly" : "ReadOnly";
+        const expiresAt = hash ? options?.expiresAt : undefined;
+        if (expiresAt !== undefined && !(Date.parse(expiresAt) > Date.now())) {
+          throw new TokenConflict("Choose a future expiration");
+        }
+        if ((!hash || role !== "Owner" || expiresAt !== undefined) && (this.readAuthSettings(db).mode === "token"
+          || !db.prepare("SELECT 1 FROM auth_users WHERE role = 'Owner' AND disabled = 0").get())) {
+          throw new TokenConflict("An active Owner account and session access are required");
+        }
         if (hash) {
+          if (db.prepare("SELECT 1 FROM metadata WHERE key = 'auth.apiTokenHash' AND value = ?").get(hash)) throw new TokenConflict("Use a new token when rotating");
+          const put = db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)");
+          put.run("auth.apiTokenRole", role);
+          put.run("auth.apiTokenId", expiresAt ? randomUUID() + "|" + new Date(expiresAt).toISOString() : randomUUID());
           db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.apiTokenHash', ?)").run(hash);
           db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.apiTokenEnabled', 'true')").run();
         } else {
-          db.prepare("DELETE FROM metadata WHERE key = 'auth.apiTokenHash'").run();
+          db.prepare("DELETE FROM metadata WHERE key IN ('auth.apiTokenHash','auth.apiTokenRole','auth.apiTokenId')").run();
           db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('auth.apiTokenEnabled', 'false')").run();
         }
         const current = this.readAuthSettings(db);
         const authSettings: AuthSettings = {
           ...current,
           apiTokenEnabled: Boolean(hash),
+          apiTokenRole: role,
         };
         this.appendSettingsHistory(
           db,
           "auth",
           authSettings as unknown as Record<string, unknown>,
           options?.actor ?? "user",
-          options?.effectiveFrom,
         );
       });
-      write();
+      write.immediate();
     });
   }
 
@@ -3288,6 +3026,17 @@ class StateStore {
     this.withDbRecovery("StateStore.setAuthSettings", (db) => {
       const write = db.transaction(() => {
         const normalized = this.coerceAuthSettings(settings);
+        const active = this.readTokenRecord(db);
+        normalized.apiTokenEnabled = Boolean(active);
+        normalized.apiTokenRole = active?.role ?? "ReadOnly";
+        normalized.apiTokenExpiresAt = this.readTokenRecord(db, true)?.expiresAt;
+        if (normalized.mode === "token" && (active?.role !== "Owner" || active.expiresAt)) {
+          throw new TokenConflict("Token-only mode requires a non-expiring Owner token");
+        }
+        if (normalized.mode === "session" && !db.prepare("SELECT 1 FROM auth_users WHERE role = 'Owner' AND disabled = 0").get()) {
+          throw new Error("Session-only mode requires an active Owner");
+        }
+        if (normalized.mode === "token") db.prepare("DELETE FROM auth_sessions").run();
         const put = db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)");
         put.run("auth.apiTokenEnabled", String(normalized.apiTokenEnabled));
         put.run("auth.mode", normalized.mode);
@@ -3491,10 +3240,10 @@ class StateStore {
     });
   }
 
-  enqueueDurableJob(kind: string, payload: Record<string, unknown>, idempotencyKey: string, runAfter?: string): void {
-    this.withAuditDbRecovery("StateStore.enqueueDurableJob", (auditDb) => {
+  enqueueDurableJob(kind: string, payload: Record<string, unknown>, idempotencyKey: string, runAfter?: string): boolean {
+    return this.withAuditDbRecovery("StateStore.enqueueDurableJob", (auditDb) => {
       const now = new Date().toISOString();
-      auditDb.prepare(`
+      return auditDb.prepare(`
         INSERT OR IGNORE INTO durable_jobs (id, kind, payload, status, attempts, idempotencyKey, runAfter, createdAt, updatedAt, lastError)
         VALUES (@id, @kind, @payload, 'pending', 0, @idempotencyKey, @runAfter, @createdAt, @updatedAt, NULL)
       `).run({
@@ -3505,7 +3254,7 @@ class StateStore {
         runAfter: runAfter ?? now,
         createdAt: now,
         updatedAt: now,
-      });
+      }).changes === 1;
     });
   }
 
@@ -3539,22 +3288,20 @@ class StateStore {
           LIMIT ?
         `).all(now, Math.max(1, Math.min(500, limit))) as Array<Record<string, unknown>>;
 
-      const tx = auditDb.transaction((jobIds: string[]) => {
-        for (const id of jobIds) {
-          auditDb.prepare(`
-            UPDATE durable_jobs
-            SET status = 'processing', attempts = attempts + 1, updatedAt = ?
-            WHERE id = ?
-          `).run(now, id);
-        }
-      });
-      tx(rows.map((row) => String(row.id)));
+      const claimed = auditDb.transaction(() => {
+        const take = auditDb.prepare(`
+          UPDATE durable_jobs
+          SET status = 'processing', attempts = attempts + 1, updatedAt = ?
+          WHERE id = ? AND status = 'pending' AND attempts = ? AND runAfter <= ?
+        `);
+        return rows.filter(row => take.run(now, row.id, row.attempts, now).changes === 1);
+      }).immediate();
 
-      return rows.map((row) => ({
+      return claimed.map((row) => ({
         id: String(row.id),
         kind: String(row.kind),
         payload: JSON.parse(String(row.payload ?? "{}")) as Record<string, unknown>,
-        attempts: Number(row.attempts ?? 0),
+        attempts: Number(row.attempts) + 1,
         idempotencyKey: row.idempotencyKey ? String(row.idempotencyKey) : undefined,
       }));
     });
@@ -3606,40 +3353,39 @@ class StateStore {
     });
   }
 
-  completeDurableJob(id: string, options?: { clearIdempotencyKey?: boolean }): void {
-    this.withAuditDbRecovery("StateStore.completeDurableJob", (auditDb) => {
-      const completedAt = new Date().toISOString();
-      if (options?.clearIdempotencyKey) {
-        auditDb.prepare(`
-          UPDATE durable_jobs
-          SET status = 'completed', updatedAt = ?, idempotencyKey = NULL
-          WHERE id = ?
-        `).run(completedAt, id);
-        return;
-      }
-
-      auditDb.prepare(`
-        UPDATE durable_jobs
-        SET status = 'completed', updatedAt = ?
-        WHERE id = ?
-      `).run(completedAt, id);
-    });
-    this.maybePruneCompletedDurableJobs();
+  // attempts increments on each claim and survives requeue. A worker that has
+  // lost its claim cannot acknowledge, reschedule or clear a successor's key.
+  ownsDurableJob(claim: { id: string; attempts: number }): boolean {
+    return this.withAuditDbRecovery("StateStore.ownsDurableJob", db => Boolean(db.prepare(`
+      SELECT 1 FROM durable_jobs WHERE id = ? AND status = 'processing' AND attempts = ?
+    `).get(claim.id, claim.attempts)));
   }
 
-  failDurableJob(id: string, errorMessage: string, retryAfterMs = 60_000): void {
-    this.withAuditDbRecovery("StateStore.failDurableJob", (auditDb) => {
+  completeDurableJob(claim: { id: string; attempts: number }, options?: { clearIdempotencyKey?: boolean }): boolean {
+    const completed = this.withAuditDbRecovery("StateStore.completeDurableJob", db => db.prepare(`
+      UPDATE durable_jobs
+      SET status = 'completed', updatedAt = ?, lastError = NULL,
+          idempotencyKey = CASE WHEN ? THEN NULL ELSE idempotencyKey END
+      WHERE id = ? AND status = 'processing' AND attempts = ?
+    `).run(new Date().toISOString(), options?.clearIdempotencyKey ? 1 : 0, claim.id, claim.attempts).changes === 1);
+    if (completed) this.maybePruneCompletedDurableJobs();
+    return completed;
+  }
+
+  failDurableJob(claim: { id: string; attempts: number }, errorMessage: string, retryAfterMs = 60_000): boolean {
+    return this.withAuditDbRecovery("StateStore.failDurableJob", (auditDb) => {
       const now = Date.now();
-      auditDb.prepare(`
+      return auditDb.prepare(`
         UPDATE durable_jobs
         SET status = 'pending', lastError = ?, runAfter = ?, updatedAt = ?
-        WHERE id = ?
+        WHERE id = ? AND status = 'processing' AND attempts = ?
       `).run(
         errorMessage,
         new Date(now + Math.max(1_000, retryAfterMs)).toISOString(),
         new Date(now).toISOString(),
-        id,
-      );
+        claim.id,
+        claim.attempts,
+      ).changes === 1;
     });
   }
 
@@ -3800,6 +3546,27 @@ class StateStore {
       const row = db.prepare("SELECT * FROM playbook_runs WHERE id = ?").get(id) as Record<string, unknown> | undefined;
       return row ? playbookRunFromRow(row) : undefined;
     });
+  }
+
+  transitionPlaybookExecution(previous: PlaybookRun, next: PlaybookRun): boolean {
+    return this.withDbRecovery("StateStore.transitionPlaybookExecution", db => db.transaction(() => {
+      const current = this.getPlaybookRunById(previous.id);
+      if (!current || current.id !== next.id || current.deviceId !== next.deviceId
+        || JSON.stringify(current) !== JSON.stringify(previous)) return false;
+      this.upsertPlaybookRun(next);
+      return true;
+    }).immediate());
+  }
+
+  transitionPendingApproval(previous: PlaybookRun, next: PlaybookRun): boolean {
+    return this.withDbRecovery("StateStore.transitionPendingApproval", db => db.transaction(() => {
+      const current = this.getPlaybookRunById(previous.id);
+      if (!current || current.status !== "pending_approval" || next.id !== previous.id
+        || JSON.stringify(current) !== JSON.stringify(previous)) return false;
+      if (next.status === "approved" && (!current.expiresAt || !(Date.parse(current.expiresAt) > Date.now()))) return false;
+      this.upsertPlaybookRun(next);
+      return true;
+    }).immediate());
   }
 
   upsertPlaybookRun(run: PlaybookRun): void {
@@ -3999,8 +3766,9 @@ class StateStore {
 
   upsertProtocolSession(session: ProtocolSessionRecord): ProtocolSessionRecord {
     return this.withDbRecovery("StateStore.upsertProtocolSession", (db) => {
-      db.prepare(`
-        INSERT OR REPLACE INTO protocol_sessions (
+      // REPLACE would cascade deletion to leases and message history.
+      const change = db.prepare(`
+        INSERT INTO protocol_sessions (
           id, deviceId, protocol, adapterId, desiredState, status, arbitrationMode, singleConnectionHint,
           keepaliveAllowed, summary, configJson, activeLeaseId, lastConnectedAt, lastDisconnectedAt,
           lastMessageAt, lastError, createdAt, updatedAt
@@ -4010,6 +3778,15 @@ class StateStore {
           @keepaliveAllowed, @summary, @configJson, @activeLeaseId, @lastConnectedAt, @lastDisconnectedAt,
           @lastMessageAt, @lastError, @createdAt, @updatedAt
         )
+        ON CONFLICT(id) DO UPDATE SET
+          desiredState=excluded.desiredState, status=excluded.status,
+          arbitrationMode=excluded.arbitrationMode, singleConnectionHint=excluded.singleConnectionHint,
+          keepaliveAllowed=excluded.keepaliveAllowed, summary=excluded.summary,
+          configJson=excluded.configJson, activeLeaseId=excluded.activeLeaseId,
+          lastConnectedAt=excluded.lastConnectedAt, lastDisconnectedAt=excluded.lastDisconnectedAt,
+          lastMessageAt=excluded.lastMessageAt, lastError=excluded.lastError, updatedAt=excluded.updatedAt
+        WHERE protocol_sessions.deviceId=excluded.deviceId AND protocol_sessions.protocol=excluded.protocol
+          AND protocol_sessions.adapterId IS excluded.adapterId
       `).run({
         id: session.id,
         deviceId: session.deviceId,
@@ -4030,6 +3807,7 @@ class StateStore {
         createdAt: session.createdAt,
         updatedAt: session.updatedAt,
       });
+      if (!change.changes) throw Error("Protocol session identity changed");
       return session;
     });
   }
@@ -4208,9 +3986,13 @@ class StateStore {
 
   /* ---------- Chat Sessions & Messages ---------- */
 
-  getChatSessions(): ChatSession[] {
+  getChatSessions(access: ChatAccess | "internal"): ChatSession[] {
     return this.withDbRecovery("StateStore.getChatSessions", (db) => {
-      return (db.prepare("SELECT * FROM chat_sessions ORDER BY updatedAt DESC").all() as Record<string, unknown>[]).map(
+      const rows = access === "internal"
+        ? db.prepare("SELECT * FROM chat_sessions ORDER BY updatedAt DESC").all()
+        : db.prepare("SELECT * FROM chat_sessions WHERE principal = ? OR (principal IS NULL AND ? = 1) ORDER BY updatedAt DESC")
+          .all(access.principal, Number(access.includeUnattributed));
+      return (rows as Record<string, unknown>[]).map(
         (row) => ({
           id: row.id as string,
           title: row.title as string,
@@ -4227,9 +4009,11 @@ class StateStore {
     });
   }
 
-  getChatSessionById(id: string): ChatSession | null {
+  getChatSessionById(id: string, access: ChatAccess | "internal"): ChatSession | null {
     return this.withDbRecovery("StateStore.getChatSessionById", (db) => {
       const row = db.prepare("SELECT * FROM chat_sessions WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+      if (row && access !== "internal" && row.principal !== access.principal
+        && !(row.principal === null && access.includeUnattributed)) return null;
       if (!row) return null;
       return {
         id: row.id as string,
@@ -4286,16 +4070,17 @@ class StateStore {
     });
   }
 
-  createChatSession(session: ChatSession): void {
+  createChatSession(session: ChatSession, principal: string | null): void {
     this.withDbRecovery("StateStore.createChatSession", (db) => {
       db.prepare(`
         INSERT INTO chat_sessions (
-          id, title, deviceId, missionId, subagentId, gatewayThreadId, provider, model, createdAt, updatedAt
+          principal, id, title, deviceId, missionId, subagentId, gatewayThreadId, provider, model, createdAt, updatedAt
         )
         VALUES (
-          @id, @title, @deviceId, @missionId, @subagentId, @gatewayThreadId, @provider, @model, @createdAt, @updatedAt
+          @principal, @id, @title, @deviceId, @missionId, @subagentId, @gatewayThreadId, @provider, @model, @createdAt, @updatedAt
         )
       `).run({
+        principal,
         id: session.id,
         title: session.title,
         deviceId: session.deviceId ?? null,
@@ -4310,9 +4095,15 @@ class StateStore {
     });
   }
 
-  addChatMessage(message: ChatMessage): void {
-    this.withDbRecovery("StateStore.addChatMessage", (db) => {
+  addChatMessage(message: ChatMessage): boolean {
+    return this.withDbRecovery("StateStore.addChatMessage", (db) => {
       const tx = db.transaction(() => {
+        const deliveryId = message.role === "user" && message.metadata?.deliveryId;
+        if (deliveryId && db.prepare(`
+          SELECT 1 FROM chat_messages WHERE sessionId = ? AND role = 'user'
+            AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.deliveryId') END = ?
+          LIMIT 1
+        `).get(message.sessionId, deliveryId)) return false;
         db.prepare(`
           INSERT INTO chat_messages (id, sessionId, role, content, provider, error, createdAt, metadata)
           VALUES (@id, @sessionId, @role, @content, @provider, @error, @createdAt, @metadata)
@@ -4332,8 +4123,9 @@ class StateStore {
           message.createdAt,
           message.sessionId,
         );
+        return true;
       });
-      tx();
+      return tx.immediate();
     });
   }
 
@@ -4684,12 +4476,16 @@ class StateStore {
   upsertNotificationChannel(channel: NotificationChannel): NotificationChannel {
     return this.withDbRecovery("StateStore.upsertNotificationChannel", (db) => {
       db.prepare(`
-        INSERT OR REPLACE INTO notification_channels (
+        INSERT INTO notification_channels (
           id, name, kind, enabled, target, eventKinds, minimumSeverity, vaultSecretRef, configJson, createdAt, updatedAt
         )
         VALUES (
           @id, @name, @kind, @enabled, @target, @eventKinds, @minimumSeverity, @vaultSecretRef, @configJson, @createdAt, @updatedAt
         )
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name, kind = excluded.kind, enabled = excluded.enabled,
+          target = excluded.target, eventKinds = excluded.eventKinds, minimumSeverity = excluded.minimumSeverity,
+          vaultSecretRef = excluded.vaultSecretRef, configJson = excluded.configJson, updatedAt = excluded.updatedAt
       `).run({
         id: channel.id,
         name: channel.name,
@@ -4732,10 +4528,10 @@ class StateStore {
     });
   }
 
-  upsertNotificationDelivery(delivery: NotificationDelivery): NotificationDelivery {
+  upsertNotificationDelivery(delivery: NotificationDelivery, insertOnly = false): NotificationDelivery {
     return this.withDbRecovery("StateStore.upsertNotificationDelivery", (db) => {
       db.prepare(`
-        INSERT OR REPLACE INTO notification_deliveries (
+        INSERT OR ${insertOnly ? "IGNORE" : "REPLACE"} INTO notification_deliveries (
           id, channelId, eventKind, eventRef, summary, payloadJson, status, attempts,
           lastError, deliveredAt, createdAt, updatedAt
         )
@@ -5307,12 +5103,16 @@ class StateStore {
   upsertDeviceFinding(finding: DeviceFinding): DeviceFinding {
     return this.withDbRecovery("StateStore.upsertDeviceFinding", (db) => {
       db.prepare(`
-        INSERT OR REPLACE INTO device_findings (
+        INSERT INTO device_findings (
           id, deviceId, dedupeKey, findingType, severity, title, summary, evidenceJson, status, firstSeenAt, lastSeenAt
         )
         VALUES (
           @id, @deviceId, @dedupeKey, @findingType, @severity, @title, @summary, @evidenceJson, @status, @firstSeenAt, @lastSeenAt
         )
+        ON CONFLICT(id) DO UPDATE SET
+          findingType = excluded.findingType, severity = excluded.severity,
+          title = excluded.title, summary = excluded.summary, evidenceJson = excluded.evidenceJson,
+          status = excluded.status, lastSeenAt = excluded.lastSeenAt
       `).run({
         id: finding.id,
         deviceId: finding.deviceId,
@@ -5338,15 +5138,9 @@ class StateStore {
     },
   ): DeviceFinding {
     return this.withDbRecovery("StateStore.upsertDeviceFindingByDedupe", (db) => {
-      const existing = db.prepare(`
-        SELECT * FROM device_findings
-        WHERE deviceId = ? AND dedupeKey = ?
-        LIMIT 1
-      `).get(finding.deviceId, finding.dedupeKey) as Record<string, unknown> | undefined;
-
       const now = new Date().toISOString();
       const next: DeviceFinding = {
-        id: existing?.id ? String(existing.id) : (finding.id ?? randomUUID()),
+        id: finding.id ?? randomUUID(),
         deviceId: finding.deviceId,
         dedupeKey: finding.dedupeKey,
         findingType: finding.findingType,
@@ -5355,18 +5149,23 @@ class StateStore {
         summary: finding.summary,
         evidenceJson: finding.evidenceJson,
         status: finding.status,
-        firstSeenAt: existing?.firstSeenAt ? String(existing.firstSeenAt) : (finding.firstSeenAt ?? now),
+        firstSeenAt: (finding.firstSeenAt ?? now),
         lastSeenAt: finding.lastSeenAt ?? now,
       };
 
-      db.prepare(`
-        INSERT OR REPLACE INTO device_findings (
+      const saved = db.prepare(`
+        INSERT INTO device_findings (
           id, deviceId, dedupeKey, findingType, severity, title, summary, evidenceJson, status, firstSeenAt, lastSeenAt
         )
         VALUES (
           @id, @deviceId, @dedupeKey, @findingType, @severity, @title, @summary, @evidenceJson, @status, @firstSeenAt, @lastSeenAt
         )
-      `).run({
+        ON CONFLICT(deviceId, dedupeKey) DO UPDATE SET
+          findingType = excluded.findingType, severity = excluded.severity,
+          title = excluded.title, summary = excluded.summary, evidenceJson = excluded.evidenceJson,
+          status = excluded.status, lastSeenAt = excluded.lastSeenAt
+        RETURNING *
+      `).get({
         id: next.id,
         deviceId: next.deviceId,
         dedupeKey: next.dedupeKey,
@@ -5380,7 +5179,7 @@ class StateStore {
         lastSeenAt: next.lastSeenAt,
       });
 
-      return next;
+      return deviceFindingFromRow(saved as Record<string, unknown>);
     });
   }
 
@@ -5410,7 +5209,7 @@ class StateStore {
   }
 
   appendFindingOccurrence(occurrence: FindingOccurrence): FindingOccurrence {
-    return this.withDbRecovery("StateStore.appendFindingOccurrence", (db) => {
+    return this.withDbRecovery("StateStore.appendFindingOccurrence", (db) => db.transaction(() => {
       db.prepare(`
         INSERT INTO finding_occurrences (
           id, findingId, deviceId, dedupeKey, findingType, severity, status, summary, evidenceJson, source, observedAt, metadataJson
@@ -5433,17 +5232,18 @@ class StateStore {
         metadataJson: JSON.stringify(occurrence.metadataJson ?? {}),
       });
 
+      // The timestamp index includes rowid, so ties evict the oldest insert.
+      // Count and trim inside the insert transaction to avoid a visible overflow.
       db.prepare(`
-        DELETE FROM finding_occurrences
-        WHERE id NOT IN (
-          SELECT id FROM finding_occurrences
-          ORDER BY observedAt DESC
-          LIMIT 5000
+        DELETE FROM finding_occurrences WHERE rowid IN (
+          SELECT rowid FROM finding_occurrences
+          ORDER BY observedAt, rowid
+          LIMIT (SELECT MAX(0, COUNT(*) - 5000) FROM finding_occurrences)
         )
       `).run();
 
       return occurrence;
-    });
+    }).immediate());
   }
 
   /* ---------- Dashboard Widget Pages ---------- */

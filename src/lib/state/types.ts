@@ -1371,6 +1371,9 @@ export interface ProviderConfig {
   oauthScopes?: string[];
   baseUrl?: string;
   extraHeaders?: Record<string, string>;
+  temperatureMode?: "auto" | "omit" | "send";
+  apiStyle?: "chat" | "responses";
+  requestProfile?: import("@/lib/llm/request-profile").RequestProfile;
   updatedAt?: string;
 }
 
@@ -1425,6 +1428,8 @@ export interface ControlPlaneHealth {
   summary: {
     pending: number;
     processing: number;
+    overduePending: number;
+    oldestPendingDelayMs: number;
     longRunningProcessing: number;
   };
   lastSuccessfulScannerRun: ScannerRunRecord | null;
@@ -1436,6 +1441,7 @@ export type WebResearchProvider = "brave_scrape" | "duckduckgo_scrape" | "brave_
 export type WebResearchFallbackStrategy = "prefer_non_key" | "key_only" | "selected_only";
 
 export interface RuntimeSettings {
+  workerLogLevel?: "error" | "warn" | "info";
   scannerIntervalMs: number;
   agentWakeIntervalMs: number;
   deepScanIntervalMs: number;
@@ -1446,6 +1452,12 @@ export interface RuntimeSettings {
   llmDiscoveryLimit: number;
   incrementalFingerprintTargets: number;
   deepFingerprintTargets: number;
+  chatImageRetentionDays: number;
+  startWorkersOnBoot: boolean;
+  discoveryEnabled: boolean;
+  discoveryAllow?: string[];
+  discoveryExclude?: string[];
+  discoveryInterfaces?: string[];
   enableMdnsDiscovery: boolean;
   enableSsdpDiscovery: boolean;
   enableSnmpProbe: boolean;
@@ -1534,9 +1546,12 @@ export interface SystemSettings {
   digestHourLocal: number;
   digestMinuteLocal: number;
   upgradeChannel: "stable" | "preview";
+  viewerProxyPath?: boolean;
 }
 
 export interface AuthSettings {
+  apiTokenRole: UserRole;
+  apiTokenExpiresAt?: string;
   apiTokenEnabled: boolean;
   mode: AuthMode;
   sessionTtlHours: number;
@@ -1546,7 +1561,7 @@ export interface AuthSettings {
 
 export interface SettingsHistoryEntry<T = Record<string, unknown>> {
   id: string;
-  domain: "runtime" | "system" | "auth";
+  domain: "runtime" | "system" | "auth" | "backups";
   version: number;
   effectiveFrom: string;
   payload: T;
@@ -1647,6 +1662,8 @@ export interface PlaybookRun {
   verificationSteps: PlaybookStep[];
   rollbackSteps: PlaybookStep[];
   evidence: {
+    requestId?: string;
+    dispatchStamp?: string;
     preSnapshot?: Record<string, unknown> & { stateHash?: string };
     postSnapshot?: Record<string, unknown> & { stateHash?: string };
     logs: string[];
@@ -1721,6 +1738,11 @@ export interface DailyDigest {
   };
 }
 
+export interface ChatAccess {
+  principal: string;
+  includeUnattributed: boolean;
+}
+
 export interface ChatSession {
   id: string;
   title: string;
@@ -1778,6 +1800,7 @@ export interface ChatMessagePlaybookRunLink {
 }
 
 export interface ChatMessageMetadata {
+  deliveryId?: string;
   toolEvents?: ChatToolEvent[];
   interrupted?: boolean;
   playbookRun?: ChatMessagePlaybookRunLink;

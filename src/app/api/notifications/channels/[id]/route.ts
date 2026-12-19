@@ -1,8 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { isAuthorized } from "@/lib/auth/guard";
-import { redactNotificationChannel } from "@/lib/notifications/manager";
-import { vault } from "@/lib/security/vault";
+import { channelActor, denied, saveChannel } from "@/lib/notifications/channel-settings";
+import { channelOptions, validWebhookTarget } from "@/lib/notifications/manager";
 import { stateStore } from "@/lib/state/store";
 
 export const runtime = "nodejs";
@@ -29,9 +28,8 @@ export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  if (!isAuthorized(request)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const actor = channelActor(request);
+  if (!actor) return denied();
 
   const { id } = await params;
   const existing = stateStore.getNotificationChannelById(id);
@@ -44,17 +42,20 @@ export async function PATCH(
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
   }
 
-  const nextSecretRef = payload.data.clearSecret
-    ? undefined
-    : existing.vaultSecretRef ?? (payload.data.secret ? `notification.channel.${existing.id}.secret` : undefined);
-  if (payload.data.clearSecret && existing.vaultSecretRef) {
-    await vault.deleteSecret(existing.vaultSecretRef).catch(() => {});
+  if (existing.vaultSecretRef && payload.data.target !== undefined && payload.data.target !== existing.target) {
+    return NextResponse.json({ error: "Create a new destination or clear the existing secret first." }, { status: 409 });
   }
-  if (payload.data.secret && nextSecretRef) {
-    await vault.setSecret(nextSecretRef, payload.data.secret);
+  if (!channelOptions(existing.kind, payload.data.configJson ?? {})) {
+    return NextResponse.json({ error: "Unsupported notification settings. Use secret for credentials." }, { status: 400 });
+  }
+  if (existing.kind === "webhook" && payload.data.target !== undefined && !validWebhookTarget(payload.data.target)) {
+    return NextResponse.json({ error: "Use HTTPS without URL credentials, queries or fragments." }, { status: 400 });
   }
 
-  const updated = stateStore.upsertNotificationChannel({
+  if (payload.data.clearSecret && payload.data.secret) {
+    return NextResponse.json({ error: "Choose either replacement or removal." }, { status: 400 });
+  }
+  return saveChannel(request, actor, existing, {
     ...existing,
     name: payload.data.name ?? existing.name,
     enabled: payload.data.enabled ?? existing.enabled,
@@ -63,33 +64,18 @@ export async function PATCH(
     minimumSeverity: payload.data.minimumSeverity === null
       ? undefined
       : payload.data.minimumSeverity ?? existing.minimumSeverity,
-    vaultSecretRef: nextSecretRef,
+    vaultSecretRef: payload.data.clearSecret ? undefined : existing.vaultSecretRef,
     configJson: payload.data.configJson ?? existing.configJson,
     updatedAt: new Date().toISOString(),
-  });
-
-  await stateStore.addAction({
-    actor: "user",
-    kind: "config",
-    message: `Updated notification channel "${updated.name}"`,
-    context: {
-      channelId: updated.id,
-      kind: updated.kind,
-      eventKinds: updated.eventKinds,
-      enabled: updated.enabled,
-    },
-  });
-
-  return NextResponse.json({ channel: redactNotificationChannel(updated) });
+  }, payload.data.secret);
 }
 
 export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  if (!isAuthorized(request)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const actor = channelActor(request);
+  if (!actor) return denied();
 
   const { id } = await params;
   const existing = stateStore.getNotificationChannelById(id);
@@ -97,19 +83,5 @@ export async function DELETE(
     return NextResponse.json({ error: "Notification channel not found" }, { status: 404 });
   }
 
-  if (existing.vaultSecretRef) {
-    await vault.deleteSecret(existing.vaultSecretRef).catch(() => {});
-  }
-  stateStore.deleteNotificationChannel(id);
-  await stateStore.addAction({
-    actor: "user",
-    kind: "config",
-    message: `Deleted notification channel "${existing.name}"`,
-    context: {
-      channelId: existing.id,
-      kind: existing.kind,
-    },
-  });
-
-  return NextResponse.json({ ok: true });
+  return saveChannel(request, actor, existing, null);
 }

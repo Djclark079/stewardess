@@ -1,0 +1,29 @@
+# No desktop, packet capture or scheduled backup mounts.
+x-review-revision: "25b79ed20dfc1dcbb7120d5e839f6c56cd86d1f1"
+services:
+  steward:
+    image: ghcr.io/djclark079/stewardess@sha256:6ab01b007fc671b51064aabb128c48c3ccc356302b51f3dae11d37108c393fa7
+    platform: linux/amd64
+    secrets:
+      - steward_vault_key
+    init: true
+    ports:
+      - "127.0.0.1:3010:3000"
+    volumes:
+      - steward_state:/app/.steward
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
+    restart: unless-stopped
+
+volumes:
+  steward_state:
+
+secrets:
+  steward_vault_key:
+    file: /etc/steward/vault-key

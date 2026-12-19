@@ -152,7 +152,7 @@ export function DeviceSettingsPanel({ deviceId }: { deviceId: string }) {
   const resetOnboardingStatus = async () => {
     if (adoptionStatus !== "adopted" || resettingOnboarding) return;
     const confirmed = window.confirm(
-      "Reset onboarding status for this device? Steward will reopen onboarding and show the Start Onboarding prompt again.",
+      "Reset onboarding status for this device? Stewardess will reopen onboarding and show the Start Onboarding prompt again.",
     );
     if (!confirmed) return;
 
@@ -299,7 +299,7 @@ export function DeviceSettingsPanel({ deviceId }: { deviceId: string }) {
           <Textarea
             value={operatorNotes}
             onChange={(event) => setOperatorNotes(event.target.value)}
-                placeholder="Write key facts Steward should remember about this device (responsibility role, dependencies, caveats)."
+                placeholder="Write key facts Stewardess should remember about this device (responsibility role, dependencies, caveats)."
             className="min-h-28"
           />
         </div>

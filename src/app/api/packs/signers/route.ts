@@ -5,13 +5,14 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { isAuthorized } from "@/lib/auth/guard";
+import { validSignerKey } from "@/lib/packs/signing";
 import { packRepository } from "@/lib/packs/repository";
 import { stateStore } from "@/lib/state/store";
 
 const signerSchema = z.object({
   slug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   name: z.string().min(2).max(120),
-  publicKeyPem: z.string().min(32),
+  publicKeyPem: z.string().refine(validSignerKey, "Expected an Ed25519 public key in SPKI PEM format"),
   trustScope: z.enum(["trusted", "community"]).optional().default("trusted"),
   enabled: z.boolean().optional().default(true),
 });

@@ -141,8 +141,8 @@ export const defaultPolicyRules = (): PolicyRule[] => {
     },
     {
       id: "default:prod-deny-high",
-      name: "Production – Deny high risk outside windows",
-      description: "Production devices deny Class D actions unless during a maintenance window.",
+      name: "Production – Deny high risk",
+      description: "Production devices deny Class D actions even during maintenance windows.",
       actionClasses: ["D"],
       environmentLabels: ["prod"],
       decision: "DENY",
@@ -173,6 +173,7 @@ export const defaultSystemSettings = (): SystemSettings => ({
 
 export const defaultAuthSettings = (): AuthSettings => ({
   apiTokenEnabled: false,
+  apiTokenRole: "ReadOnly",
   mode: "hybrid",
   sessionTtlHours: 12,
   oidc: {
@@ -285,11 +286,9 @@ function normalizeEnabledProviders(db: Database.Database): void {
     .filter((row) => Boolean(row.enabled))
     .map((row) => row.provider);
 
-  const candidates = enabledProviders.length > 0
-    ? enabledProviders
-    : rows.map((row) => row.provider);
-
-  const activeProvider = providerOrder.find((provider) => candidates.includes(provider)) ?? candidates[0];
+  // A disconnected installation may intentionally have no active provider.
+  if (enabledProviders.length <= 1) return;
+  const activeProvider = providerOrder.find((provider) => enabledProviders.includes(provider));
   if (!activeProvider) {
     return;
   }
@@ -331,10 +330,11 @@ export function ensureDefaults(db: Database.Database): void {
       WHERE provider = @provider
     `);
 
+    const freshProviders = !db.prepare("SELECT 1 FROM provider_configs LIMIT 1").get();
     for (const p of defaultProviderConfigs()) {
       insertProvider.run({
         provider: p.provider,
-        enabled: p.enabled ? 1 : 0,
+        enabled: freshProviders && p.enabled ? 1 : 0,
         model: p.model,
         oauthTokenSecret: p.oauthTokenSecret ?? null,
         oauthAuthUrl: p.oauthAuthUrl ?? null,
@@ -373,6 +373,9 @@ export function ensureDefaults(db: Database.Database): void {
     ensureMeta.run("runtime.llmDiscoveryLimit", String(runtimeDefaults.llmDiscoveryLimit));
     ensureMeta.run("runtime.incrementalFingerprintTargets", String(runtimeDefaults.incrementalFingerprintTargets));
     ensureMeta.run("runtime.deepFingerprintTargets", String(runtimeDefaults.deepFingerprintTargets));
+    ensureMeta.run("runtime.chatImageRetentionDays", String(runtimeDefaults.chatImageRetentionDays));
+    ensureMeta.run("runtime.startWorkersOnBoot", String(runtimeDefaults.startWorkersOnBoot));
+    ensureMeta.run("runtime.discoveryEnabled", String(runtimeDefaults.discoveryEnabled));
     ensureMeta.run("runtime.enableMdnsDiscovery", String(runtimeDefaults.enableMdnsDiscovery));
     ensureMeta.run("runtime.enableSsdpDiscovery", String(runtimeDefaults.enableSsdpDiscovery));
     ensureMeta.run("runtime.enableSnmpProbe", String(runtimeDefaults.enableSnmpProbe));

@@ -1,3 +1,7 @@
+import { matchesDesktopCredential } from "./credential-scope";
+import { isLocalDevice } from "@/lib/state/site";
+import { BridgeTickets } from "./bridge-tickets";
+import { requireViewerLease } from "./grants";
 import {
   createCipheriv,
   createHash,
@@ -71,6 +75,7 @@ interface GuacamoleLiteServer {
 }
 
 interface BridgeRuntimeState {
+  tickets: BridgeTickets;
   server: GuacamoleLiteServer | null;
   startPromise: Promise<void> | null;
   guacdHost: string | null;
@@ -184,7 +189,7 @@ function readRemoteDesktopSessionConfig(session: ProtocolSessionRecord): RemoteD
     width: clampInt(raw.width, 640, 4096, DEFAULT_WIDTH),
     height: clampInt(raw.height, 480, 4096, DEFAULT_HEIGHT),
     dpi: clampInt(raw.dpi, 72, 300, DEFAULT_DPI),
-    ignoreCertificateErrors: raw.ignoreCertificateErrors !== false,
+    ignoreCertificateErrors: false,
     colorDepth: clampInt(raw.colorDepth, 8, 32, DEFAULT_COLOR_DEPTH),
     readOnlyDefault: raw.readOnlyDefault === true,
     liveConnectionId: typeof raw.liveConnectionId === "string" && raw.liveConnectionId.trim().length > 0
@@ -229,8 +234,8 @@ async function issueViewerToken(claims: RemoteDesktopViewerClaims): Promise<stri
 }
 
 async function verifyViewerToken(token: string): Promise<RemoteDesktopViewerClaims> {
-  const [payloadBase64, signature] = token.split(".");
-  if (!payloadBase64 || !signature) {
+  const [payloadBase64, signature, extra] = token.split(".");
+  if (!payloadBase64 || !signature || extra !== undefined) {
     throw new Error("Viewer token is malformed.");
   }
 
@@ -305,22 +310,14 @@ async function resolveGuacdHost(): Promise<string> {
   );
 }
 
-function selectCredential(deviceId: string, protocol: RemoteDesktopProtocol, credentialId?: string): DeviceCredential | undefined {
-  const candidates = stateStore.getDeviceCredentials(deviceId)
-    .filter((credential) => normalizeCredentialProtocol(credential.protocol) === protocol);
-  if (credentialId) {
-    return candidates.find((credential) => credential.id === credentialId);
-  }
-
-  const priority = ["validated", "provided", "invalid", "pending"] as const;
-  return [...candidates].sort((left, right) => {
-    const leftPriority = priority.indexOf(left.status as (typeof priority)[number]);
-    const rightPriority = priority.indexOf(right.status as (typeof priority)[number]);
-    if (leftPriority !== rightPriority) {
-      return (leftPriority === -1 ? 99 : leftPriority) - (rightPriority === -1 ? 99 : rightPriority);
-    }
-    return right.updatedAt.localeCompare(left.updatedAt);
-  })[0];
+function selectCredential(device: Device, protocol: RemoteDesktopProtocol, port: number, credentialId?: string): DeviceCredential | undefined {
+  const candidates = stateStore.getDeviceCredentials(device.id)
+    .filter(credential => normalizeCredentialProtocol(credential.protocol) === protocol);
+  const eligible = candidates.filter(credential => matchesDesktopCredential(credential, device, protocol, port));
+  if (credentialId) return eligible.find(credential => credential.id === credentialId);
+  if (candidates.length && !eligible.length) throw Error("Re-enter the desktop credential for this target.");
+  return eligible.sort((a, b) => Number(b.status === "validated") - Number(a.status === "validated")
+    || b.updatedAt.localeCompare(a.updatedAt))[0];
 }
 
 function resolveProtocolForDevice(device: Device, requested?: RemoteDesktopProtocol): RemoteDesktopProtocol {
@@ -384,7 +381,7 @@ function acquireLease(session: ProtocolSessionRecord, options: ViewerAccessOptio
   const existing = current.find((lease) => lease.holder === options.holder && lease.mode === requestedMode);
 
   const lease: ProtocolSessionLease = {
-    id: existing?.id ?? `remote-lease-${sanitizeSessionId(`${session.id}|${options.holder}|${requestedMode}`)}`,
+    id: existing?.id ?? "remote-lease-" + randomBytes(16).toString("hex"),
     sessionId: session.id,
     holder: options.holder,
     purpose: options.purpose,
@@ -425,26 +422,6 @@ function viewerClaimsToExpiry(claims: RemoteDesktopViewerClaims): string {
   return new Date(claims.exp).toISOString();
 }
 
-function buildExternalBridgeWsUrl(hostHeader: string, requestProtocol: string): string {
-  const protocol = requestProtocol === "https" ? "wss" : "ws";
-  const internalAppPort = resolveInternalAppPort();
-  const internalBridgePort = resolveInternalBridgePort();
-  const delta = internalBridgePort - internalAppPort;
-  const normalizedHost = hostHeader.trim().length > 0 ? hostHeader.trim() : `127.0.0.1:${internalAppPort}`;
-  const parsed = new URL(`${requestProtocol}://${normalizedHost}`);
-  const currentPort = parsed.port.length > 0
-    ? Number(parsed.port)
-    : requestProtocol === "https"
-      ? 443
-      : 80;
-  parsed.protocol = `${protocol}:`;
-  parsed.port = String(currentPort + delta);
-  parsed.pathname = "/";
-  parsed.search = "";
-  parsed.hash = "";
-  return parsed.toString().replace(/\/$/, "");
-}
-
 function bridgeRuntime(): BridgeRuntimeState {
   const globalState = globalThis as typeof globalThis & {
     __stewardRemoteDesktopBridgeState?: BridgeRuntimeState;
@@ -454,6 +431,7 @@ function bridgeRuntime(): BridgeRuntimeState {
       server: null,
       startPromise: null,
       guacdHost: null,
+      tickets: new BridgeTickets(),
       viewerCounts: new Map<string, number>(),
       port: resolveInternalBridgePort(),
     };
@@ -488,7 +466,7 @@ function buildRdpConnectionSettings(args: {
     height: args.config.height,
     dpi: args.config.dpi,
     timezone: stateStore.getSystemSettings().timezone,
-    security: "any",
+    security: "nla",
     "ignore-cert": args.config.ignoreCertificateErrors,
     "enable-wallpaper": false,
     "enable-theming": false,
@@ -531,11 +509,15 @@ async function buildBridgeToken(args: {
 }): Promise<{ token: string; join: boolean }> {
   const session = args.session;
   const config = readRemoteDesktopSessionConfig(session);
+  const device = stateStore.getDeviceById(session.deviceId);
+  const protocol = normalizeRemoteDesktopProtocol(session.protocol);
+  if (!device || !isLocalDevice(device) || config.host !== device.ip || !protocol) throw Error("Desktop target changed");
   const credential = config.credentialId
-    ? stateStore.getDeviceCredentialById(config.credentialId)
-    : undefined;
+    ? selectCredential(device, protocol, config.port, config.credentialId) : undefined;
+  if (config.credentialId && !credential) throw Error("Desktop credential no longer available");
   const secret = credential ? await vault.getSecret(credential.vaultSecretRef) : undefined;
-  const username = config.accountLabel ?? credential?.accountLabel ?? undefined;
+  if (credential && !secret) throw Error("Desktop credential unavailable");
+  const username = credential?.accountLabel;
   const readOnly = args.claims.mode === "observe" || config.readOnlyDefault;
   const join = typeof config.liveConnectionId === "string"
     && config.liveConnectionId.length > 0
@@ -571,14 +553,16 @@ async function buildBridgeToken(args: {
 }
 
 function upsertRemoteDesktopSession(args: OpenSessionArgs): ProtocolSessionRecord {
+  if (!isLocalDevice(args.device)) throw Error("Remote site viewer unavailable");
   const protocol = resolveProtocolForDevice(args.device, args.protocol);
-  const credential = selectCredential(args.device.id, protocol, args.credentialId);
+  if (args.host && args.host !== args.device.ip) throw Error("Desktop target changed");
+  const port = clampInt(args.port, 1, 65535, defaultPort(protocol));
+  const credential = selectCredential(args.device, protocol, port, args.credentialId);
   if (args.credentialId && !credential) {
     throw new Error(`Stored ${protocol.toUpperCase()} credential ${args.credentialId} is not available for ${args.device.name}.`);
   }
 
   const host = typeof args.host === "string" && args.host.trim().length > 0 ? args.host.trim() : args.device.ip;
-  const port = clampInt(args.port, 1, 65535, defaultPort(protocol));
   const sessionId = args.sessionId ?? buildSessionId({
     deviceId: args.device.id,
     protocol,
@@ -597,7 +581,7 @@ function upsertRemoteDesktopSession(args: OpenSessionArgs): ProtocolSessionRecor
     width: clampInt(args.width, 640, 4096, existingConfig?.width ?? DEFAULT_WIDTH),
     height: clampInt(args.height, 480, 4096, existingConfig?.height ?? DEFAULT_HEIGHT),
     dpi: clampInt(args.dpi, 72, 300, existingConfig?.dpi ?? DEFAULT_DPI),
-    ignoreCertificateErrors: existingConfig?.ignoreCertificateErrors ?? true,
+    ignoreCertificateErrors: false,
     colorDepth: existingConfig?.colorDepth ?? DEFAULT_COLOR_DEPTH,
     readOnlyDefault: existingConfig?.readOnlyDefault ?? false,
     liveConnectionId: existingConfig?.liveConnectionId,
@@ -694,6 +678,8 @@ async function ensureBridgeRuntime(): Promise<void> {
       {
         host: "0.0.0.0",
         port: runtime.port,
+        verifyClient: ({ req }: { req: { url?: string } }) =>
+          runtime.tickets.consume(req.url ?? "", id => stateStore.getProtocolSessionLeaseById(id)),
       },
       {
         host: bridgeHost,
@@ -703,8 +689,8 @@ async function ensureBridgeRuntime(): Promise<void> {
         log: {
           level: "ERRORS",
           stdLog: () => {},
-          errorLog: (...args: unknown[]) => {
-            console.error("[remote-desktop-bridge]", ...args);
+          errorLog: () => {
+            console.error("[remote-desktop-bridge] connection failed");
           },
         },
         maxInactivityTime: 0,
@@ -761,7 +747,7 @@ function buildClaims(lease: ProtocolSessionLease, holder: string, mode: RemoteDe
     leaseId: lease.id,
     holder,
     mode,
-    exp: Date.now() + effectiveTtlMs,
+    exp: Math.min(Date.parse(lease.expiresAt), Date.now() + effectiveTtlMs),
   };
 }
 
@@ -812,8 +798,7 @@ export const remoteDesktopManager = {
   async resolveViewerBootstrap(args: {
     sessionId: string;
     viewerToken: string;
-    hostHeader: string;
-    requestProtocol: string;
+    principal: () => string | undefined;
   }): Promise<RemoteDesktopViewerBootstrap> {
     const claims = await verifyViewerToken(args.viewerToken);
     if (claims.sessionId !== args.sessionId) {
@@ -825,48 +810,35 @@ export const remoteDesktopManager = {
       throw new Error(`Remote desktop session ${args.sessionId} was not found.`);
     }
 
-    let lease = stateStore.getProtocolSessionLeaseById(claims.leaseId);
-    const leaseMissingOrInactive = !lease || lease.sessionId !== session.id || lease.status !== "active";
-    const leaseExpired = lease ? new Date(lease.expiresAt).getTime() <= Date.now() : false;
-    if (leaseMissingOrInactive || leaseExpired) {
-      try {
-        lease = acquireLease(session, {
-          holder: claims.holder,
-          purpose: `Remote desktop viewer for ${session.summary ?? session.id}`,
-          mode: claims.mode,
-          exclusive: claims.mode !== "observe",
-        });
-      } catch {
-        if (leaseExpired) {
-          throw new Error("Viewer lease has expired.");
-        }
-        throw new Error("Viewer lease is no longer active.");
-      }
-    }
-    if (!lease) {
-      throw new Error("Viewer lease is no longer active.");
-    }
+    const checkGrant = () => requireViewerLease(
+      stateStore.getProtocolSessionLeaseById(claims.leaseId), claims, args.principal(),
+    );
+    const lease = checkGrant();
 
     await ensureBridgeRuntime();
     const device = stateStore.getDeviceById(session.deviceId);
-    if (!device) {
+    if (!device || !isLocalDevice(device)) {
       throw new Error("Device for this remote desktop session is no longer available.");
     }
 
     const bridge = await buildBridgeToken({ session, lease, claims });
+    checkGrant();
+    const bridgeConnectQuery = new URLSearchParams({
+      token: bridge.token,
+      sessionId: session.id,
+      leaseId: lease.id,
+      mode: claims.mode,
+      ...(bridge.join ? { join: "1" } : {}),
+    }).toString();
+    bridgeRuntime().tickets.issue(bridgeConnectQuery, claims);
     const config = readRemoteDesktopSessionConfig(session);
     return {
       session,
       lease,
       claims,
-      bridgeWsUrl: buildExternalBridgeWsUrl(args.hostHeader, args.requestProtocol),
-      bridgeConnectQuery: new URLSearchParams({
-        token: bridge.token,
-        sessionId: session.id,
-        leaseId: lease.id,
-        mode: claims.mode,
-        ...(bridge.join ? { join: "1" } : {}),
-      }).toString(),
+      bridgeWsUrl: !claims.holder.startsWith("automation:") && stateStore.getSystemSettings().viewerProxyPath
+        ? "/steward-viewer/" : "",
+      bridgeConnectQuery,
       deviceName: device.name,
       protocol: session.protocol as RemoteDesktopProtocol,
       config,

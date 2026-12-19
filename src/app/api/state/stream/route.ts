@@ -27,6 +27,7 @@ export async function GET(request: NextRequest) {
         }
         pumping = true;
         try {
+          if (!isAuthorized(request)) { onAbort(); return; }
           expireStale();
           const patch = stateStore.getStateStreamPatch(lastRevisions);
           const nextControlPlaneJson = JSON.stringify(patch.controlPlane ?? null);
@@ -38,10 +39,10 @@ export async function GET(request: NextRequest) {
           lastRevisions = { ...patch.revisions };
           lastControlPlaneJson = nextControlPlaneJson;
           controller.enqueue(encoder.encode(`event: patch\ndata: ${JSON.stringify(patch)}\n\n`));
-        } catch (error) {
+        } catch {
           controller.enqueue(
             encoder.encode(
-              `event: error\ndata: ${JSON.stringify({ message: error instanceof Error ? error.message : String(error) })}\n\n`,
+              `event: error\ndata: ${JSON.stringify({ message: "State stream unavailable" })}\n\n`,
             ),
           );
         } finally {
@@ -49,7 +50,6 @@ export async function GET(request: NextRequest) {
         }
       };
 
-      void sendPatch(true);
       const timer = setInterval(() => {
         void sendPatch();
       }, STREAM_INTERVAL_MS);
@@ -63,7 +63,9 @@ export async function GET(request: NextRequest) {
         controller.close();
       };
 
-      request.signal.addEventListener("abort", onAbort);
+      request.signal.addEventListener("abort", onAbort, { once: true });
+      if (request.signal.aborted) onAbort();
+      else void sendPatch(true);
     },
   });
 

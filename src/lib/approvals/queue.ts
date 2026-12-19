@@ -1,3 +1,4 @@
+import { approvalScope } from "@/lib/playbooks/approval-scope";
 import { enqueueNotificationEvent } from "@/lib/notifications/manager";
 import { isPlaybookApprovalExpired } from "@/lib/playbooks/approval-utils";
 import { queuePlaybookExecution } from "@/lib/playbooks/orchestrator";
@@ -27,10 +28,12 @@ export function createApproval(run: PlaybookRun, device: Device): PlaybookRun {
   const updated: PlaybookRun = {
     ...run,
     status: "pending_approval",
+    evidence: { ...run.evidence, preSnapshot: { ...run.evidence.preSnapshot } },
     expiresAt: new Date(Date.now() + ttlMs).toISOString(),
     updatedAt: now,
   };
 
+  updated.evidence.preSnapshot = { ...updated.evidence.preSnapshot, approvalScope: approvalScope(updated, device) };
   stateStore.upsertPlaybookRun(updated);
 
   void stateStore.addAction({
@@ -64,7 +67,7 @@ export function createApproval(run: PlaybookRun, device: Device): PlaybookRun {
 /**
  * Approve a pending playbook run.
  */
-export function approveAction(id: string, approvedBy: string = "user"): PlaybookRun | undefined {
+export function approveAction(id: string, approvedBy: string, requestId?: string): PlaybookRun | undefined {
   const run = stateStore.getPlaybookRunById(id);
   if (!run || run.status !== "pending_approval") return undefined;
   if (isPlaybookApprovalExpired(run)) {
@@ -81,14 +84,22 @@ export function approveAction(id: string, approvedBy: string = "user"): Playbook
     updatedAt: now,
   };
 
-  stateStore.upsertPlaybookRun(updated);
+  const device = stateStore.getDeviceById(run.deviceId);
+  if (!approvedBy.trim() || !device || run.policyEvaluation.decision !== "REQUIRE_APPROVAL"
+    || run.evidence.preSnapshot?.approvalScope !== approvalScope(run, device)) return undefined;
+  updated.evidence = {
+    ...run.evidence,
+    requestId,
+    preSnapshot: { ...run.evidence.preSnapshot, approvalScope: approvalScope(updated, device) },
+  };
+  if (!stateStore.transitionPendingApproval(run, updated)) return undefined;
   queuePlaybookExecution(updated, "approval");
 
   void stateStore.addAction({
     actor: "user",
     kind: "approval",
     message: `Approved: "${run.name}" on device ${run.deviceId}`,
-    context: { playbookRunId: run.id, approvedBy },
+    context: { playbookRunId: run.id, approvedBy, requestId },
   });
 
   return updated;
@@ -99,8 +110,9 @@ export function approveAction(id: string, approvedBy: string = "user"): Playbook
  */
 export function denyAction(
   id: string,
-  deniedBy: string = "user",
+  deniedBy: string,
   reason: string = "",
+  requestId?: string,
 ): PlaybookRun | undefined {
   const run = stateStore.getPlaybookRunById(id);
   if (!run || run.status !== "pending_approval") return undefined;
@@ -114,18 +126,19 @@ export function denyAction(
     ...run,
     status: "denied",
     deniedBy,
+    evidence: { ...run.evidence, requestId },
     deniedAt: now,
     denialReason: reason,
     updatedAt: now,
   };
 
-  stateStore.upsertPlaybookRun(updated);
+  if (!stateStore.transitionPendingApproval(run, updated)) return undefined;
 
   void stateStore.addAction({
     actor: "user",
     kind: "approval",
     message: `Denied: "${run.name}" on device ${run.deviceId}${reason ? ` — ${reason}` : ""}`,
-    context: { playbookRunId: run.id, deniedBy, reason },
+    context: { playbookRunId: run.id, deniedBy, reason, requestId },
   });
 
   return updated;
@@ -140,84 +153,60 @@ export function expireStale(): number {
   let expired = 0;
 
   for (const run of pending) {
-    if (isPlaybookApprovalExpired(run, now)) {
-      const escalationAlreadySent = Boolean(
-        run.evidence.preSnapshot
-        && typeof run.evidence.preSnapshot.approvalEscalatedAt === "string",
-      );
-
-      if (!escalationAlreadySent) {
-        const escalationTtlMs = Math.min(30 * 60 * 1000, Math.max(5 * 60 * 1000, ttlForRun(run) / 2));
-        const escalated: PlaybookRun = {
-          ...run,
-          expiresAt: new Date(now + escalationTtlMs).toISOString(),
-          updatedAt: new Date().toISOString(),
-          evidence: {
-            ...run.evidence,
-            preSnapshot: {
-              ...(run.evidence.preSnapshot ?? {}),
-              approvalEscalatedAt: new Date().toISOString(),
-            },
-            logs: [
-              ...run.evidence.logs,
-              `Approval escalated with additional TTL ${Math.round(escalationTtlMs / 1000)}s`,
-            ],
-          },
+    if (!isPlaybookApprovalExpired(run, now)) {
+      const deadline = Date.parse(run.expiresAt ?? "");
+      const created = Date.parse(run.createdAt);
+      if (!run.evidence.preSnapshot?.approvalEscalatedAt && deadline - now <= (deadline - created) / 5) {
+        const at = new Date(now).toISOString();
+        const escalated = {
+          ...run, updatedAt: at,
+          evidence: { ...run.evidence, preSnapshot: { ...run.evidence.preSnapshot, approvalEscalatedAt: at } },
         };
-
-        stateStore.upsertPlaybookRun(escalated);
-
+        if (!stateStore.transitionPendingApproval(run, escalated)) continue;
         void stateStore.addAction({
-          actor: "steward",
-          kind: "approval",
-          message: `Approval escalated: "${run.name}" on device ${run.deviceId}`,
-          context: { playbookRunId: run.id, escalationTtlMs },
+          actor: "steward", kind: "approval", message: "Approval deadline approaching",
+          context: { playbookRunId: run.id, expiresAt: run.expiresAt },
         });
         void enqueueNotificationEvent({
-          kind: "approval.escalated",
-          eventRef: escalated.id,
-          dedupeKey: `approval-escalated:${escalated.id}`,
-          title: `Approval escalated: ${escalated.name}`,
-          body: `Approval for ${escalated.name} was not answered and has been escalated.`,
-          metadata: {
-            deviceId: escalated.deviceId,
-            escalationTtlMs,
-          },
+          kind: "approval.escalated", eventRef: run.id, dedupeKey: `approval-escalated:${run.id}`,
+          title: `Approval expiring: ${run.name}`,
+          body: `Review ${run.name} before ${run.expiresAt}. The deadline will not be extended.`,
+          metadata: { deviceId: run.deviceId, expiresAt: run.expiresAt },
         });
-        continue;
       }
-
-      const updated: PlaybookRun = {
-        ...run,
-        status: "denied",
-        denialReason: "Approval TTL expired",
-        deniedAt: new Date().toISOString(),
-        deniedBy: "system",
-        updatedAt: new Date().toISOString(),
-      };
-
-      stateStore.upsertPlaybookRun(updated);
-
-      void stateStore.addAction({
-        actor: "steward",
-        kind: "approval",
-        message: `Approval expired: "${run.name}" on device ${run.deviceId}`,
-        context: { playbookRunId: run.id },
-      });
-
-      void enqueueNotificationEvent({
-        kind: "approval.expired",
-        eventRef: updated.id,
-        dedupeKey: `approval-expired:${updated.id}`,
-        title: `Approval expired: ${updated.name}`,
-        body: `Approval TTL expired for ${updated.name}. Steward marked it denied.`,
-        metadata: {
-          deviceId: updated.deviceId,
-        },
-      });
-
-      expired++;
+      continue;
     }
+
+    const updated: PlaybookRun = {
+      ...run,
+      status: "denied",
+      denialReason: "Approval TTL expired",
+      deniedAt: new Date().toISOString(),
+      deniedBy: "system",
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (!stateStore.transitionPendingApproval(run, updated)) continue;
+
+    void stateStore.addAction({
+      actor: "steward",
+      kind: "approval",
+      message: `Approval expired: "${run.name}" on device ${run.deviceId}`,
+      context: { playbookRunId: run.id },
+    });
+
+    void enqueueNotificationEvent({
+      kind: "approval.expired",
+      eventRef: updated.id,
+      dedupeKey: `approval-expired:${updated.id}`,
+      title: `Approval expired: ${updated.name}`,
+      body: `Approval TTL expired for ${updated.name}. Steward marked it denied.`,
+      metadata: {
+        deviceId: updated.deviceId,
+      },
+    });
+
+    expired++;
   }
 
   return expired;

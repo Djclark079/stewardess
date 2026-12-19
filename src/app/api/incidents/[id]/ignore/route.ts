@@ -40,8 +40,8 @@ export async function POST(
 
   let resolvedCount = 0;
   const nowIso = new Date().toISOString();
-  await stateStore.updateState(async (current) => {
-    current.incidents = current.incidents.map((item) => {
+  stateStore.updateIncidents((incidents) => {
+    return incidents.map((item) => {
       if (getIncidentType(item) !== incidentType || item.status === "resolved") {
         return item;
       }
@@ -60,8 +60,6 @@ export async function POST(
         ].slice(0, 40),
       };
     });
-
-    return current;
   });
 
   await stateStore.addAction({

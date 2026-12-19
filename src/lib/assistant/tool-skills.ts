@@ -1,3 +1,5 @@
+import type { ChatAccess } from "@/lib/state/types";
+import { applyPromptFirewall } from "@/lib/llm/prompt-firewall";
 import { randomUUID } from "node:crypto";
 import { dynamicTool, jsonSchema } from "ai";
 import { adapterRegistry } from "@/lib/adapters/registry";
@@ -13,19 +15,13 @@ import {
 } from "@/lib/assistant/web-research-config";
 import { runWebResearch } from "@/lib/assistant/web-research";
 import {
-  deleteDeviceCredential,
   redactDeviceCredential,
-  storeDeviceCredential,
-  updateDeviceCredential,
-  validateDeviceCredential,
 } from "@/lib/adoption/credentials";
 import {
-  HTTP_API_AUTH_MODES,
   describeHttpApiCredentialAuth,
   getHttpApiCredentialAuth,
   httpApiCredentialAuthLabel,
   type HttpApiCredentialAuthMode,
-  withHttpApiCredentialAuth,
 } from "@/lib/credentials/http-api";
 import { isWindowsPlatformDevice, normalizeCredentialProtocol, protocolDisplayLabel } from "@/lib/protocols/catalog";
 import {
@@ -711,16 +707,6 @@ function inputString(input: Record<string, unknown>, ...keys: string[]): string 
   return undefined;
 }
 
-function inputRawString(input: Record<string, unknown>, ...keys: string[]): string | undefined {
-  for (const key of keys) {
-    const value = input[key];
-    if (typeof value === "string") {
-      return value;
-    }
-  }
-  return undefined;
-}
-
 function inputBoolean(input: Record<string, unknown>, ...keys: string[]): boolean | undefined {
   for (const key of keys) {
     const value = input[key];
@@ -886,7 +872,7 @@ function compactToolTextForModel(value: string | undefined, maxChars = 1_600): s
   if (typeof value !== "string") {
     return undefined;
   }
-  const trimmed = value.trim();
+  const trimmed = applyPromptFirewall(value).sanitized;
   if (!trimmed) {
     return undefined;
   }
@@ -915,149 +901,6 @@ function summarizeGateResultsForModel(
       passed: gate.passed === true,
       message: typeof gate.message === "string" ? gate.message : "",
     }));
-}
-
-function credentialUsageHints(
-  credential: DeviceCredential | Omit<DeviceCredential, "vaultSecretRef">,
-): Record<string, unknown> | undefined {
-  if (normalizeCredentialProtocol(credential.protocol) !== "http-api") {
-    return undefined;
-  }
-
-  const auth = getHttpApiCredentialAuth(credential.scopeJson);
-  return {
-    authMode: auth.mode,
-    authLabel: httpApiCredentialAuthLabel(auth.mode),
-    authSummary: describeHttpApiCredentialAuth(credential.scopeJson),
-    pathConvention: auth.mode === "path-segment"
-      ? `Use request paths under ${auth.pathPrefix ?? "/api"} and Steward will inject the stored token after that prefix.`
-      : null,
-  };
-}
-
-function parseHttpApiCredentialMode(value: unknown): HttpApiCredentialAuthMode | undefined {
-  if (typeof value !== "string") {
-    return undefined;
-  }
-
-  const normalized = value.trim().toLowerCase();
-  if ((HTTP_API_AUTH_MODES as readonly string[]).includes(normalized)) {
-    return normalized as HttpApiCredentialAuthMode;
-  }
-
-  switch (normalized) {
-    case "username-password":
-    case "password":
-      return "basic";
-    case "bearer-token":
-    case "token":
-      return "bearer";
-    case "header-token":
-    case "api-key-header":
-      return "api-key";
-    case "query-token":
-      return "query-param";
-    case "path-token":
-      return "path-segment";
-    default:
-      return undefined;
-  }
-}
-
-function inferHttpApiCredentialMode(
-  args: Record<string, unknown>,
-  existingScope?: Record<string, unknown>,
-): HttpApiCredentialAuthMode {
-  const explicit = parseHttpApiCredentialMode(
-    inputString(args, "http_auth_mode", "credential_type", "secret_type"),
-  );
-  if (explicit) {
-    return explicit;
-  }
-  if (inputString(args, "http_path_prefix", "path_prefix")) {
-    return "path-segment";
-  }
-  if (inputString(args, "http_query_param_name", "query_param_name")) {
-    return "query-param";
-  }
-  if (inputString(args, "http_header_name", "header_name")) {
-    return "api-key";
-  }
-  if (inputString(args, "account_label", "username")) {
-    return "basic";
-  }
-  return existingScope ? getHttpApiCredentialAuth(existingScope).mode : "bearer";
-}
-
-function buildCredentialScopeFromArgs(
-  protocol: string,
-  args: Record<string, unknown>,
-  existingScope?: Record<string, unknown>,
-): Record<string, unknown> | undefined {
-  if (protocol !== "http-api") {
-    return existingScope;
-  }
-
-  return withHttpApiCredentialAuth(existingScope, {
-    mode: inferHttpApiCredentialMode(args, existingScope),
-    ...(inputString(args, "http_header_name", "header_name")
-      ? { headerName: inputString(args, "http_header_name", "header_name") }
-      : {}),
-    ...(inputString(args, "http_query_param_name", "query_param_name")
-      ? { queryParamName: inputString(args, "http_query_param_name", "query_param_name") }
-      : {}),
-    ...(inputString(args, "http_path_prefix", "path_prefix")
-      ? { pathPrefix: inputString(args, "http_path_prefix", "path_prefix") }
-      : {}),
-  });
-}
-
-function resolveCredentialForDevice(
-  deviceId: string,
-  selector: {
-    id?: string;
-    protocol?: string;
-    accountLabel?: string;
-    adapterId?: string;
-  },
-): { ok: true; value: DeviceCredential } | { ok: false; error: string; matches?: Record<string, unknown>[] } {
-  const credentials = stateStore.getDeviceCredentials(deviceId);
-  if (selector.id) {
-    const exact = credentials.find((credential) => credential.id === selector.id);
-    return exact
-      ? { ok: true, value: exact }
-      : { ok: false, error: `Credential ${selector.id} not found.` };
-  }
-
-  const normalizedProtocol = selector.protocol ? normalizeCredentialProtocol(selector.protocol) : undefined;
-  const normalizedAccountLabel = selector.accountLabel?.trim().toLowerCase();
-  const normalizedAdapterId = selector.adapterId?.trim();
-
-  const matches = credentials.filter((credential) => {
-    if (normalizedProtocol && credential.protocol.toLowerCase() !== normalizedProtocol) {
-      return false;
-    }
-    if (normalizedAccountLabel && (credential.accountLabel?.trim().toLowerCase() ?? "") !== normalizedAccountLabel) {
-      return false;
-    }
-    if (normalizedAdapterId && (credential.adapterId?.trim() ?? "") !== normalizedAdapterId) {
-      return false;
-    }
-    return true;
-  });
-
-  if (matches.length === 1) {
-    return { ok: true, value: matches[0] };
-  }
-  if (matches.length === 0) {
-    return { ok: false, error: "Credential not found." };
-  }
-
-  return {
-    ok: false,
-    error: "Multiple credentials matched. Provide credential_id or narrow by account_label / adapter_id.",
-    matches: matches.map((credential) => summarizeCredentialEntry(credential)),
-  };
 }
 
 const DEVICE_TYPE_ALIAS_MAP: Record<string, DeviceType> = {
@@ -1544,7 +1387,7 @@ function preferredSshPort(device?: Device, explicitPort?: number): number | unde
 function sshCommandPrefix(device: Device | undefined, input: Record<string, unknown>): string {
   const port = preferredSshPort(device, inputPort(input));
   const portFlag = port && port !== 22 ? ` -p ${port}` : "";
-  return `ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=8${portFlag} {{host}}`;
+  return `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8${portFlag} {{host}}`;
 }
 
 function tokenizeCommand(command: string): string[] {
@@ -2805,6 +2648,7 @@ function validateGenericToolOperation(
 export async function buildAdapterSkillTools(
   options?: {
     attachedDeviceId?: string;
+    chatAccess?: ChatAccess;
     allowPreOnboardingExecution?: boolean;
     includeWidgetManagementTool?: boolean;
     widgetVerificationMode?: "strict" | "warn-on-connectivity";
@@ -3834,7 +3678,6 @@ export async function buildAdapterSkillTools(
         device_id: { type: "string", description: "Target device id, name, or IP." },
         url: { type: "string", description: "Absolute login or landing URL." },
         username: { type: "string", description: "Optional username override." },
-        password: { type: "string", description: "Optional password override." },
         use_stored_credentials: { type: "boolean", description: "Use stored http-api credentials when available." },
         username_selector: { type: "string", description: "Optional CSS selector for username field." },
         password_selector: { type: "string", description: "Optional CSS selector for password field." },
@@ -3860,9 +3703,9 @@ export async function buildAdapterSkillTools(
       }
       const useStoredCredentials = args.use_stored_credentials !== false;
       const providedUsername = inputString(args, "username");
-      const providedPassword = inputRawString(args, "password");
+      if ("password" in args) return { ok: false, error: "Use the device Credentials form.", retryable: false };
       const stored = useStoredCredentials ? await resolveBrowserCredential(device) : {};
-      if (providedUsername === undefined && providedPassword === undefined && stored.unsupportedAuthMode) {
+      if (providedUsername === undefined && stored.unsupportedAuthMode) {
         return {
           ok: false,
           error: `Browser automation cannot apply stored ${httpApiCredentialAuthLabel(stored.unsupportedAuthMode)} credentials. Use broker-backed HTTP/API tools instead.`,
@@ -3876,7 +3719,7 @@ export async function buildAdapterSkillTools(
         device,
         sessionId: inputString(args, "session_id"),
         username: providedUsername ?? stored.username,
-        password: providedPassword ?? stored.password,
+        password: stored.password,
         credentialId: stored.credentialId,
         usernameSelector: inputString(args, "username_selector"),
         passwordSelector: inputString(args, "password_selector"),
@@ -4324,7 +4167,7 @@ export async function buildAdapterSkillTools(
       };
       await stateStore.upsertDevice(updatedDevice);
       if (updatedDevice.name !== device.name) {
-        for (const session of stateStore.getChatSessions()) {
+        for (const session of stateStore.getChatSessions("internal")) {
           if (session.deviceId === device.id && session.title.startsWith("[Onboarding]")) {
             stateStore.updateChatSessionTitle(session.id, `[Onboarding] ${updatedDevice.name}`);
           }
@@ -4677,7 +4520,7 @@ export async function buildAdapterSkillTools(
       ) {
         proposalSeedSource = "existing";
       } else {
-        const session = getOnboardingSession(device.id);
+        const session = options?.chatAccess ? getOnboardingSession(device.id, options.chatAccess) : null;
         if (session) {
           try {
             const synthesis = await synthesizeOnboardingModel(device, session.id);
@@ -6146,13 +5989,9 @@ export async function buildAdapterSkillTools(
           type: "string",
           description: "Optional username for login form fill.",
         },
-        password: {
-          type: "string",
-          description: "Optional password for login form fill.",
-        },
         use_stored_credentials: {
           type: "boolean",
-          description: "When true, use stored http-api credential for the device if username/password are not provided.",
+          description: "When true, use stored http-api credential for the device.",
         },
         username_selector: {
           type: "string",
@@ -6263,11 +6102,11 @@ export async function buildAdapterSkillTools(
       const markCredentialValidated = args.mark_credential_validated !== false;
       const timeoutMs = clampInt(args.post_login_wait_ms, 0, 60_000, 1_000);
       const providedUsername = inputString(args, "username");
-      const providedPassword = inputRawString(args, "password");
+      if ("password" in args) return { ok: false, error: "Use the device Credentials form.", retryable: false };
       const stored = device && useStoredCredentials
         ? await resolveBrowserCredential(device)
         : {};
-      if (providedUsername === undefined && providedPassword === undefined && stored.unsupportedAuthMode) {
+      if (providedUsername === undefined && stored.unsupportedAuthMode) {
         return {
           ok: false,
           error: `Browser automation cannot apply stored ${httpApiCredentialAuthLabel(stored.unsupportedAuthMode)} credentials. Use broker-backed HTTP/API tools instead of steward_browser_browse for this device.`,
@@ -6278,7 +6117,7 @@ export async function buildAdapterSkillTools(
         };
       }
       const username = providedUsername ?? stored.username;
-      const password = providedPassword ?? stored.password;
+      const password = stored.password;
 
       const usernameSelector = inputString(args, "username_selector");
       const passwordSelector = inputString(args, "password_selector");
@@ -6350,11 +6189,6 @@ export async function buildAdapterSkillTools(
         infer_category: {
           type: "boolean",
           description: "Infer a category from known identity signals when true.",
-        },
-        autonomy_tier: {
-          type: "integer",
-          enum: [1, 2, 3],
-          description: "Optional autonomy tier update.",
         },
         tags: {
           type: "array",
@@ -6541,14 +6375,6 @@ export async function buildAdapterSkillTools(
         changedFields.push("category");
       }
 
-      const autonomyTier = typeof args.autonomy_tier === "number"
-        ? clampInt(args.autonomy_tier, 1, 3, device.autonomyTier)
-        : undefined;
-      if (autonomyTier && autonomyTier !== device.autonomyTier) {
-        device.autonomyTier = autonomyTier as Device["autonomyTier"];
-        changedFields.push("autonomyTier");
-      }
-
       if (Array.isArray(args.tags)) {
         const tags = args.tags
           .filter((value): value is string => typeof value === "string")
@@ -6726,78 +6552,18 @@ export async function buildAdapterSkillTools(
   });
 
   tools.steward_manage_credentials = dynamicTool({
-    description: "List, store, update, validate, or delete first-party device credentials in Steward's vault-backed credential store. Use this during onboarding instead of telling the user to save credentials manually. If the user says credentials are already saved or available, list or use the stored credential first. Do not guess account labels or overwrite an existing credential unless the user explicitly provides replacement details.",
+    description: "List redacted credential metadata. Direct administrators to the device Credentials form for all changes. Never ask for secrets in chat.",
     inputSchema: jsonSchema({
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["list", "store", "update", "validate", "delete"],
+          enum: ["list"],
           description: "Credential action to perform.",
         },
         device_id: {
           type: "string",
           description: "Target device id, name, or IP. Optional when chat is attached to a device.",
-        },
-        credential_id: {
-          type: "string",
-          description: "Existing credential id for update, validate, or delete.",
-        },
-        credential_protocol: {
-          type: "string",
-          description: "Selector for an existing credential protocol when credential_id is not known.",
-        },
-        credential_adapter_id: {
-          type: "string",
-          description: "Optional selector to narrow an existing credential by adapter id.",
-        },
-        match_account_label: {
-          type: "string",
-          description: "Optional selector to narrow an existing credential by current account label.",
-        },
-        protocol: {
-          type: "string",
-          description: "Credential protocol to store, or replacement protocol when updating.",
-        },
-        adapter_id: {
-          type: "string",
-          description: "Optional adapter binding for the stored credential.",
-        },
-        account_label: {
-          type: "string",
-          description: "Optional username or account label. Required for HTTP Basic auth.",
-        },
-        secret: {
-          type: "string",
-          description: "Secret value to store. Never returned by the tool.",
-        },
-        validate_now: {
-          type: "boolean",
-          description: "Legacy compatibility flag. Steward now trusts manually entered credentials and does not perform active validation here.",
-        },
-        http_auth_mode: {
-          type: "string",
-          enum: [
-            ...HTTP_API_AUTH_MODES,
-            "username-password",
-            "bearer-token",
-            "api-key-header",
-            "query-token",
-            "path-token",
-          ],
-          description: "For http-api credentials: basic, bearer, api-key, query-param, or path-segment. Use path-token for Hue-style /api/<token>/... auth.",
-        },
-        http_header_name: {
-          type: "string",
-          description: "For http-api api-key mode: header name to populate with the stored secret. Defaults to X-API-Key.",
-        },
-        http_query_param_name: {
-          type: "string",
-          description: "For http-api query-param mode: query parameter name to populate with the stored secret. Defaults to api_key.",
-        },
-        http_path_prefix: {
-          type: "string",
-          description: "For http-api path-segment mode: path prefix after which Steward inserts the stored secret. Defaults to /api.",
         },
       },
       required: ["action"],
@@ -6806,10 +6572,9 @@ export async function buildAdapterSkillTools(
     execute: async (argsUnknown: unknown) => {
       const args = isRecord(argsUnknown) ? argsUnknown : {};
       const action = inputString(args, "action");
-      if (!action) {
-        return { ok: false, error: "action is required." };
+      if (action !== "list" || Object.keys(args).some(key => !["action", "device_id"].includes(key))) {
+        return { ok: false, error: "Use the device Credentials form for changes.", retryable: false };
       }
-
       const device = await resolveDeviceByTarget(
         inputString(args, "device_id"),
         options?.attachedDeviceId,
@@ -6825,141 +6590,15 @@ export async function buildAdapterSkillTools(
         return { ok: false, error: readiness.reason, deviceId: device.id, retryable: false };
       }
 
-      if (action === "list") {
-        const credentials = stateStore.getDeviceCredentials(device.id).map((credential) =>
-          summarizeCredentialEntry(redactDeviceCredential(credential))
-        );
-        return {
-          ok: true,
-          deviceId: device.id,
-          deviceName: device.name,
-          credentialCount: credentials.length,
-          credentials,
-        };
-      }
-
-      if (action === "store") {
-        const protocolInput = inputString(args, "protocol");
-        if (!protocolInput) {
-          return { ok: false, error: "protocol is required for store." };
-        }
-        const secret = inputRawString(args, "secret");
-        if (secret === undefined) {
-          return { ok: false, error: "secret is required for store." };
-        }
-
-        const protocol = normalizeCredentialProtocol(protocolInput);
-        const accountLabel = inputString(args, "account_label");
-        const scopeJson = buildCredentialScopeFromArgs(protocol, args);
-        if (protocol === "http-api") {
-          const auth = getHttpApiCredentialAuth(scopeJson);
-          if (auth.mode === "basic" && !accountLabel) {
-            return { ok: false, error: "account_label is required for HTTP Basic auth." };
-          }
-        }
-
-        const credential = await storeDeviceCredential({
-          deviceId: device.id,
-          protocol,
-          secret,
-          adapterId: inputString(args, "adapter_id"),
-          accountLabel,
-          scopeJson,
-        });
-
-        const redacted = redactDeviceCredential(credential);
-        const protocolLabel = protocolDisplayLabel(redacted.protocol);
-        const validationSummary = `Stored ${protocolLabel} credential for ${device.name}. Steward trusts manually entered credentials and will verify the transport during real operations.`;
-        return {
-          ok: true,
-          deviceId: device.id,
-          deviceName: device.name,
-          credential: summarizeCredentialEntry(redacted),
-          usageHints: credentialUsageHints(redacted),
-          credentialCount: stateStore.getDeviceCredentials(device.id).length,
-          summary: validationSummary,
-        };
-      }
-
-      const resolved = resolveCredentialForDevice(device.id, {
-        id: inputString(args, "credential_id"),
-        protocol: inputString(args, "credential_protocol"),
-        accountLabel: inputString(args, "match_account_label"),
-        adapterId: inputString(args, "credential_adapter_id"),
-      });
-      if (!resolved.ok) {
-        return {
-          ok: false,
-          error: resolved.error,
-          matches: resolved.matches,
-          deviceId: device.id,
-          deviceName: device.name,
-        };
-      }
-
-      if (action === "validate") {
-        const credential = await validateDeviceCredential(device.id, resolved.value.id);
-        const redacted = redactDeviceCredential(credential);
-        const protocolLabel = protocolDisplayLabel(redacted.protocol);
-        const summary = `Recorded ${protocolLabel} credential for ${device.name} as trusted manual input. Steward will verify the transport during real operations instead of pre-validating the credential.`;
-        return {
-          ok: true,
-          deviceId: device.id,
-          deviceName: device.name,
-          credential: summarizeCredentialEntry(redacted),
-          usageHints: credentialUsageHints(redacted),
-          summary,
-        };
-      }
-
-      if (action === "delete") {
-        const deleted = redactDeviceCredential(resolved.value);
-        await deleteDeviceCredential(device.id, resolved.value.id);
-        return {
-          ok: true,
-          deviceId: device.id,
-          deviceName: device.name,
-          deletedCredential: summarizeCredentialEntry(deleted),
-          credentialCount: stateStore.getDeviceCredentials(device.id).length,
-          summary: `Deleted ${protocolDisplayLabel(normalizeCredentialProtocol(resolved.value.protocol))} credential for ${device.name}.`,
-        };
-      }
-
-      if (action !== "update") {
-        return { ok: false, error: `Unsupported action: ${action}` };
-      }
-
-      const replacementProtocolRaw = inputString(args, "protocol");
-      const nextProtocol = normalizeCredentialProtocol(replacementProtocolRaw ?? resolved.value.protocol);
-      const nextAccountLabel = inputString(args, "account_label");
-      const scopeJson = buildCredentialScopeFromArgs(nextProtocol, args, resolved.value.scopeJson);
-      if (nextProtocol === "http-api") {
-        const auth = getHttpApiCredentialAuth(scopeJson);
-        const effectiveAccountLabel = nextAccountLabel ?? resolved.value.accountLabel;
-        if (auth.mode === "basic" && !effectiveAccountLabel?.trim()) {
-          return { ok: false, error: "account_label is required for HTTP Basic auth." };
-        }
-      }
-
-      const updated = await updateDeviceCredential({
-        deviceId: device.id,
-        credentialId: resolved.value.id,
-        protocol: replacementProtocolRaw ? nextProtocol : undefined,
-        secret: inputRawString(args, "secret"),
-        accountLabel: nextAccountLabel,
-        scopeJson,
-      });
-
-      const redacted = redactDeviceCredential(updated);
-      const protocolLabel = protocolDisplayLabel(redacted.protocol);
-      const summary = `Updated ${protocolLabel} credential for ${device.name}. Steward trusts manually entered credentials and will verify the transport during real operations.`;
+      const credentials = stateStore.getDeviceCredentials(device.id).map((credential) =>
+        summarizeCredentialEntry(redactDeviceCredential(credential))
+      );
       return {
         ok: true,
         deviceId: device.id,
         deviceName: device.name,
-        credential: summarizeCredentialEntry(redacted),
-        usageHints: credentialUsageHints(redacted),
-        summary,
+        credentialCount: credentials.length,
+        credentials,
       };
     },
   });

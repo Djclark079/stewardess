@@ -1201,7 +1201,7 @@ const ChatMessageBubble = memo(function ChatMessageBubble({
   const toolEvents = useMemo(() => rawToolEvents ?? [], [rawToolEvents]);
   const playbookRunLink: ChatMessagePlaybookRunLink | undefined = msg.metadata?.playbookRun;
   const showWidgets = msg.role === "assistant" && toolEvents.length > 0;
-  const messageContent = msg.content || (msg.streaming ? "Steward is working..." : "");
+  const messageContent = msg.content || (msg.streaming ? "Stewardess is working..." : "");
   const orderedBlocks = useMemo(
     () => (msg.role === "assistant" ? buildAssistantBlocks(messageContent, toolEvents) : []),
     [messageContent, msg.role, toolEvents],
@@ -1331,6 +1331,7 @@ export function ChatWorkspace({
   const {
     sessions,
     sessionsLoading,
+    sessionsError,
     sending,
     sendStartedAt,
     streamingSessionId,
@@ -1351,6 +1352,10 @@ export function ChatWorkspace({
 
   // Chat input
   const [input, setInput] = useState("");
+  const [deliveryFailed, setDeliveryFailed] = useState(false);
+  const [insecure, setInsecure] = useState(false);
+  const submitting = useRef(false);
+  useEffect(() => { setInsecure(!window.isSecureContext); }, []);
   const [sendElapsedMs, setSendElapsedMs] = useState(0);
   const [stickToBottom, setStickToBottom] = useState(true);
   const [selectedProvider, setSelectedProvider] = useState<LLMProvider>("openai");
@@ -1818,13 +1823,19 @@ export function ChatWorkspace({
 
   const handleSend = useCallback(async () => {
     const trimmed = input.trim();
-    if (!trimmed) return;
-    setInput("");
-    await sendMessage({
-      text: trimmed,
-      suppressUserMessage: false,
-      autoTitle: true,
-    });
+    if (!trimmed || submitting.current) return;
+    submitting.current = true;
+    setDeliveryFailed(false);
+    let delivered = false;
+    try {
+      delivered = await sendMessage({ text: trimmed, suppressUserMessage: false, autoTitle: true });
+      if (delivered) setInput(current => current === input ? "" : current);
+    } catch {
+      // Session creation or browser APIs can fail before a stream exists.
+    } finally {
+      submitting.current = false;
+      setDeliveryFailed(!delivered);
+    }
   }, [input, sendMessage]);
 
   useEffect(() => {
@@ -2015,7 +2026,13 @@ export function ChatWorkspace({
               </div>
             )}
 
-            {!sessionsLoading && listedSessions.length === 0 && (
+            {!sessionsLoading && sessionsError && (
+              <div role="alert" className="px-3 py-2 text-sm">
+                Chat history could not load.{" "}
+                <button type="button" className="underline" onClick={() => void refreshSessions()}>Retry</button>
+              </div>
+            )}
+            {!sessionsLoading && !sessionsError && listedSessions.length === 0 && (
               <p className="px-2 py-8 text-center text-xs text-muted-foreground">
                 {deviceAttachedSessionCount > 0 && !showDeviceChats
                   ? "Device chats are hidden. Show them to browse attached conversations."
@@ -2123,11 +2140,11 @@ export function ChatWorkspace({
             <Bot className={cn("h-5 w-5 text-primary", compact && "h-4 w-4")} />
             <h1
               className={cn("steward-heading-font truncate text-sm font-semibold", compact && "text-[13px]")}
-              title={activeSessionId ? activeSession?.title ?? "Chat" : "Chat with Steward"}
+              title={activeSessionId ? activeSession?.title ?? "Chat" : "Chat with Stewardess"}
             >
               {activeSessionId
                 ? activeSession?.title ?? "Chat"
-                : "Chat with Steward"}
+                : "Chat with Stewardess"}
             </h1>
             {activeSessionDevice && (
               <Badge
@@ -2253,7 +2270,7 @@ export function ChatWorkspace({
                 </div>
                 <h2 className="mt-4 text-lg font-semibold">Start a conversation</h2>
                 <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-                  Ask Steward about your network, diagnose issues, or request remediation
+                  Ask Stewardess about your network, diagnose issues, or request remediation
                   actions.
                 </p>
                 {pendingSessionDeviceId && deviceById.get(pendingSessionDeviceId) && (
@@ -2340,13 +2357,19 @@ export function ChatWorkspace({
             compact && "px-3 py-2 md:px-4",
           )}
         >
+          {insecure && <p role="status" className="mb-2 text-xs text-amber-600">
+            This connection is insecure. Use HTTPS or an SSH tunnel before sending private information.
+          </p>}
+          {deliveryFailed && <p role="alert" className="mb-2 text-xs text-destructive">
+            Delivery could not be confirmed. Check the conversation before retrying.
+          </p>}
           <div className="flex items-end gap-2">
             <Textarea
               ref={textareaRef}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Ask Steward anything about your environment..."
+              placeholder="Ask Stewardess anything about your environment..."
               className={cn("min-h-[44px] max-h-[160px] resize-none", compact && "min-h-[40px] max-h-[132px]")}
               rows={1}
               disabled={enabledProviders.length === 0 || Boolean(chatBlockReason)}

@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { isAuthorized } from "@/lib/auth/guard";
+import { roleHasPermission } from "@/lib/auth/rbac";
+import { getAuthContext, isAuthorized } from "@/lib/auth/guard";
 import { startDeviceAdoption } from "@/lib/adoption/orchestrator";
 import { getDeviceNameValidationError, normalizeDeviceName } from "@/lib/devices/naming";
 import { getDeviceAdoptionStatus } from "@/lib/state/device-adoption";
@@ -14,6 +15,7 @@ const ADOPTION_RECOMMENDATION_TITLE = /adopt\s+.+\s+for\s+active\s+management/i;
 const updateDeviceSchema = z.object({
   name: z.string().trim().min(1).max(128).optional(),
   type: z.enum(DEVICE_TYPE_VALUES).optional(),
+  environmentLabel: z.enum(["prod", "staging", "dev", "lab"]).optional(),
   autonomyTier: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
   tags: z.array(z.string().min(1)).optional(),
   adoptionStatus: z.enum(["discovered", "adopted", "ignored"]).optional(),
@@ -74,6 +76,13 @@ export async function PATCH(
     );
   }
 
+  const { autonomyTier, environmentLabel } = payload.data;
+  const auth = getAuthContext(request);
+  if ((autonomyTier !== undefined || environmentLabel !== undefined)
+    && (!auth.role || !roleHasPermission(auth.role, "admin"))) {
+    return NextResponse.json({ error: "Device policy requires administrator access" }, { status: 403 });
+  }
+
   const state = await stateStore.getState();
   const device = state.devices.find((d) => d.id === id);
   if (!device) {
@@ -115,6 +124,7 @@ export async function PATCH(
     updates.name = normalizedName;
   }
 
+  if (environmentLabel !== undefined) updates.environmentLabel = environmentLabel;
   if (payload.data.autonomyTier !== undefined) {
     device.autonomyTier = payload.data.autonomyTier;
     updates.autonomyTier = payload.data.autonomyTier;
@@ -193,7 +203,7 @@ export async function PATCH(
 
   device.lastChangedAt = new Date().toISOString();
 
-  await stateStore.upsertDevice(device);
+  Object.assign(device, await stateStore.upsertDevice(device, { autonomyTier, environmentLabel }));
 
   const changedFields = Object.keys(updates).join(", ");
   await stateStore.addAction({
@@ -202,6 +212,7 @@ export async function PATCH(
     message: `Device updated: ${device.name} (${changedFields})`,
     context: {
       deviceId: device.id,
+      principal: auth.user?.id ?? auth.serviceId,
       updates,
     },
   });

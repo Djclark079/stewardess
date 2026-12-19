@@ -161,7 +161,7 @@ export function DeviceMissionsPanel({
 
             {(payload?.missions ?? []).length === 0 ? (
               <div className="rounded-lg border border-dashed border-border/70 px-4 py-10 text-center text-sm text-muted-foreground">
-                No missions currently cover this device. Configure scope from the Missions page if Steward should own it explicitly.
+                No missions currently cover this device. Configure scope from the Missions page if Stewardess should own it explicitly.
               </div>
             ) : (
               <div className="space-y-3">

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { savedProviderKey } from "@/lib/llm/provider-key";
 import { getProviderConfig } from "@/lib/llm/config";
 import {
   type AnthropicOAuthSession,
@@ -73,25 +74,39 @@ function parseModelIds(payload: unknown): string[] {
   return [];
 }
 
+class ModelListError extends Error {
+  constructor(readonly status: number) {
+    super(`Model list request failed (HTTP ${status}).`);
+  }
+}
+
+export function modelListFailure(error: unknown): string {
+  if (error instanceof ModelListError) {
+    if ([401, 403].includes(error.status)) return "Provider rejected authentication. Check the API key and permissions.";
+    return error.message;
+  }
+  if (error instanceof Error && error.name === "TimeoutError") return "Provider timed out. Check connectivity.";
+  return "Could not retrieve models. Check the endpoint, credentials and model listing support.";
+}
+
 async function fetchJson(
   url: string,
   init?: RequestInit,
 ): Promise<Record<string, unknown>> {
   const res = await fetch(url, {
     ...init,
+    redirect: "error",
+    cache: "no-store",
     signal: AbortSignal.timeout(MODEL_LIST_TIMEOUT_MS),
   });
 
   if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(
-      `Model list request failed (${res.status} ${res.statusText}) for ${url}${body ? `: ${body}` : ""}`,
-    );
+    throw new ModelListError(res.status);
   }
 
   const json = (await res.json()) as unknown;
   if (!json || typeof json !== "object") {
-    throw new Error(`Invalid model list response from ${url}`);
+    throw new Error("Invalid model list response.");
   }
   return json as Record<string, unknown>;
 }
@@ -99,13 +114,13 @@ async function fetchJson(
 async function resolveProviderToken(
   provider: LLMProvider,
   tokenOverride?: string,
+  config?: Awaited<ReturnType<typeof getProviderConfig>>,
 ): Promise<string | undefined> {
   if (tokenOverride) {
     return tokenOverride;
   }
 
-  const config = await getProviderConfig(provider);
-  const apiKey = await vault.getSecret(`llm.api.${provider}.key`);
+  const apiKey = await savedProviderKey(provider, config?.baseUrl);
   if (apiKey) return apiKey;
   if (config?.oauthTokenSecret) {
     const oauthToken = await vault.getSecret(config.oauthTokenSecret);
@@ -194,14 +209,13 @@ async function fetchGoogleModels(options?: {
 
   for (let i = 0; i < 5; i++) {
     const url = new URL("https://generativelanguage.googleapis.com/v1beta/models");
-    if (apiKey) {
-      url.searchParams.set("key", apiKey);
-    }
+
     if (pageToken) {
       url.searchParams.set("pageToken", pageToken);
     }
 
     const headers: Record<string, string> = {};
+    if (apiKey) headers["x-goog-api-key"] = apiKey;
     if (!apiKey && options?.bearerToken) {
       headers.Authorization = `Bearer ${options.bearerToken}`;
     }
@@ -289,10 +303,7 @@ async function fetchAnthropicModels(options?: {
   }
 
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
-    throw new Error(
-      `Model list request failed (${response.status} ${response.statusText}) for https://api.anthropic.com/v1/models${body ? `: ${body}` : ""}`,
-    );
+    throw new ModelListError(response.status);
   }
 
   const payload = await response.json() as Record<string, unknown>;
@@ -400,10 +411,7 @@ export async function resolveCallableAnthropicOAuthModel(
     }
 
     if (response.status === 429 || response.status >= 500) {
-      const body = await response.text().catch(() => "");
-      throw new Error(
-        `Anthropic model validation failed (${response.status} ${response.statusText}) for ${model}${body ? `: ${body}` : ""}`,
-      );
+      throw new ModelListError(response.status);
     }
 
     return false;
@@ -467,6 +475,7 @@ const OPENAI_REASONING_MODEL_PATTERN = /^(gpt-5(?:[.-]|$)|o1(?:[.-]|$)|o3(?:[.-]
 const DEEPSEEK_REASONING_MODEL_PATTERN = /^deepseek-reasoner$/i;
 
 export function modelSupportsTemperature(provider: LLMProvider, model?: string): boolean {
+  if (provider === "custom") return false;
   const normalizedModel = normalizeProviderModel(provider, model)?.toLowerCase() ?? "";
   if (!normalizedModel) {
     return true;
@@ -482,10 +491,15 @@ export function modelSupportsTemperature(provider: LLMProvider, model?: string):
   }
 }
 
+export function invalidateProviderModels(provider: LLMProvider) {
+  for (const key of modelCache.keys()) if (key.startsWith(provider + ":")) modelCache.delete(key);
+}
+
 export async function listProviderModelsFromApi(
   provider: LLMProvider,
   options?: {
     forceRefresh?: boolean;
+    draft?: boolean;
     tokenOverride?: string;
     oauthTokenOverride?: string;
     baseUrlOverride?: string;
@@ -493,8 +507,12 @@ export async function listProviderModelsFromApi(
 ): Promise<string[]> {
   const config = await getProviderConfig(provider);
   const meta = getProviderMeta(provider);
-  const token = await resolveProviderToken(provider, options?.tokenOverride);
-  const baseUrl = options?.baseUrlOverride ?? config?.baseUrl ?? meta?.defaultBaseUrl;
+  const savedUrl = config?.baseUrl ?? meta?.defaultBaseUrl;
+  const baseUrl = options?.baseUrlOverride ?? savedUrl;
+  const token = await resolveProviderToken(provider, options?.tokenOverride, config);
+  if (options?.baseUrlOverride && baseUrl !== savedUrl && !options.tokenOverride && token) {
+    throw new Error("Saved credentials cannot be sent to a different endpoint.");
+  }
   const cacheMode = provider === "openai"
     ? await resolveOpenAIModelCacheMode(options?.tokenOverride)
     : undefined;
@@ -504,7 +522,7 @@ export async function listProviderModelsFromApi(
   );
   const forceRefresh = options?.forceRefresh === true;
 
-  if (!forceRefresh) {
+  if (!forceRefresh && !options?.draft) {
     const cached = modelCache.get(cacheKey);
     if (cached && Date.now() - cached.fetchedAt < MODEL_LIST_CACHE_TTL_MS) {
       return cached.models;
@@ -597,6 +615,6 @@ export async function listProviderModelsFromApi(
   }
 
   const normalized = uniqueSorted(models.map((model) => normalizeProviderModel(provider, model) ?? model));
-  modelCache.set(cacheKey, { fetchedAt: Date.now(), models: normalized });
+  if (!options?.draft) modelCache.set(cacheKey, { fetchedAt: Date.now(), models: normalized });
   return normalized;
 }

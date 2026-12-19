@@ -116,6 +116,7 @@ export interface AdapterWebFlowRecipe {
 }
 
 export interface AdapterManifest {
+  runner?: { sdk: "stewardess.profile.v1"; signerId: string; signature: string };
   /** Unique adapter ID, e.g. "com.example.unifi-discovery" */
   id: string;
   /** Human-readable name */
@@ -153,6 +154,7 @@ export interface AdapterManifest {
 export type AdapterSource = "file" | "managed";
 
 export interface AdapterRuntimeContext {
+  isCurrent?: () => boolean;
   adapterId: string;
   source: AdapterSource;
   manifest: AdapterManifest;

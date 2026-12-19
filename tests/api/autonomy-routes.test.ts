@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -370,7 +371,7 @@ describe("autonomy routes", () => {
         body: JSON.stringify({
           slug: "trusted-lab",
           name: "Trusted Lab",
-          publicKeyPem: "-----BEGIN PUBLIC KEY-----\\nZmFrZQ==\\n-----END PUBLIC KEY-----",
+          publicKeyPem: generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString(),
         }),
       }) as never,
     );

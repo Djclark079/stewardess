@@ -32,11 +32,28 @@ export function pkceCodeChallenge(verifier: string): string {
   return createHash("sha256").update(verifier).digest("base64url");
 }
 
+export const oidcCookie = "steward_oidc_flow";
+
+export function oidcFlowKey(state: string, browser: string, redirect: string, auth: AuthSettings["oidc"]) {
+  return createHash("sha256").update(JSON.stringify([
+    state, browser, redirect, auth.issuer, auth.clientId, auth.scopes, auth.autoProvision, auth.defaultRole,
+  ])).digest("hex");
+}
+
+function requireHttps(value: string, issuer = false) {
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.username || url.password || value.includes("#")
+    || (issuer && value.includes("?"))) throw new Error("Invalid OIDC endpoint.");
+}
+
 export async function fetchOidcDiscovery(issuer: string): Promise<OidcDiscovery> {
+  requireHttps(issuer, true);
   const wellKnownUrl = `${issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`;
   const res = await fetch(wellKnownUrl, {
     method: "GET",
     cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) {
     throw new Error(`OIDC discovery failed (${res.status}).`);
@@ -49,6 +66,11 @@ export async function fetchOidcDiscovery(issuer: string): Promise<OidcDiscovery>
     || !payload.issuer
   ) {
     throw new Error("OIDC discovery document is missing required fields.");
+  }
+  if (payload.issuer !== issuer) throw new Error("OIDC issuer mismatch.");
+  for (const endpoint of [payload.authorization_endpoint, payload.token_endpoint, payload.jwks_uri]) {
+    if (typeof endpoint !== "string") throw new Error("Invalid OIDC endpoint.");
+    requireHttps(endpoint);
   }
   return payload as OidcDiscovery;
 }
@@ -99,11 +121,12 @@ export async function exchangeOidcCode(input: {
     },
     body: params.toString(),
     cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
   });
 
   if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(`OIDC token exchange failed (${res.status}): ${detail.slice(0, 200)}`);
+    throw new Error(`OIDC token exchange failed (${res.status}).`);
   }
 
   return await res.json() as OidcTokens;
@@ -119,7 +142,11 @@ export async function verifyOidcIdToken(input: {
   const { payload } = await jwtVerify(input.idToken, jwks, {
     issuer: input.discovery.issuer,
     audience: input.clientId,
+    requiredClaims: ["exp", "iat", "sub", "nonce"],
+    algorithms: ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"],
   });
+  if ((payload.azp !== undefined || (Array.isArray(payload.aud) && payload.aud.length > 1))
+    && payload.azp !== input.clientId) throw new Error("OIDC authorized party mismatch.");
   if (payload.nonce !== input.nonce) {
     throw new Error("OIDC nonce validation failed.");
   }

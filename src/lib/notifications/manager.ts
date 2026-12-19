@@ -1,4 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { createHash, randomUUID } from "node:crypto";
+import { maskSecrets } from "@/lib/llm/prompt-firewall";
 import { vault } from "@/lib/security/vault";
 import { stateStore } from "@/lib/state/store";
 import type {
@@ -60,20 +62,56 @@ function channelMatchesEvent(channel: NotificationChannel, event: NotificationEv
   return true;
 }
 
+// The audit queue must not contain the receiver URL, thread or secret reference.
+function destinationBinding(channel: NotificationChannel) {
+  return createHash("sha256").update(JSON.stringify([
+    channel.id, channel.kind, channel.target, channel.vaultSecretRef ?? null,
+    channelOptions(channel.kind, channel.configJson) ?? null,
+  ])).digest("hex");
+}
+
+interface Dispatch {
+  delivery: NotificationDelivery;
+  check: () => void;
+}
+
 function notificationText(event: NotificationEventInput): string {
   const severityLine = event.severity ? `Severity: ${event.severity}\n` : "";
   return `${event.title}\n${severityLine}${event.body}`.trim();
 }
 
-async function fetchText(response: Response): Promise<string> {
+export function validWebhookTarget(target: string) {
   try {
-    return await response.text();
-  } catch {
-    return "";
-  }
+    const url = new URL(target);
+    return url.protocol === "https:" && !url.username && !url.password && !/[?#]/.test(target);
+  } catch { return false; }
 }
 
-async function deliverTelegram(channel: NotificationChannel, event: NotificationEventInput): Promise<void> {
+const webhookOptions = z.object({
+  secretHeaderName: z.enum(["Authorization", "X-API-Key", "X-Auth-Token"]).optional(),
+  secretHeaderPrefix: z.enum(["Bearer ", "Basic ", ""]).optional(),
+}).strict();
+const telegramOptions = z.object({
+  disableNotification: z.boolean().optional(),
+  messageThreadId: z.union([z.number().int().positive(), z.string().regex(/^[1-9][0-9]{0,15}$/)]).optional(),
+}).strict();
+
+export function channelOptions(kind: NotificationChannel["kind"], config: unknown) {
+  return (kind === "webhook" ? webhookOptions : telegramOptions).safeParse(config).data;
+}
+
+class DeliveryFailure extends Error {}
+
+async function postNotification(url: string, options: RequestInit) {
+  const response = await fetch(url, {
+    ...options, redirect: "error", signal: AbortSignal.timeout(15_000),
+  });
+  // A receiver may echo authentication headers or sensitive payloads.
+  await response.body?.cancel().catch(() => undefined);
+  if (!response.ok) throw new DeliveryFailure("Notification receiver returned HTTP " + response.status);
+}
+
+async function deliverTelegram(channel: NotificationChannel, event: NotificationEventInput, dispatch: Dispatch): Promise<void> {
   const tokenRef = channel.vaultSecretRef;
   if (!tokenRef) {
     throw new Error("Telegram channel is missing a bot token secret");
@@ -94,33 +132,25 @@ async function deliverTelegram(channel: NotificationChannel, event: Notification
     payload.message_thread_id = messageThreadId;
   }
 
-  const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+  dispatch.check();
+  await postNotification(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(payload),
   });
-
-  if (!response.ok) {
-    const body = await fetchText(response);
-    throw new Error(`Telegram delivery failed (${response.status}): ${body || response.statusText}`);
-  }
 }
 
-async function deliverWebhook(channel: NotificationChannel, event: NotificationEventInput): Promise<void> {
+async function deliverWebhook(channel: NotificationChannel, event: NotificationEventInput, dispatch: Dispatch): Promise<void> {
+  if (!validWebhookTarget(channel.target)) {
+    throw new DeliveryFailure("Webhook requires HTTPS without embedded credentials");
+  }
   const config = asRecord(channel.configJson);
   const headers: Record<string, string> = {
+    "Idempotency-Key": dispatch.delivery.id,
     "Content-Type": "application/json",
   };
-
-  if (config.headers && typeof config.headers === "object" && !Array.isArray(config.headers)) {
-    for (const [key, value] of Object.entries(config.headers as Record<string, unknown>)) {
-      if (typeof value === "string" && key.trim().length > 0) {
-        headers[key] = value;
-      }
-    }
-  }
 
   if (channel.vaultSecretRef) {
     const secret = await vault.getSecret(channel.vaultSecretRef);
@@ -136,7 +166,8 @@ async function deliverWebhook(channel: NotificationChannel, event: NotificationE
     headers[headerName] = `${headerPrefix}${secret}`;
   }
 
-  const response = await fetch(channel.target, {
+  dispatch.check();
+  await postNotification(channel.target, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -146,23 +177,21 @@ async function deliverWebhook(channel: NotificationChannel, event: NotificationE
       body: event.body,
       severity: event.severity ?? null,
       metadata: event.metadata ?? {},
-      sentAt: nowIso(),
+      sentAt: dispatch.delivery.createdAt,
     }),
   });
-
-  if (!response.ok) {
-    const body = await fetchText(response);
-    throw new Error(`Webhook delivery failed (${response.status}): ${body || response.statusText}`);
-  }
 }
 
-async function deliverNotification(channel: NotificationChannel, event: NotificationEventInput): Promise<void> {
+async function deliverNotification(channel: NotificationChannel, event: NotificationEventInput, dispatch: Dispatch): Promise<void> {
+  if (!channelOptions(channel.kind, channel.configJson)) {
+    throw new DeliveryFailure("Replace unsupported notification settings before delivery");
+  }
   if (channel.kind === "telegram") {
-    await deliverTelegram(channel, event);
+    await deliverTelegram(channel, event, dispatch);
     return;
   }
   if (channel.kind === "webhook") {
-    await deliverWebhook(channel, event);
+    await deliverWebhook(channel, event, dispatch);
     return;
   }
   throw new Error(`Unsupported notification channel kind: ${channel.kind}`);
@@ -174,107 +203,156 @@ export function redactNotificationChannel(channel: NotificationChannel): Redacte
     name: channel.name,
     kind: channel.kind,
     enabled: channel.enabled,
-    target: channel.target,
+    target: channel.kind === "webhook"
+      ? (validWebhookTarget(channel.target) ? new URL(channel.target).origin : "[redacted]")
+      : channel.target,
     eventKinds: channel.eventKinds,
     minimumSeverity: channel.minimumSeverity,
-    configJson: channel.configJson,
+    configJson: channelOptions(channel.kind, channel.configJson) ?? {},
     createdAt: channel.createdAt,
     updatedAt: channel.updatedAt,
     hasSecret: Boolean(channel.vaultSecretRef),
   };
 }
 
-export async function enqueueNotificationEvent(event: NotificationEventInput): Promise<number> {
+function publicText(value: unknown, limit: number) {
+  if (typeof value !== "string") return "";
+  return maskSecrets(value).replace(/\bhttps?:\/\/[^\s]+/gi, "[link removed]").slice(0, limit);
+}
+
+function deliveryMetadata(input: unknown) {
+  const data = asRecord(input);
+  return {
+    ...(typeof data.deviceId === "string" ? { deviceId: publicText(data.deviceId, 256) } : {}),
+    ...(typeof data.actionClass === "string" && /^[A-D]$/.test(data.actionClass) ? { actionClass: data.actionClass } : {}),
+    ...(typeof data.expiresAt === "string" && z.string().datetime().safeParse(data.expiresAt).success
+      ? { expiresAt: data.expiresAt } : {}),
+  };
+}
+
+function safeEvent(input: NotificationEventInput): NotificationEventInput {
+  return {
+    kind: input.kind, eventRef: publicText(input.eventRef, 256), dedupeKey: input.dedupeKey,
+    title: publicText(input.title, 256), body: publicText(input.body, 3000),
+    severity: input.severity, metadata: deliveryMetadata(input.metadata),
+  };
+}
+
+export function redactDelivery(row: NotificationDelivery): NotificationDelivery {
+  return {
+    ...row, summary: publicText(row.summary, 256),
+    eventRef: publicText(row.eventRef, 256),
+    lastError: row.lastError ? "Delivery failed. Check destination and vault access." : undefined,
+    payloadJson: {
+      title: publicText(row.payloadJson?.title, 256),
+      metadata: deliveryMetadata(row.payloadJson?.metadata),
+    },
+  };
+}
+
+function pendingDelivery(id: string, channelId: string, event: NotificationEventInput, createdAt: string): NotificationDelivery {
+  return {
+    id,
+    channelId,
+    eventKind: event.kind,
+    eventRef: event.eventRef,
+    summary: event.title,
+    payloadJson: {
+      title: event.title,
+      body: event.body,
+      severity: event.severity ?? null,
+      metadata: event.metadata ?? {},
+    },
+    status: "pending",
+    attempts: 0,
+    createdAt,
+    updatedAt: createdAt,
+  };
+}
+
+export async function enqueueNotificationEvent(input: NotificationEventInput): Promise<number> {
+  const event = safeEvent(input);
   const channels = stateStore.getNotificationChannels().filter((channel) => channelMatchesEvent(channel, event));
   let enqueued = 0;
 
   for (const channel of channels) {
-    const delivery: NotificationDelivery = {
-      id: randomUUID(),
-      channelId: channel.id,
-      eventKind: event.kind,
-      eventRef: event.eventRef,
-      summary: event.title,
-      payloadJson: {
-        title: event.title,
-        body: event.body,
-        severity: event.severity ?? null,
-        metadata: event.metadata ?? {},
-      },
-      status: "pending",
-      attempts: 0,
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    };
-    stateStore.upsertNotificationDelivery(delivery);
-    stateStore.enqueueDurableJob(
+    const delivery = pendingDelivery(randomUUID(), channel.id, event, nowIso());
+    // The durable job owns the idempotency key. Only the winning insert
+    // creates a delivery. A worker can rebuild it after a crash between DBs.
+    const queued = stateStore.enqueueDurableJob(
       NOTIFICATION_JOB_KIND,
       {
         deliveryId: delivery.id,
+        deliveryCreatedAt: delivery.createdAt,
+        destinationBinding: destinationBinding(channel),
         channelId: channel.id,
         event,
       },
       `${NOTIFICATION_JOB_KIND}:${channel.id}:${event.dedupeKey}`,
     );
-    enqueued += 1;
+    if (queued) {
+      stateStore.upsertNotificationDelivery(delivery, true);
+      enqueued += 1;
+    }
   }
 
   return enqueued;
 }
 
-export async function processNotificationJobs(limit = 25): Promise<NotificationWorkerSummary> {
-  const jobs = stateStore.claimDurableJobs(limit, { kinds: [NOTIFICATION_JOB_KIND] });
+export async function processNotificationJobs(limit = 25, mayClaim = () => true): Promise<NotificationWorkerSummary> {
+  let claimed = 0;
   let delivered = 0;
   let failed = 0;
 
-  for (const job of jobs) {
+  while (claimed < limit && mayClaim()) {
+    const [job] = stateStore.claimDurableJobs(1, { kinds: [NOTIFICATION_JOB_KIND] });
+    if (!job) break;
+    claimed++;
+    if (!stateStore.ownsDurableJob(job)) continue;
     const deliveryId = typeof job.payload.deliveryId === "string" ? job.payload.deliveryId : "";
     const channelId = typeof job.payload.channelId === "string" ? job.payload.channelId : "";
-    const event = asRecord(job.payload.event) as unknown as NotificationEventInput;
+    const event = safeEvent(asRecord(job.payload.event) as unknown as NotificationEventInput);
 
-    const delivery = deliveryId ? stateStore.getNotificationDeliveryById(deliveryId) : null;
+    let delivery = deliveryId ? stateStore.getNotificationDeliveryById(deliveryId) : null;
     const channel = channelId ? stateStore.getNotificationChannelById(channelId) : null;
-    if (!delivery || !channel) {
+    if (!delivery && channel && deliveryId && typeof job.payload.deliveryCreatedAt === "string") {
+      stateStore.upsertNotificationDelivery(pendingDelivery(deliveryId, channelId, event, job.payload.deliveryCreatedAt), true);
+      delivery = stateStore.getNotificationDeliveryById(deliveryId);
+    }
+    if (delivery?.status === "delivered") {
+      stateStore.completeDurableJob(job);
+      continue;
+    }
+    const eligible = (current: NotificationChannel | null) => current !== null
+      && channelMatchesEvent(current, event) && destinationBinding(current) === job.payload.destinationBinding;
+    if (!delivery || delivery.channelId !== channelId || !channel || !eligible(channel)) {
       if (delivery) {
         stateStore.upsertNotificationDelivery({
           ...delivery,
           status: "failed",
           attempts: delivery.attempts + 1,
-          lastError: "Notification delivery target no longer exists",
+          lastError: "Notification destination missing, changed or no longer eligible",
           updatedAt: nowIso(),
         });
       }
-      stateStore.completeDurableJob(job.id);
+      stateStore.completeDurableJob(job);
       failed += 1;
       continue;
     }
 
     try {
-      await deliverNotification(channel, event);
-      stateStore.upsertNotificationDelivery({
-        ...delivery,
-        status: "delivered",
-        attempts: delivery.attempts + 1,
-        lastError: undefined,
-        deliveredAt: nowIso(),
-        updatedAt: nowIso(),
-      });
-      stateStore.completeDurableJob(job.id);
-      delivered += 1;
-
-      void stateStore.addAction({
-        actor: "steward",
-        kind: "notification",
-        message: `Delivered ${event.kind} notification via ${channel.kind}`,
-        context: {
-          channelId: channel.id,
-          deliveryId: delivery.id,
-          eventKind: event.kind,
-          eventRef: event.eventRef,
+      await deliverNotification(channel, event, {
+        delivery,
+        check() {
+          // Vault reads yield. Recheck the claim and receiver immediately before fetch.
+          if (!stateStore.ownsDurableJob(job) || !eligible(stateStore.getNotificationChannelById(channelId))) {
+            throw new DeliveryFailure("Notification authorization changed before dispatch");
+          }
         },
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      if (!stateStore.ownsDurableJob(job)) continue;
+      const message = error instanceof DeliveryFailure ? error.message : "Notification delivery failed. Check destination and vault access.";
       stateStore.upsertNotificationDelivery({
         ...delivery,
         status: "failed",
@@ -282,13 +360,38 @@ export async function processNotificationJobs(limit = 25): Promise<NotificationW
         lastError: message,
         updatedAt: nowIso(),
       });
-      stateStore.failDurableJob(job.id, message, Math.min(15 * 60_000, 30_000 * Math.max(1, job.attempts + 1)));
+      stateStore.failDurableJob(job, message, Math.min(15 * 60_000, 30_000 * Math.max(1, job.attempts)));
       failed += 1;
+      continue;
     }
+    // A failed queue acknowledgement must never downgrade a recorded delivery.
+    if (!stateStore.ownsDurableJob(job)) continue;
+    stateStore.upsertNotificationDelivery({
+      ...delivery,
+      status: "delivered",
+      attempts: delivery.attempts + 1,
+      lastError: undefined,
+      deliveredAt: nowIso(),
+      updatedAt: nowIso(),
+    });
+    stateStore.completeDurableJob(job);
+    delivered += 1;
+
+    void stateStore.addAction({
+      actor: "steward",
+      kind: "notification",
+      message: `Delivered ${event.kind} notification via ${channel.kind}`,
+      context: {
+        channelId: channel.id,
+        deliveryId: delivery.id,
+        eventKind: event.kind,
+        eventRef: event.eventRef,
+      },
+    });
   }
 
   return {
-    claimed: jobs.length,
+    claimed,
     delivered,
     failed,
   };

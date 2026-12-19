@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { isAuthorized } from "@/lib/auth/guard";
+import { chatAccess } from "@/lib/chat/access";
 import { gatewayRepository } from "@/lib/gateway/repository";
 import { missionRepository } from "@/lib/missions/repository";
 import { stateStore } from "@/lib/state/store";
@@ -10,11 +10,12 @@ import { subagentRepository } from "@/lib/subagents/repository";
 export const runtime = "nodejs";
 
 export async function GET(request: NextRequest) {
-  if (!isAuthorized(request)) {
+  const access = chatAccess(request);
+  if (!access) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const sessions = stateStore.getChatSessions();
+  const sessions = stateStore.getChatSessions(access);
   return NextResponse.json(sessions);
 }
 
@@ -29,7 +30,8 @@ const createSchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
-  if (!isAuthorized(request)) {
+  const access = chatAccess(request);
+  if (!access) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -47,6 +49,7 @@ export async function POST(request: NextRequest) {
   if (payload.data.subagentId && !subagentRepository.getById(payload.data.subagentId)) {
     return NextResponse.json({ error: "Subagent not found" }, { status: 404 });
   }
+  if (payload.data.gatewayThreadId && !access.includeUnattributed) return NextResponse.json({ error: "Owner required for gateway links" }, { status: 403 });
   if (payload.data.gatewayThreadId && !gatewayRepository.getThreadById(payload.data.gatewayThreadId)) {
     return NextResponse.json({ error: "Gateway thread not found" }, { status: 404 });
   }
@@ -67,7 +70,7 @@ export async function POST(request: NextRequest) {
     updatedAt: now,
   };
 
-  stateStore.createChatSession(session);
+  stateStore.createChatSession(session, access.principal);
   if (gatewayThread) {
     gatewayRepository.upsertThread({
       ...gatewayThread,

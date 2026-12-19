@@ -1,3 +1,9 @@
+import { maskSecrets, auditContext } from "@/lib/llm/prompt-firewall";
+import { getAuthUserById } from "@/lib/auth/identity";
+import { roleHasPermission } from "@/lib/auth/rbac";
+import { approvalWithinDeadline } from "@/lib/playbooks/approval-utils";
+import { approvalScope } from "@/lib/playbooks/approval-scope";
+import { evaluatePolicy } from "@/lib/policy/engine";
 import { computeDeviceStateHash, executeOperationWithGates } from "@/lib/adapters/execution-kernel";
 import { getMissingCredentialProtocolsForPlaybook } from "@/lib/adoption/playbook-credentials";
 import { stateStore } from "@/lib/state/store";
@@ -129,7 +135,7 @@ function recordOperation(run: PlaybookRun, device: Device, step: PlaybookStep, o
     mode: step.operation?.mode ?? "read",
     input: {
       deviceId: device.id,
-      operation: step.operation ?? null,
+      kind: step.operation.kind,
     },
     output: step.output ?? "",
     ok,
@@ -163,6 +169,18 @@ function clearWaitingState(run: PlaybookRun): void {
   }
 }
 
+const stoppedChecks = new Map([
+  ["op:systemd:stopped-check", ["failed", "inactive"]],
+  ["op:docker:stopped-check", ["false"]],
+  ["op:windows:stopped-check", ["stopped"]],
+]);
+
+const serviceChecks = new Map([
+  ["op:systemd:active-check", "active"],
+  ["op:docker:running-check", "true"],
+  ["op:windows:service-running-check", "running"],
+]);
+
 async function executeStep(
   step: PlaybookStep,
   run: PlaybookRun,
@@ -194,6 +212,22 @@ async function executeStep(
   });
 
   const output = `${execution.output}\n[gates] ${summarizeGateResults(execution.gateResults)}`.trim();
+  const stopped = stoppedChecks.get(activeStep.operation.id);
+  if (stopped && (!execution.ok || execution.phase !== "executed" || !["process", "response"].includes(execution.proof)
+    || !stopped.includes(execution.output.trim().toLowerCase()))) {
+    return {
+      state: "failed",
+      step: toTerminalStep(activeStep, "failed", "Stopped state was not confirmed. No restart authorized.", execution.gateResults),
+    };
+  }
+  const expected = serviceChecks.get(activeStep.operation.id);
+  if (expected && (!execution.ok || execution.phase !== "executed" || !["process", "response"].includes(execution.proof)
+    || execution.output.trim().toLowerCase() !== expected)) {
+    return {
+      state: "failed",
+      step: toTerminalStep(activeStep, "failed", "Running state was not confirmed by the device.", execution.gateResults),
+    };
+  }
   const waitCondition = waitConditionForStep(activeStep);
   if (!waitCondition) {
     return {
@@ -202,14 +236,14 @@ async function executeStep(
     };
   }
 
-  if (waitCondition.failureRegex?.test(output)) {
+  if (waitCondition.failureRegex?.test(execution.output)) {
     return {
       state: "failed",
       step: toTerminalStep(activeStep, "failed", `${output}\nWait condition matched failure regex.`, execution.gateResults),
     };
   }
 
-  const successMatched = execution.ok && (!waitCondition.successRegex || waitCondition.successRegex.test(output));
+  const successMatched = execution.ok && (!waitCondition.successRegex || waitCondition.successRegex.test(execution.output));
   if (successMatched) {
     return {
       state: "passed",
@@ -253,9 +287,9 @@ async function executeSequence(args: {
   params: Record<string, string>;
   idempotencyPrefix: string;
   approved: boolean;
-  rollbackOverride?: boolean;
+  checkpoint?: Checkpoint;
 }): Promise<SequenceOutcomeState> {
-  const { run, device, steps, phase, expectedStateHash, params, idempotencyPrefix, approved, rollbackOverride } = args;
+  const { run, device, steps, phase, expectedStateHash, params, idempotencyPrefix, approved } = args;
   run.status = phase === "execution"
     ? "executing"
     : phase === "verification"
@@ -268,36 +302,42 @@ async function executeSequence(args: {
       continue;
     }
 
-    const effectiveRun: PlaybookRun = rollbackOverride
-      ? {
-        ...run,
-        policyEvaluation: {
-          ...run.policyEvaluation,
-          decision: "ALLOW_AUTO" as const,
-          reason: "Rollback override",
-        },
+    if (args.checkpoint) {
+      const latest = stateStore.getDeviceById(device.id);
+      if (!latest || !permitted(run, latest, params) || approvalScope(run, latest) !== approvalScope(run, device)) {
+        throw new Error("Playbook authority changed");
       }
-      : run;
+      args.checkpoint(run);
+    }
     const outcome = await executeStep(
       existing,
-      effectiveRun,
+      run,
       device,
       expectedStateHash,
       params,
       `${run.id}:${idempotencyPrefix}:${existing.id}`,
-      rollbackOverride ? true : approved,
+      approved,
     );
 
-    steps[index] = rollbackOverride && outcome.state === "passed"
-      ? { ...outcome.step, status: "rolled_back" }
-      : outcome.step;
+    // Evaluate conditions on the actual response, then retain only masked evidence.
+    const saved: PlaybookStep = {
+      ...outcome.step,
+      output: maskSecrets(outcome.step.output ?? "").slice(0, 8000),
+      gateResults: outcome.step.gateResults?.map(gate => ({
+        ...gate, message: maskSecrets(gate.message), details: gate.details && auditContext(gate.details),
+      })),
+    };
+    steps[index] = phase === "rollback" && outcome.state === "passed"
+      ? { ...saved, status: "rolled_back" }
+      : saved;
     run.evidence.logs.push(`${phase === "verification" ? "Verification" : phase === "rollback" ? "Rollback" : "Step"} "${existing.label}": ${outcome.state}`);
 
-    if (outcome.step.gateResults) {
-      run.evidence.gateResults?.push(...outcome.step.gateResults);
+    if (saved.gateResults) {
+      run.evidence.gateResults?.push(...saved.gateResults);
     }
 
     recordOperation(run, device, steps[index], outcome.state === "passed", expectedStateHash);
+    args.checkpoint?.(run);
 
     if (outcome.state === "waiting" && outcome.wait) {
       setWaitingState(run, phase, steps[index], outcome.wait);
@@ -319,6 +359,31 @@ async function executeSequence(args: {
   return "passed";
 }
 
+function approverStillAuthorized(actor: string): boolean {
+  const mode = stateStore.getAuthSettings().mode;
+  if (actor.startsWith("service:")) {
+    const token = stateStore.getApiTokenRecord();
+    return mode !== "session" && !!token && actor === "service:" + token.id
+      && roleHasPermission(token.role, "operate");
+  }
+  const user = getAuthUserById(actor);
+  return mode !== "token" && !!user && !user.disabled && roleHasPermission(user.role, "operate");
+}
+
+function permitted(run: PlaybookRun, device: Device, params: Record<string, string>): boolean {
+  const decision = evaluatePolicy(run.actionClass, device, stateStore.getPolicyRules(),
+    stateStore.getMaintenanceWindows(), run.policyEvaluation.inputs);
+  const manual = decision.decision === "REQUIRE_APPROVAL" || run.policyEvaluation.decision === "REQUIRE_APPROVAL";
+  const scoped = run.evidence.preSnapshot?.approvalScope;
+  return !(device.id !== run.deviceId || run.policyEvaluation.decision === "DENY" || decision.decision === "DENY"
+    || ((manual || scoped !== undefined) && (!run.approvedAt || !run.approvedBy
+      || !approvalWithinDeadline(run) || !(Date.parse(run.approvedAt) <= Date.now())
+      || scoped !== approvalScope(run, device) || Object.keys(params).length > 0
+      || !approverStillAuthorized(run.approvedBy))));
+}
+
+type Checkpoint = (progress: PlaybookRun) => void;
+
 /**
  * Execute a playbook run through the mandatory lifecycle:
  * preflight -> execute -> verify -> rollback/quarantine
@@ -327,7 +392,23 @@ export async function executePlaybook(
   run: PlaybookRun,
   device: Device,
   params: Record<string, string> = {},
+  checkpoint?: Checkpoint,
 ): Promise<PlaybookRun> {
+  if (!permitted(run, device, params)) {
+    return {
+      ...run, status: "denied", deniedAt: new Date().toISOString(), deniedBy: "system",
+      denialReason: "Policy, approval deadline, operator authority or operation scope changed. Request a new evaluation.",
+    };
+  }
+  // Older queued approvals did not include the device readback. Do not
+  // silently expand their scope, or reuse a preflight from a prior attempt.
+  const recovery = /^playbook:service-recovery:(systemd|docker|windows)$/.exec(run.playbookId);
+  if (recovery && run.steps.some(step => step.operation.mode === "mutate" && step.status !== "passed")
+    && (run.steps[0]?.operation.id !== "op:" + recovery[1] + ":stopped-check"
+      || run.steps[0].operation.mode !== "read" || run.steps[0].status !== "pending")) {
+    return { ...run, status: "denied", deniedBy: "system", deniedAt: new Date().toISOString(),
+      denialReason: "Request a fresh recovery plan with a stopped-state check." };
+  }
   const requiredProtocols = Array.from(
     new Set(
       run.steps
@@ -406,7 +487,27 @@ export async function executePlaybook(
     return current;
   }
 
-  const executionOutcome = await executeSequence({
+  // Resume the recorded phase only. In particular, a waiting rollback
+  // must never replay the failed action or a failed verification.
+  const wait = run.evidence.waiting;
+  const resume = wait?.phase;
+  const phaseSteps = resume === "rollback" ? current.rollbackSteps
+    : resume === "verification" ? current.verificationSteps : current.steps;
+  const waitingIndex = phaseSteps.findIndex(step => step.id === wait?.stepId && step.status === "waiting");
+  if ((run.status === "waiting" || wait) && (run.status !== "waiting" || !wait
+    || !["execution", "verification", "rollback"].includes(wait.phase) || waitingIndex < 0
+    || phaseSteps[waitingIndex].operation.mode !== "read"
+    || phaseSteps.slice(0, waitingIndex).some(step => !["passed", "rolled_back", "skipped"].includes(step.status))
+    || (resume === "verification" && current.steps.some(step => step.status !== "passed"))
+    || (resume === "rollback" && ![...current.steps, ...current.verificationSteps].some(step => step.status === "failed")))) {
+    current.status = "quarantined";
+    current.completedAt = new Date().toISOString();
+    current.failureCount += 1;
+    clearWaitingState(current);
+    current.evidence.logs.push("Inconsistent or unsafe wait checkpoint. Review the last operation.");
+    return current;
+  }
+  const executionOutcome = resume === "rollback" ? "failed" : resume === "verification" ? "passed" : await executeSequence({
     run: current,
     device,
     steps: current.steps,
@@ -414,6 +515,7 @@ export async function executePlaybook(
     expectedStateHash,
     params,
     idempotencyPrefix: "exec",
+    checkpoint,
     approved,
   });
   if (executionOutcome === "waiting") {
@@ -430,6 +532,7 @@ export async function executePlaybook(
       expectedStateHash,
       params,
       idempotencyPrefix: "verify",
+      checkpoint,
       approved,
     });
     if (verificationOutcome === "waiting") {
@@ -451,6 +554,22 @@ export async function executePlaybook(
     return current;
   }
 
+  if (recovery && current.steps[0]?.status === "failed" && stoppedChecks.has(current.steps[0].operation.id)) {
+    current.status = "failed";
+    current.completedAt = new Date().toISOString();
+    current.failureCount += 1;
+    current.evidence.logs.push("Stopped-state preflight failed. No recovery change was attempted.");
+    return current;
+  }
+  // A preflight does not prove a subsequent stop is still safe.
+  if (current.rollbackSteps.some(step => ["service.stop", "container.stop"].includes(step.operation.kind))) {
+    current.status = "quarantined";
+    current.completedAt = new Date().toISOString();
+    current.failureCount += 1;
+    clearWaitingState(current);
+    current.evidence.logs.push("Recovery outcome is uncertain. Check service health before any stop.");
+    return current;
+  }
   if (current.rollbackSteps.length > 0) {
     current.evidence.logs.push("Initiating rollback sequence");
     const rollbackOutcome = await executeSequence({
@@ -461,10 +580,17 @@ export async function executePlaybook(
       expectedStateHash,
       params,
       idempotencyPrefix: "rollback",
-      approved: true,
-      rollbackOverride: true,
+      checkpoint,
+      approved,
     });
     if (rollbackOutcome === "waiting") {
+      return current;
+    }
+    if (rollbackOutcome === "failed") {
+      current.status = "quarantined";
+      current.completedAt = new Date().toISOString();
+      current.failureCount += 1;
+      current.evidence.logs.push("Rollback failed. Verify device state before authorizing another run.");
       return current;
     }
   }
@@ -491,4 +617,25 @@ export async function executePlaybook(
   };
 
   return current;
+}
+
+// Called only after the worker wins the durable quarantine transition. A
+// positive observation cannot establish who performed the previous mutation.
+export async function observeInterruptedRecovery(run: PlaybookRun): Promise<"running" | "unknown"> {
+  const check = run.verificationSteps[0];
+  const adapter = /^playbook:service-recovery:(systemd|docker|windows)$/.exec(run.playbookId)?.[1];
+  if (!adapter || run.family !== "service-recovery" || !["executing", "verifying"].includes(run.status)
+      || run.steps[0]?.status !== "passed" || run.steps[0].operation.id !== "op:" + adapter + ":stopped-check"
+      || run.verificationSteps.length !== 1 || check.operation.mode !== "read"
+      || !serviceChecks.has(check.operation.id) || !check.operation.id.startsWith("op:" + adapter + ":")
+      || !run.evidence.preSnapshot?.approvalScope) return "unknown";
+
+  const device = stateStore.getDeviceById(run.deviceId);
+  if (!device || !permitted(run, device, {}) || !check.operation.adapterId
+      || getMissingCredentialProtocolsForPlaybook(device, {
+        preconditions: { requiredProtocols: [check.operation.adapterId] },
+      }).length) return "unknown";
+  const result = await executeStep(check, run, device, computeDeviceStateHash(device), {},
+    run.id + ":interrupted-readback:" + check.id, true);
+  return result.state === "passed" ? "running" : "unknown";
 }

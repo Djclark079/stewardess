@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import path from "node:path";
-import { existsSync, mkdirSync, renameSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 
 type PathModule = Pick<typeof path.posix, "join" | "resolve" | "sep">;
 
@@ -56,11 +56,11 @@ export function resolveDataDirForCwd(cwdInput: string): string {
 const DATA_DIR = resolveDataDirForCwd(process.cwd());
 const STATE_DB_PATH = path.join(DATA_DIR, "steward_state.db");
 const AUDIT_DB_PATH = path.join(DATA_DIR, "steward_audit.db");
-const CORRUPT_ARCHIVE_DIR = path.join(DATA_DIR, "corrupt-db");
+
 
 let stateDb: Database.Database | null = null;
 let auditDb: Database.Database | null = null;
-let recovering = false;
+
 
 function hasColumn(database: Database.Database, table: string, column: string): boolean {
   const rows = database.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
@@ -210,6 +210,28 @@ function createSchema(database: Database.Database): void {
       timezone  TEXT NOT NULL,
       createdAt TEXT NOT NULL,
       updatedAt TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS site_grants (
+      id TEXT PRIMARY KEY,
+      siteId TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      role TEXT NOT NULL CHECK(role IN ('ReadOnly','Auditor')),
+      tokenHash TEXT UNIQUE NOT NULL,
+      issuedBy TEXT NOT NULL,
+      issuedAt TEXT NOT NULL,
+      expiresAt TEXT NOT NULL,
+      revokedAt TEXT,
+      revokedBy TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_site_grants_site ON site_grants(siteId, issuedAt);
+
+    -- Survive site deletion while the separate audit database is offline.
+    CREATE TABLE IF NOT EXISTS pending_site_revocations (
+      eventId TEXT PRIMARY KEY,
+      grantId TEXT UNIQUE NOT NULL,
+      siteId TEXT NOT NULL,
+      revokedAt TEXT NOT NULL,
+      revokedBy TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS metric_series (
@@ -468,6 +490,14 @@ function createSchema(database: Database.Database): void {
       createdAt TEXT NOT NULL,
       updatedAt TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS chat_images (
+      id TEXT PRIMARY KEY,
+      sessionId TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+      principal TEXT NOT NULL,
+      content BLOB NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_chat_images_session ON chat_images(sessionId);
 
     CREATE TABLE IF NOT EXISTS chat_messages (
       id        TEXT PRIMARY KEY,
@@ -1112,6 +1142,12 @@ function createSchema(database: Database.Database): void {
       ON auth_users(provider, externalId)
       WHERE externalId IS NOT NULL;
 
+    CREATE TABLE IF NOT EXISTS auth_attempts (
+      bucket TEXT PRIMARY KEY,
+      attempts INTEGER NOT NULL,
+      expiresAt INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS auth_sessions (
       id         TEXT PRIMARY KEY,
       userId     TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
@@ -1135,6 +1171,9 @@ function createSchema(database: Database.Database): void {
 
   // Migrate columns before creating indexes that reference them
   ensureColumn(database, "chat_sessions", "deviceId", "TEXT REFERENCES devices(id) ON DELETE SET NULL");
+  ensureColumn(database, "chat_sessions", "principal", "TEXT");
+  ensureColumn(database, "chat_images", "expiresAt", "TEXT");
+  database.exec("CREATE INDEX IF NOT EXISTS idx_chat_images_expiry ON chat_images(expiresAt)");
   ensureColumn(database, "chat_sessions", "missionId", "TEXT");
   ensureColumn(database, "chat_sessions", "subagentId", "TEXT");
   ensureColumn(database, "chat_sessions", "gatewayThreadId", "TEXT");
@@ -1170,6 +1209,18 @@ function createSchema(database: Database.Database): void {
   database.exec(`
     CREATE INDEX IF NOT EXISTS idx_devices_ip ON devices(ip);
     CREATE INDEX IF NOT EXISTS idx_devices_siteId ON devices(siteId);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_site_identity ON devices(siteId, id);
+    CREATE TABLE IF NOT EXISTS site_inventory_addresses (
+      id TEXT PRIMARY KEY,
+      siteId TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+      deviceId TEXT NOT NULL,
+      network TEXT NOT NULL,
+      family INTEGER NOT NULL CHECK(family IN (4,6)),
+      address TEXT NOT NULL,
+      createdAt TEXT NOT NULL,
+      FOREIGN KEY(siteId, deviceId) REFERENCES devices(siteId, id) ON DELETE CASCADE,
+      UNIQUE(siteId, network, address)
+    );
     CREATE INDEX IF NOT EXISTS idx_incidents_severity ON incidents(severity);
     CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
     CREATE INDEX IF NOT EXISTS idx_actions_kind ON actions(kind);
@@ -1194,6 +1245,7 @@ function createSchema(database: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_playbook_runs_createdAt ON playbook_runs(createdAt);
     CREATE INDEX IF NOT EXISTS idx_playbook_runs_updatedAt ON playbook_runs(updatedAt);
     CREATE INDEX IF NOT EXISTS idx_daily_digests_generatedAt ON daily_digests(generatedAt);
+    CREATE INDEX IF NOT EXISTS idx_chat_principal ON chat_sessions(principal, updatedAt DESC);
     CREATE INDEX IF NOT EXISTS idx_chat_sessions_updatedAt ON chat_sessions(updatedAt);
     CREATE INDEX IF NOT EXISTS idx_chat_sessions_deviceId ON chat_sessions(deviceId);
     CREATE INDEX IF NOT EXISTS idx_chat_sessions_missionId ON chat_sessions(missionId, updatedAt DESC);
@@ -1317,6 +1369,8 @@ function createSchema(database: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_device_findings_device_status ON device_findings(deviceId, status);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_device_findings_dedupe_key
       ON device_findings(deviceId, dedupeKey);
+    CREATE INDEX IF NOT EXISTS idx_finding_occurrences_retention
+      ON finding_occurrences(observedAt);
     CREATE INDEX IF NOT EXISTS idx_finding_occurrences_device_observed
       ON finding_occurrences(deviceId, observedAt DESC);
     CREATE INDEX IF NOT EXISTS idx_finding_occurrences_dedupe_observed
@@ -2299,7 +2353,24 @@ export function applyStateSchemaAndMigrations(database: Database.Database): void
   database.pragma("journal_mode = WAL");
   database.pragma("foreign_keys = ON");
   createSchema(database);
+  ensureColumn(database, "devices", "environmentLabel",
+    "TEXT NOT NULL DEFAULT 'prod' CHECK (environmentLabel IN ('prod','staging','dev','lab'))");
+  // Preserve existing automation access once. Never grant Owner on a missing
+  // role after migration, including after a token has been cleared.
+  database.transaction(() => {
+    if (database.prepare("SELECT 1 FROM metadata WHERE key = 'auth.tokenScopeMigrated'").get()) return;
+    database.exec(`
+      INSERT OR IGNORE INTO metadata (key, value)
+        SELECT 'auth.apiTokenRole', 'Owner' FROM metadata WHERE key = 'auth.apiTokenHash' AND value <> '';
+      INSERT OR IGNORE INTO metadata (key, value)
+        SELECT 'auth.apiTokenId', 'legacy' FROM metadata WHERE key = 'auth.apiTokenHash' AND value <> '';
+      INSERT INTO metadata (key, value) VALUES ('auth.tokenScopeMigrated', 'true');
+    `);
+  }).immediate();
   migrateProviderConfigSchema(database);
+  ensureColumn(database, "provider_configs", "temperatureMode", "TEXT");
+  ensureColumn(database, "provider_configs", "apiStyle", "TEXT");
+  ensureColumn(database, "provider_configs", "requestProfile", "TEXT");
   migrateReleaseStateSchema(database);
   migrateLegacyWorkloadArchitecture(database);
   migrateCompletedOnboardingDraftCleanup(database);
@@ -2481,79 +2552,20 @@ export function closeOpenDatabases(): void {
   closeAuditDbQuietly();
 }
 
-function moveIfExists(sourcePath: string, targetPath: string): void {
-  if (!existsSync(sourcePath)) return;
-  try {
-    renameSync(sourcePath, targetPath);
-  } catch (error) {
-    console.error(`[state-db] Could not archive ${sourcePath}`, error);
-  }
-}
-
+// A blank replacement could reopen enrollment or lose the approval history.
+// Preserve the database and WAL for an operator-controlled offline restore.
 export function recoverCorruptDatabase(error: unknown, context: string): boolean {
-  if (!isSqliteCorruptionError(error)) {
-    return false;
+  if (isSqliteCorruptionError(error)) {
+    closeOpenDatabases();
+    console.error(`[state-db] Corruption in ${context}. Stop the service and restore a verified backup.`);
   }
-
-  if (recovering) {
-    return true;
-  }
-
-  recovering = true;
-  try {
-    closeDbQuietly();
-    closeAuditDbQuietly();
-    mkdirSync(CORRUPT_ARCHIVE_DIR, { recursive: true });
-
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const stateBase = path.join(CORRUPT_ARCHIVE_DIR, `steward-state-${stamp}`);
-
-    moveIfExists(STATE_DB_PATH, `${stateBase}.db`);
-    moveIfExists(`${STATE_DB_PATH}-wal`, `${stateBase}.db-wal`);
-    moveIfExists(`${STATE_DB_PATH}-shm`, `${stateBase}.db-shm`);
-
-    // Recreate an empty database + schema immediately.
-    getDb();
-
-    console.error(`[state-db] Recovered from SQLite corruption in ${context}. Archived files at ${stateBase}.*`);
-    return true;
-  } catch (recoveryError) {
-    console.error("[state-db] Failed to recover corrupt SQLite database", recoveryError);
-    throw recoveryError;
-  } finally {
-    recovering = false;
-  }
+  return false;
 }
 
 export function recoverCorruptAuditDatabase(error: unknown, context: string): boolean {
-  if (!isSqliteCorruptionError(error)) {
-    return false;
-  }
-
-  if (recovering) {
-    return true;
-  }
-
-  recovering = true;
-  try {
+  if (isSqliteCorruptionError(error)) {
     closeAuditDbQuietly();
-    mkdirSync(CORRUPT_ARCHIVE_DIR, { recursive: true });
-
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const auditBase = path.join(CORRUPT_ARCHIVE_DIR, `steward-audit-${stamp}`);
-
-    moveIfExists(AUDIT_DB_PATH, `${auditBase}.db`);
-    moveIfExists(`${AUDIT_DB_PATH}-wal`, `${auditBase}.db-wal`);
-    moveIfExists(`${AUDIT_DB_PATH}-shm`, `${auditBase}.db-shm`);
-
-    getAuditDb();
-
-    console.error(`[audit-db] Recovered from SQLite corruption in ${context}. Archived files at ${auditBase}.*`);
-    return true;
-  } catch (recoveryError) {
-    console.error("[audit-db] Failed to recover corrupt SQLite database", recoveryError);
-    throw recoveryError;
-  } finally {
-    recovering = false;
+    console.error(`[audit-db] Corruption in ${context}. Stop the service and restore a verified backup.`);
   }
+  return false;
 }

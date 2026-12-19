@@ -3,7 +3,7 @@ import { z } from "zod";
 import { buildLanguageModel } from "@/lib/llm/providers";
 import { stateStore } from "@/lib/state/store";
 import { evaluatePolicy } from "@/lib/policy/engine";
-import { approveAction, createApproval, denyAction } from "@/lib/approvals/queue";
+import { createApproval } from "@/lib/approvals/queue";
 import { buildPlaybookRun, countRecentFamilyFailures, isFamilyQuarantined } from "@/lib/playbooks/factory";
 import { queuePlaybookExecution } from "@/lib/playbooks/orchestrator";
 import { getMissingCredentialProtocolsForPlaybook } from "@/lib/adoption/playbook-credentials";
@@ -306,7 +306,7 @@ function summarizeDeviceForIntent(device: Device | null): string {
     ip: device.ip,
     type: device.type,
     autonomyTier: device.autonomyTier,
-    environmentLabel: device.environmentLabel ?? "lab",
+    environmentLabel: device.environmentLabel ?? "prod",
     protocols: device.protocols,
     os: device.os ?? null,
     vendor: device.vendor ?? null,
@@ -668,16 +668,6 @@ function mostRecentReferencedRunId(history: ChatMessage[], deviceId?: string): s
   return null;
 }
 
-function summarizeRunState(run: PlaybookRun): string {
-  if (run.status === "pending_approval") {
-    return `Run ${run.id} is pending approval.`;
-  }
-  if (run.status === "waiting" && run.evidence.waiting) {
-    return `Run ${run.id} is waiting on ${run.evidence.waiting.label}. Next wake: ${run.evidence.waiting.nextWakeAt}.`;
-  }
-  return `Run ${run.id} is ${run.status.replace(/_/g, " ")}.`;
-}
-
 function identityRecord(device: Device): Record<string, unknown> {
   if (typeof device.metadata.identity === "object" && device.metadata.identity !== null) {
     return device.metadata.identity as Record<string, unknown>;
@@ -759,55 +749,6 @@ function inferDeviceCategory(device: Device): DeviceType | null {
   if (/(server|ubuntu|debian|windows server|rhel)/.test(hints)) return "server";
 
   return null;
-}
-
-async function handlePendingApprovalResponse(
-  decision: "approve" | "deny",
-  history: ChatMessage[],
-  device: Device | null,
-  sessionId?: string,
-): Promise<DeviceChatActionResult> {
-  const runId = mostRecentReferencedRunId(history, device?.id);
-  if (!runId) {
-    return { handled: false };
-  }
-
-  const run = stateStore.getPlaybookRunById(runId);
-  if (!run || run.status !== "pending_approval") {
-    return { handled: false };
-  }
-
-  if (decision === "approve") {
-    const approved = approveAction(run.id, "user_chat");
-    if (!approved) {
-      return {
-        handled: true,
-        response: `Approval could not be applied. ${summarizeRunState(run)}`,
-        metadata: { action: "playbook_approval", runId: run.id, sessionId, approved: false },
-      };
-    }
-    return {
-      handled: true,
-      response: `Approved ${approved.name}. Run ${approved.id} is queued and will continue in the background, including any wait checkpoints it needs.`,
-      metadata: { action: "playbook_approval", runId: approved.id, sessionId, approved: true },
-      chatMessageMetadata: buildPlaybookChatMetadata(approved),
-    };
-  }
-
-  const denied = denyAction(run.id, "user_chat", "Denied in chat");
-  if (!denied) {
-    return {
-      handled: true,
-      response: `Denial could not be applied. ${summarizeRunState(run)}`,
-      metadata: { action: "playbook_denial", runId: run.id, sessionId, denied: false },
-    };
-  }
-  return {
-    handled: true,
-    response: `Denied ${denied.name}. Run ${denied.id} will not execute.`,
-    metadata: { action: "playbook_denial", runId: denied.id, sessionId, denied: true },
-    chatMessageMetadata: buildPlaybookChatMetadata(denied),
-  };
 }
 
 async function handleDeviceSettingsRequest(
@@ -1552,7 +1493,7 @@ async function handleAdhocTaskRequest(
     ? `pending approval (run ${persistedRun.id})`
     : `queued for background execution (run ${persistedRun.id})`;
   const approvalHint = policyEvaluation.decision === "REQUIRE_APPROVAL"
-    ? ` Reply "approve it" here or use Jobs > Pending.`
+    ? ` Use the review card or Jobs > Pending to approve or deny this run.`
     : " Steward will resume automatically across wait checkpoints until the run reaches a terminal state.";
 
   return {
@@ -1600,13 +1541,18 @@ export async function tryHandleDeviceChatAction(
     return { handled: false };
   }
 
-  if (classifiedIntent.intent === "approval_response" && classifiedIntent.approvalDecision) {
-    return handlePendingApprovalResponse(
-      classifiedIntent.approvalDecision,
-      input.history,
-      input.attachedDevice,
-      input.sessionId,
-    );
+  if (classifiedIntent.intent === "approval_response") {
+    // Model output can locate a review card, but cannot authorize a transition.
+    const runId = mostRecentReferencedRunId(input.history, input.attachedDevice?.id);
+    const run = runId ? stateStore.getPlaybookRunById(runId) : undefined;
+    const pending = run && run.deviceId === input.attachedDevice?.id && run.status === "pending_approval";
+    return {
+      handled: true,
+      response: pending
+        ? "Review the target and steps below, then use the approval controls to confirm your decision."
+        : "Open Jobs > Pending to review the current requests. No decision was recorded.",
+      chatMessageMetadata: pending ? buildPlaybookChatMetadata(run) : undefined,
+    };
   }
 
   if (classifiedIntent.intent === "device_settings") {

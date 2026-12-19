@@ -102,6 +102,20 @@ describe("telegram gateway", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 200 })));
   });
 
+  it.each(["/approve", "/deny"])("does not authorize %s through a shared gateway", async command => {
+    const payload = JSON.parse(readFileSync(path.join(process.cwd(), "tests/fixtures/autonomy/telegram-update.json"), "utf8"));
+    payload.message.text = command + " synthetic";
+    mocks.getGatewayInboundEvent.mockReturnValueOnce(undefined);
+    const result = await handleTelegramWebhook("binding-1", new Request("http://localhost/webhook", {
+      method: "POST", headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": "secret" },
+      body: JSON.stringify(payload),
+    }));
+    expect(result.ok).toBe(true);
+    expect(mocks.approveAction).not.toHaveBeenCalled();
+    expect(mocks.denyAction).not.toHaveBeenCalled();
+    expect(JSON.stringify(vi.mocked(fetch).mock.calls)).toContain("No decision was recorded");
+  });
+
   it("deduplicates repeated Telegram webhook updates", async () => {
     const fixturePath = path.join(process.cwd(), "tests", "fixtures", "autonomy", "telegram-update.json");
     const payload = JSON.parse(readFileSync(fixturePath, "utf8")) as Record<string, unknown>;

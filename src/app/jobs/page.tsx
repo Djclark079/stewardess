@@ -298,7 +298,7 @@ function JobsPageContent() {
           ) : (
             <EmptyState
               title="No jobs need attention"
-              body="Failed and quarantined runs will surface here with evidence and rollback detail when Steward needs operator review."
+              body="Failed and quarantined runs will surface here with evidence and rollback detail when Stewardess needs operator review."
             />
           )}
         </TabsContent>

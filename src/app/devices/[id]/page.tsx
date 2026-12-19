@@ -543,7 +543,7 @@ export default function DeviceDetailPage() {
                 </Badge>
                 <Badge variant="secondary">
                   <Shield className="mr-1 size-3" />
-                  Tier {device.autonomyTier}
+                  Tier {device.autonomyTier} · {device.environmentLabel ?? "prod"}
                 </Badge>
                 <Badge variant={adoptionStatus === "adopted" ? "default" : adoptionStatus === "ignored" ? "outline" : "secondary"}>
                   {adoptionStatus === "adopted" ? "Adopted" : adoptionStatus === "ignored" ? "Ignored" : "Discovered"}
@@ -564,7 +564,7 @@ export default function DeviceDetailPage() {
                 <div>
                   <p className="text-sm font-medium text-amber-900 dark:text-amber-100">Onboarding pending</p>
                   <p className="text-xs text-amber-800/90 dark:text-amber-200/90">
-                    This device is adopted. Start onboarding from Chat so it can commit adapter selection, access, and any responsibilities or assurances Steward should own.
+                    This device is adopted. Start onboarding from Chat so it can commit adapter selection, access, and any responsibilities or assurances Stewardess should own.
                   </p>
                 </div>
                 <Button size="sm" onClick={() => void startOnboardingFromNudge()} disabled={startingOnboarding}>

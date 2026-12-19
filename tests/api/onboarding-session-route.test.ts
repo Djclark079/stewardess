@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/auth/guard", () => ({
-  isAuthorized: mocks.isAuthorized,
+  getAuthContext: () => ({ authorized: mocks.isAuthorized(), role: "Operator", user: { id: "tester" } }),
 }));
 
 vi.mock("@/lib/adoption/conversation", () => ({
@@ -85,6 +85,7 @@ describe("onboarding session route", () => {
       { params: Promise.resolve({ id: "device-1" }) },
     );
 
+    if (!response) throw new Error("Onboarding must return a response");
     const body = await response.json();
 
     expect(response.status).toBe(200);
@@ -122,6 +123,7 @@ describe("onboarding session route", () => {
       { params: Promise.resolve({ id: "device-1" }) },
     );
 
+    if (!response) throw new Error("Onboarding must return a response");
     const body = await response.json();
 
     expect(response.status).toBe(200);
@@ -158,6 +160,7 @@ describe("onboarding session route", () => {
       { params: Promise.resolve({ id: "device-1" }) },
     );
 
+    if (!response) throw new Error("Onboarding must return a response");
     const body = await response.json();
 
     expect(response.status).toBe(200);

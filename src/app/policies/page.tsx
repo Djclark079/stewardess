@@ -385,7 +385,7 @@ function PolicyRuleDialog({
         <DialogHeader>
           <DialogTitle>{initialRule ? "Edit Policy Rule" : "Add Policy Rule"}</DialogTitle>
           <DialogDescription>
-            Define which action classes, environments, and device scopes Steward can auto-execute.
+            Define which action classes, environments, and device scopes Stewardess can auto-execute.
           </DialogDescription>
         </DialogHeader>
         <ScrollArea className="max-h-[65vh] pr-4">
@@ -940,7 +940,7 @@ export default function PoliciesPage() {
                 <div className="space-y-1 text-center">
                   <p className="text-sm font-medium text-muted-foreground">No policy rules configured</p>
                   <p className="text-xs text-muted-foreground/70">
-                    Add rules to control how Steward handles different action classes and autonomy tiers.
+                    Add rules to control how Stewardess handles different action classes and autonomy tiers.
                   </p>
                 </div>
               </CardContent>

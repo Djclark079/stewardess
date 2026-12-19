@@ -50,6 +50,11 @@ const upsertIncident = (
   const updated: Incident = {
     ...existing,
     ...incoming,
+    metadata: {
+      ...incoming.metadata,
+      openGeneration: (typeof existing.metadata.openGeneration === "number" ? existing.metadata.openGeneration : 0)
+        + (reopened ? 1 : 0),
+    },
     updatedAt,
     timeline: reopened
       ? [{ at: updatedAt, message: "Incident reopened" }, ...existing.timeline].slice(0, 30)
@@ -161,7 +166,7 @@ export async function routeFinding(input: RouteFindingInput): Promise<RouteFindi
         await enqueueNotificationEvent({
           kind: "incident.opened",
           eventRef: upserted.incident.id,
-          dedupeKey: `incident-opened:${upserted.incident.id}`,
+          dedupeKey: `incident-opened:${upserted.incident.id}:${upserted.incident.metadata.openGeneration ?? 0}`,
           title: `Incident opened: ${upserted.incident.title}`,
           body: upserted.incident.summary,
           severity: upserted.incident.severity,

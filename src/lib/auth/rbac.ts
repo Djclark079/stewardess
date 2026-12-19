@@ -23,6 +23,11 @@ export function permissionForApiRoute(pathname: string, method: string): RoutePe
   const route = pathname.toLowerCase();
   const verb = method.toUpperCase();
 
+  if (route === "/api/notifications/deliveries" || route === "/api/notifications/deliveries/") return "audit";
+  if (route.startsWith("/api/notifications/")) return "admin";
+  if (route === "/api/sites" || route.startsWith("/api/sites/")) return "owner";
+  if (route === "/api/remote-desktop" || route.startsWith("/api/remote-desktop/")) return "admin";
+  if (route.startsWith("/api/settings/backups")) return "owner";
   if (route === "/api/health") return "public";
   if (route.startsWith("/api/auth/bootstrap")) return "public";
   if (route.startsWith("/api/auth/login")) return "public";
@@ -36,13 +41,13 @@ export function permissionForApiRoute(pathname: string, method: string): RoutePe
     return verb === "GET" ? "admin" : "owner";
   }
   if (route.startsWith("/api/auth/settings")) {
-    return "admin";
+    return verb === "GET" ? "admin" : "owner";
   }
   if (route.startsWith("/api/auth/ldap/test")) {
     return "admin";
   }
   if (route.startsWith("/api/settings/auth-token")) {
-    return "admin";
+    return verb === "GET" ? "admin" : "owner";
   }
   if (route.startsWith("/api/settings/runtime")) {
     return "admin";
@@ -56,10 +61,11 @@ export function permissionForApiRoute(pathname: string, method: string): RoutePe
   if (route.startsWith("/api/providers/oauth/") || route === "/api/providers" || route.startsWith("/api/providers/disconnect")) {
     return "admin";
   }
+  if (route.startsWith("/api/providers/models") && verb !== "GET") return "admin";
   if (route.startsWith("/api/providers/models") || route.startsWith("/api/providers/status")) {
     return "read";
   }
-  if (route.startsWith("/api/vault")) {
+  if (route === "/api/ready" || route.startsWith("/api/vault")) {
     return "admin";
   }
   if (route.startsWith("/api/audit-events")) {
@@ -92,6 +98,8 @@ export function permissionForApiRoute(pathname: string, method: string): RoutePe
     if (verb === "GET") return "read";
     return "operate";
   }
+  if (/^\/api\/devices\/[^/]+\/(remote-terminal|credentials)(\/|$)/.test(route)) return "admin";
+  if (/^\/api\/devices\/[^/]+\/onboarding\/(session|proposal|reset)(\/|$)/.test(route)) return "operate";
   if (route.startsWith("/api/devices")) {
     if (verb === "GET") return "read";
     return "operate";

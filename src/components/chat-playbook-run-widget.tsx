@@ -282,7 +282,7 @@ export function ChatPlaybookRunWidget({ runLink }: ChatPlaybookRunWidgetProps) {
           </div>
         ) : (
           <div className="rounded-md border bg-background/70 px-3 py-2.5 text-sm text-muted-foreground">
-            Steward created the job and is waiting for the latest run state to load.
+            Stewardess created the job and is waiting for the latest run state to load.
           </div>
         )}
 

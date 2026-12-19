@@ -4,12 +4,13 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { isAuthorized } from "@/lib/auth/guard";
+import { validSignerKey } from "@/lib/packs/signing";
 import { packRepository } from "@/lib/packs/repository";
 import { stateStore } from "@/lib/state/store";
 
 const patchSchema = z.object({
   name: z.string().min(2).max(120).optional(),
-  publicKeyPem: z.string().min(32).optional(),
+  publicKeyPem: z.string().refine(validSignerKey, "Expected an Ed25519 public key in SPKI PEM format").optional(),
   trustScope: z.enum(["trusted", "community"]).optional(),
   enabled: z.boolean().optional(),
 });

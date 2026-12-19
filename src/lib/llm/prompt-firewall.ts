@@ -16,11 +16,20 @@ export interface PromptFirewallResult {
   truncated: boolean;
 }
 
-function maskSecrets(input: string): string {
+export function maskSecrets(input: string): string {
   return input
-    .replace(/(api[_-]?key\s*[:=]\s*)([^\s"']+)/ig, "$1[REDACTED]")
-    .replace(/(authorization\s*[:=]\s*bearer\s+)([^\s"']+)/ig, "$1[REDACTED]")
-    .replace(/(password\s*[:=]\s*)([^\s"']+)/ig, "$1[REDACTED]");
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, "[REDACTED]")
+    .replace(/(\b(?:authorization|cookie|set-cookie)["']?\s*[:=]\s*)[^\r\n]*/ig, "$1[REDACTED]")
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s?#@]+@/ig, "$1[REDACTED]@")
+    .replace(/((?:api[_-]?key|password|passphrase|token|secret|bind[_-]?password|community|signature)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s&,;]+)/ig, "$1[REDACTED]")
+    .replace(/(\bbearer\s+)\S+/ig, "$1[REDACTED]");
+}
+
+export function redactPreview(key: string, value: unknown): unknown {
+  if (/(?:api[_-]?key|password|passphrase|token|secret|bind[_-]?password|community|signature|authorization|cookie|private[_-]?key|screenshotBase64)$/i.test(key)) {
+    return "[REDACTED]";
+  }
+  return typeof value === "string" ? maskSecrets(value) : value;
 }
 
 export function applyPromptFirewall(rawTelemetry: string): PromptFirewallResult {
@@ -49,4 +58,15 @@ export function applyPromptFirewall(rawTelemetry: string): PromptFirewallResult 
     reasons,
     truncated,
   };
+}
+
+// Audit rows and replay copies must receive the same sanitized object.
+// Arbitrary request bodies and terminal output have no safe field schema.
+export function auditContext(input: Record<string, unknown>): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(input, (key, value) => {
+    if (/^(?:body|headers|requestBody|responseBody|raw|stdout|stderr|command|commandTemplate|output|credentials|credentialValue|vaultSecretRef|qrCode|sessionCookie|clientAssertion|refreshToken|accessToken|signedUrl|connectionString|authorizationCode)$/i.test(key)) {
+      return "[REDACTED]";
+    }
+    return redactPreview(key, value);
+  }));
 }

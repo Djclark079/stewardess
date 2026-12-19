@@ -1,3 +1,5 @@
+import { getLocalIpv4Interfaces } from "@/lib/discovery/local";
+import { discoveryAuthorization, validScope } from "@/lib/discovery/authorization";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { isAuthorized } from "@/lib/auth/guard";
@@ -16,6 +18,13 @@ const schema = z.object({
   llmDiscoveryLimit: z.number().int().min(1).max(100),
   incrementalFingerprintTargets: z.number().int().min(1).max(100),
   deepFingerprintTargets: z.number().int().min(1).max(200),
+  chatImageRetentionDays: z.number().int().min(0).max(3650).optional(),
+  workerLogLevel: z.enum(["error", "warn", "info"]).optional(),
+  startWorkersOnBoot: z.boolean().optional().default(false),
+  discoveryAllow: z.array(z.string().trim()).max(128).default([]).transform(values => values.filter(Boolean)),
+  discoveryExclude: z.array(z.string().trim()).max(128).default([]).transform(values => values.filter(Boolean)),
+  discoveryInterfaces: z.array(z.string().trim()).max(128).default([]).transform(values => values.filter(Boolean)),
+  discoveryEnabled: z.boolean().optional().default(false),
   enableMdnsDiscovery: z.boolean(),
   enableSsdpDiscovery: z.boolean(),
   enableSnmpProbe: z.boolean(),
@@ -79,7 +88,16 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Invalid asOf timestamp" }, { status: 400 });
   }
 
-  return NextResponse.json({ settings: stateStore.getRuntimeSettings(asOf), asOf: asOf ?? null });
+  const settings = stateStore.getRuntimeSettings(asOf);
+  if (asOf) return NextResponse.json({ settings, asOf });
+  const preview = discoveryAuthorization({ ...settings, discoveryEnabled: true }, getLocalIpv4Interfaces());
+  return NextResponse.json({
+    settings, asOf: null,
+    discoveryPreview: {
+      usableIfEnabled: preview.usable,
+      allAttachedIfEnabled: preview.allAttached,
+    },
+  }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(request: NextRequest) {
@@ -93,6 +111,9 @@ export async function POST(request: NextRequest) {
   }
 
   const data = parsed.data;
+  if (!validScope(data)) {
+    return NextResponse.json({ error: "Check network CIDRs and interface names. Discovery needs both an allowed network and an interface." }, { status: 400 });
+  }
   if (data.agentWakeIntervalMs < data.scannerIntervalMs) {
     return NextResponse.json(
       { error: "agentWakeIntervalMs must be greater than or equal to scannerIntervalMs" },
@@ -150,6 +171,8 @@ export async function POST(request: NextRequest) {
 
   stateStore.setRuntimeSettings({
     ...data,
+    workerLogLevel: data.workerLogLevel ?? stateStore.getRuntimeSettings().workerLogLevel,
+    chatImageRetentionDays: data.chatImageRetentionDays ?? stateStore.getRuntimeSettings().chatImageRetentionDays,
     ignoredIncidentTypes: Array.from(new Set(data.ignoredIncidentTypes)),
   });
   await stateStore.addAction({

@@ -995,6 +995,10 @@ class ProtocolSessionManager {
     return outcome.session;
   }
 
+  async shutdown(): Promise<void> {
+    await Promise.allSettled([...this.liveMqtt.keys()].map(id => this.disconnectMqttSession(id, "worker shutdown")));
+  }
+
   async sweep(): Promise<void> {
     this.expireStaleLeases();
     const runtime = stateStore.getRuntimeSettings();

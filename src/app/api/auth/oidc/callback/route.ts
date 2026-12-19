@@ -6,9 +6,9 @@ import {
   touchAuthUserLogin,
   upsertFederatedUser,
 } from "@/lib/auth/identity";
-import { exchangeOidcCode, fetchOidcDiscovery, resolveOidcUser } from "@/lib/auth/oidc";
+import { oidcFlowKey, oidcCookie, exchangeOidcCode, fetchOidcDiscovery, resolveOidcUser } from "@/lib/auth/oidc";
 import { createSessionToken, setSessionCookie } from "@/lib/auth/session";
-import { getAuthSettingsWithSecretFlags, getOidcClientSecret } from "@/lib/auth/settings";
+import { authSnapshot } from "@/lib/auth/settings";
 import { stateStore } from "@/lib/state/store";
 
 export const runtime = "nodejs";
@@ -19,7 +19,7 @@ export async function GET(request: NextRequest) {
 
   const error = request.nextUrl.searchParams.get("error");
   if (error) {
-    return redirectTo(`/settings?auth_error=${encodeURIComponent(error)}`);
+    return redirectTo("/settings?auth_error=oidc_provider_error");
   }
 
   const code = request.nextUrl.searchParams.get("code");
@@ -28,19 +28,30 @@ export async function GET(request: NextRequest) {
     return redirectTo("/settings?auth_error=missing_code_or_state");
   }
 
-  const oidcState = consumeOidcState(state);
+  const browser = request.cookies.get(oidcCookie)?.value;
+  if (!browser) return redirectTo("/settings?auth_error=invalid_or_expired_state");
+  const snapshot = await authSnapshot();
+  const settings = snapshot.settings;
+  const redirect = origin + "/api/auth/oidc/callback";
+  const flowKey = oidcFlowKey(state, browser, redirect, settings.oidc);
+  const oidcState = consumeOidcState(flowKey);
   if (!oidcState) {
     return redirectTo("/settings?auth_error=invalid_or_expired_state");
   }
 
-  const settings = await getAuthSettingsWithSecretFlags();
   if (!settings.oidc.enabled || !settings.oidc.issuer || !settings.oidc.clientId) {
     return redirectTo("/settings?auth_error=oidc_not_enabled");
   }
 
+  const stillCurrent = () => {
+    const current = stateStore.getAuthSettings();
+    return snapshot.current() && current.mode !== "token" && current.oidc.enabled
+      && oidcFlowKey(state, browser, redirect, current.oidc) === flowKey;
+  };
   try {
     const discovery = await fetchOidcDiscovery(settings.oidc.issuer);
-    const clientSecret = await getOidcClientSecret();
+    const clientSecret = snapshot.oidcSecret;
+    if (!stillCurrent()) return redirectTo("/settings?auth_error=oidc_settings_changed");
     const tokens = await exchangeOidcCode({
       discovery,
       auth: settings.oidc,
@@ -56,6 +67,7 @@ export async function GET(request: NextRequest) {
       nonce: oidcState.nonce,
     });
 
+    if (!stillCurrent()) return redirectTo("/settings?auth_error=oidc_settings_changed");
     let user = getAuthUserByProviderExternal("oidc", resolved.externalId);
     if (!user) {
       if (!settings.oidc.autoProvision) {
@@ -96,10 +108,10 @@ export async function GET(request: NextRequest) {
     });
 
     const response = redirectTo("/settings?auth=oidc_success");
+    response.cookies.set(oidcCookie, "", { path: "/api/auth/oidc/callback", maxAge: 0 });
     setSessionCookie(response, token, settings.sessionTtlHours, request.nextUrl.protocol === "https:");
     return response;
-  } catch (exchangeError) {
-    const msg = exchangeError instanceof Error ? exchangeError.message : "oidc_exchange_failed";
-    return redirectTo(`/settings?auth_error=${encodeURIComponent(msg.slice(0, 200))}`);
+  } catch {
+    return redirectTo("/settings?auth_error=oidc_exchange_failed");
   }
 }

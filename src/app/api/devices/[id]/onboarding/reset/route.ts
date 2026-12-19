@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { isAuthorized } from "@/lib/auth/guard";
+import { chatAccess } from "@/lib/chat/access";
 import { getOnboardingSession } from "@/lib/adoption/conversation";
 import { reopenDeviceOnboarding } from "@/lib/adoption/orchestrator";
 import { stateStore } from "@/lib/state/store";
@@ -10,7 +10,8 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  if (!isAuthorized(request)) {
+  const access = chatAccess(request);
+  if (!access) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -20,7 +21,7 @@ export async function POST(
     return NextResponse.json({ error: "Device not found" }, { status: 404 });
   }
 
-  const session = getOnboardingSession(id);
+  const session = getOnboardingSession(id, access);
   if (session) {
     stateStore.deleteChatSession(session.id);
   }

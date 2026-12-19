@@ -19,3 +19,5 @@ export function constantTimeEqualHex(a: string, b: string): boolean {
     return false;
   }
 }
+
+export class TokenConflict extends Error {}

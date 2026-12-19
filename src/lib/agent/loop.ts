@@ -1,4 +1,10 @@
+import { isLocalDevice } from "@/lib/state/site";
+import { WorkerDrain } from "@/lib/agent/drain";
 import { randomUUID } from "node:crypto";
+import { failureCategory, workerLog } from "./worker-log";
+import { DiscoveryGuard } from "@/lib/agent/discovery-guard";
+import { discoveryAuthorization, discoveryCheckpoint } from "@/lib/discovery/authorization";
+import { getLocalIpv4Interfaces } from "@/lib/discovery/local";
 import { runDiscovery } from "@/lib/discovery/engine";
 import { candidateToDevice } from "@/lib/discovery/classify";
 import { dedupeObservations, evaluateDiscoveryEvidence } from "@/lib/discovery/evidence";
@@ -49,6 +55,7 @@ import { routeFinding } from "@/lib/findings/router";
 import { localToolRuntime } from "@/lib/local-tools/runtime";
 import { recordAssuranceResultMetric, recordDeviceLatencyMetric } from "@/lib/metrics/service";
 import { getAdoptionRecord, getDeviceAdoptionStatus } from "@/lib/state/device-adoption";
+import { pruneExpiredChatImages } from "@/lib/chat/artifacts";
 import { processNotificationJobs } from "@/lib/notifications/manager";
 import { pollGatewayBindings } from "@/lib/gateway/worker";
 import {
@@ -884,6 +891,7 @@ export const applyOperationalFindingPacks = async (
 };
 
 const discoverPhase = async (
+  guard: DiscoveryGuard,
   trigger: "manual" | "interval",
   budgetMs?: number,
 ): Promise<{
@@ -895,16 +903,20 @@ const discoverPhase = async (
   activeTargets: number;
   diagnostics?: DiscoveryDiagnostics;
 }> => {
+  guard.check();
   const snapshot = await runDiscovery({
+    signal: guard.signal,
     forceDeepScan: trigger === "manual",
     budgetMs,
   });
   const state = await stateStore.getState();
 
+  guard.check();
   // Build lookup maps: primary IP, secondary IPs, and MAC -> device
-  const existingByIp = new Map(state.devices.map((device) => [device.ip, device]));
+  const localDevices = state.devices.filter(isLocalDevice);
+  const existingByIp = new Map(localDevices.map((device) => [device.ip, device]));
   const existingByMac = new Map<string, Device>();
-  for (const device of state.devices) {
+  for (const device of localDevices) {
     if (device.mac) {
       existingByMac.set(device.mac.toLowerCase(), device);
     }
@@ -979,15 +991,19 @@ const discoverPhase = async (
     for (const secIp of device.secondaryIps ?? []) {
       seenIps.add(secIp);
     }
+    guard.signal.throwIfAborted();
     await stateStore.upsertDevice(mergeProtectedDeviceMetadata(device));
+    guard.signal.throwIfAborted();
     stateStore.attachRecentObservationsToDevice(device.ip, device.id);
     await graphStore.attachDevice(device);
     updated += 1;
     discovered += 1;
   }
 
+  const scope = discoveryAuthorization(stateStore.getRuntimeSettings(), getLocalIpv4Interfaces());
+  guard.check();
   let prunedDeviceIds: string[] = [];
-  await stateStore.updateState(async (current) => {
+  stateStore.reconcileInventory((current) => {
     const nowMs = Date.now();
     const nowIso = new Date().toISOString();
     const removedIds = new Set<string>();
@@ -1006,7 +1022,13 @@ const discoverPhase = async (
         ? Math.floor(priorMissCountRaw)
         : 0;
 
-      if (seenIps.has(device.ip)) {
+      // Absence outside the current grant is not evidence of a missing device.
+      const addresses = [device.ip, ...(device.secondaryIps ?? [])];
+      if (!isLocalDevice(device) || !addresses.every(scope.address)) {
+        nextDevices.push(device);
+        continue;
+      }
+      if (addresses.some(ip => seenIps.has(ip))) {
         device.metadata.discovery = {
           ...discoveryMeta,
           missCount: 0,
@@ -1074,8 +1096,6 @@ const discoverPhase = async (
         removedNodeIds.has(nodeId) || isRemovedServiceNode(nodeId);
 
       current.devices = nextDevices;
-      current.baselines = current.baselines.filter((baseline) => !removedIds.has(baseline.deviceId));
-      current.playbookRuns = current.playbookRuns.filter((run) => !removedIds.has(run.deviceId));
       current.incidents = current.incidents
         .map((incident) => {
           const nextDeviceIds = incident.deviceIds.filter((id) => !removedIds.has(id));
@@ -1131,7 +1151,7 @@ const discoverPhase = async (
   return {
     discovered,
     updatedDevices: updated,
-    devices: nextState.devices,
+    devices: nextState.devices.filter(isLocalDevice),
     deepScan: snapshot.scanMode === "deep",
     scanMode: snapshot.scanMode,
     activeTargets: snapshot.activeTargets,
@@ -1884,11 +1904,20 @@ let discoveryEnrichmentWorkerRunning = false;
 let runtimeWorkerRunning = false;
 let autonomyWorkerRunning = false;
 let scannerCycleRunning = false;
+let activeDiscovery: DiscoveryGuard | undefined;
 let sessionSweepHandle: NodeJS.Timeout | undefined;
 let currentSessionSweepIntervalMs: number | undefined;
 let leadershipHandle: NodeJS.Timeout | undefined;
 let currentLeadershipRefreshMs: number | undefined;
 let leaderActive = false;
+let stopping = false;
+const drain = new WorkerDrain();
+
+function holdsLeadership(): boolean {
+  if (!leaderActive || stopping) return false;
+  const lease = stateStore.getRuntimeLease(LOOP_LEASE_NAME);
+  return lease?.holder === PROCESS_HOLDER_ID && Date.parse(lease.expiresAt) > Date.now();
+}
 let leadershipRefreshRunning = false;
 let legacyInvestigationQueueCleanupScheduled = false;
 
@@ -2043,6 +2072,7 @@ const enqueueScannerJob = (
   trigger: "manual" | "interval",
   settings: RuntimeSettings,
 ): void => {
+  if (!settings.discoveryEnabled) return;
   const nowMs = Date.now();
   const bucket = trigger === "manual"
     ? schedulerSlotKey(MANUAL_SCANNER_DEDUPE_WINDOW_MS, nowMs)
@@ -2375,10 +2405,10 @@ const runAgentWakeJob = async (
   } catch (error) {
     runRecord.completedAt = new Date().toISOString();
     runRecord.outcome = "error";
-    runRecord.summary = `Agent wake failed: ${error instanceof Error ? error.message : "unknown error"}`;
+    runRecord.summary = `Agent wake failed: ${failureCategory(error)}`;
     runRecord.details = {
       ...runRecord.details,
-      error: error instanceof Error ? error.stack ?? error.message : String(error),
+      error: failureCategory(error),
     };
     await stateStore.upsertAgentRun(runRecord);
     throw error;
@@ -2444,10 +2474,10 @@ const runAgentAssuranceJob = async (
   } catch (error) {
     runRecord.completedAt = new Date().toISOString();
     runRecord.outcome = "error";
-    runRecord.summary = `Agent assurance failed: ${error instanceof Error ? error.message : "unknown error"}`;
+    runRecord.summary = `Agent assurance failed: ${failureCategory(error)}`;
     runRecord.details = {
       ...runRecord.details,
-      error: error instanceof Error ? error.stack ?? error.message : String(error),
+      error: failureCategory(error),
     };
     await stateStore.upsertAgentRun(runRecord);
     throw error;
@@ -2455,7 +2485,7 @@ const runAgentAssuranceJob = async (
 };
 
 const processScannerJobs = async (limit = 1): Promise<void> => {
-  if (scannerWorkerRunning) {
+  if (!holdsLeadership() || !stateStore.getRuntimeSettings().discoveryEnabled || scannerWorkerRunning) {
     return;
   }
 
@@ -2467,21 +2497,22 @@ const processScannerJobs = async (limit = 1): Promise<void> => {
     let scannerJobProcessed = false;
 
     for (const job of jobs) {
+      if (!stateStore.ownsDurableJob(job)) continue;
       try {
         if (scannerJobProcessed) {
-          stateStore.completeDurableJob(job.id);
+          stateStore.completeDurableJob(job);
           continue;
         }
         scannerJobProcessed = true;
         const trigger = job.payload.trigger === "manual" ? "manual" : "interval";
         await runScannerCycle(trigger);
-        stateStore.completeDurableJob(job.id);
+        stateStore.completeDurableJob(job);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = failureCategory(error);
         stateStore.failDurableJob(
-          job.id,
+          job,
           message,
-          Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts + 1)),
+          Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts)),
         );
       }
     }
@@ -2491,7 +2522,7 @@ const processScannerJobs = async (limit = 1): Promise<void> => {
 };
 
 const reportBackgroundLaneFailure = (lane: string, error: unknown): void => {
-  console.error(`${lane} worker failed`, error);
+  workerLog("error", lane, "failed", error);
 };
 
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => {
@@ -2500,15 +2531,16 @@ const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => {
 
 const launchBackgroundLane = (
   lane: string,
-  runner: () => Promise<void>,
+  runner: () => Promise<unknown>,
 ): void => {
-  void runner().catch((error) => {
-    reportBackgroundLaneFailure(lane, error);
-  });
+  if (!holdsLeadership()) return;
+  drain.start(lane, async () => {
+    if (holdsLeadership()) await runner();
+  }, reportBackgroundLaneFailure);
 };
 
 const processDiscoveryEnrichmentJobs = async (limit = 4): Promise<void> => {
-  if (discoveryEnrichmentWorkerRunning || scannerCycleRunning) {
+  if (!stateStore.getRuntimeSettings().discoveryEnabled || discoveryEnrichmentWorkerRunning || scannerCycleRunning) {
     return;
   }
 
@@ -2516,7 +2548,7 @@ const processDiscoveryEnrichmentJobs = async (limit = 4): Promise<void> => {
   try {
     const runtimeSettings = stateStore.getRuntimeSettings();
     let processed = 0;
-    while (processed < limit) {
+    while (processed < limit && holdsLeadership() && stateStore.getRuntimeSettings().discoveryEnabled) {
       const [job] = stateStore.claimDurableJobs(1, {
         kinds: Array.from(DISCOVERY_JOB_KINDS),
       });
@@ -2537,13 +2569,13 @@ const processDiscoveryEnrichmentJobs = async (limit = 4): Promise<void> => {
           schedulerSource: job.payload.schedulerSource === "scanner-cycle" ? "scanner-cycle" : "control-plane",
         } satisfies DiscoveryEnrichmentJobPayload;
         await executeDiscoveryEnrichmentJob(payload, runtimeSettings);
-        stateStore.completeDurableJob(job.id);
+        stateStore.completeDurableJob(job);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = failureCategory(error);
         stateStore.failDurableJob(
-          job.id,
+          job,
           message,
-          Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts + 1)),
+          Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts)),
         );
       }
       processed += 1;
@@ -2557,25 +2589,24 @@ const processDiscoveryEnrichmentJobs = async (limit = 4): Promise<void> => {
 };
 
 const processRuntimeJobs = async (limit = 4): Promise<void> => {
-  if (runtimeWorkerRunning) {
+  if (!holdsLeadership() || runtimeWorkerRunning) {
     return;
   }
 
   runtimeWorkerRunning = true;
   try {
     const runtimeSettings = stateStore.getRuntimeSettings();
-    const jobs = stateStore.claimDurableJobs(limit, {
-      kinds: Array.from(RUNTIME_JOB_KINDS),
-    });
     let agentWakeProcessed = false;
-
-    for (const [index, job] of jobs.entries()) {
+    for (let index = 0; index < limit && holdsLeadership(); index++) {
+      const [job] = stateStore.claimDurableJobs(1, { kinds: Array.from(RUNTIME_JOB_KINDS) });
+      if (!job) break;
+      if (!stateStore.ownsDurableJob(job)) continue;
       try {
         if (job.kind === MONITOR_EXECUTE_JOB_KIND) {
           await runMonitorJob(job.payload, runtimeSettings);
         } else if (job.kind === AGENT_WAKE_JOB_KIND) {
           if (agentWakeProcessed) {
-            stateStore.completeDurableJob(job.id);
+            stateStore.completeDurableJob(job);
             continue;
           }
           agentWakeProcessed = true;
@@ -2583,18 +2614,18 @@ const processRuntimeJobs = async (limit = 4): Promise<void> => {
         } else if (job.kind === AGENT_ASSURANCE_JOB_KIND) {
           await runAgentAssuranceJob(job.payload, runtimeSettings);
         } else if (job.kind === PLAYBOOK_EXECUTE_JOB_KIND) {
-          await executeQueuedPlaybookRun(job.payload);
+          await executeQueuedPlaybookRun(job.payload, () => holdsLeadership() && stateStore.ownsDurableJob(job));
         }
-        stateStore.completeDurableJob(job.id);
+        stateStore.completeDurableJob(job);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = failureCategory(error);
         stateStore.failDurableJob(
-          job.id,
+          job,
           message,
-          Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts + 1)),
+          Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts)),
         );
       }
-      if (index < jobs.length - 1) {
+      if (index < limit - 1) {
         await yieldToEventLoop();
       }
     }
@@ -2610,14 +2641,14 @@ const processMissionAutonomyJobsSafely = async (limit = 4): Promise<void> => {
 
   autonomyWorkerRunning = true;
   try {
-    await processMissionAutonomyJobs(limit);
+    await processMissionAutonomyJobs(limit, holdsLeadership);
   } finally {
     autonomyWorkerRunning = false;
   }
 };
 
 const runControlPlaneTick = async (): Promise<void> => {
-  if (coordinatorRunning) {
+  if (!holdsLeadership() || coordinatorRunning) {
     return;
   }
 
@@ -2626,7 +2657,9 @@ const runControlPlaneTick = async (): Promise<void> => {
     const settings = stateStore.getRuntimeSettings();
     ensureMissionBootstrap();
     expireStale();
+    pruneExpiredChatImages();
     stateStore.cleanupExpiredRuntimeLeases();
+    stateStore.flushSiteRevocations();
     stateStore.requeueStaleDurableJobs(scannerJobStaleMs(settings), {
       kinds: Array.from(SCANNER_JOB_KINDS),
     });
@@ -2637,7 +2670,7 @@ const runControlPlaneTick = async (): Promise<void> => {
       kinds: Array.from(RUNTIME_JOB_KINDS),
     });
     stateStore.requeueStaleDurableJobs(runtimeJobStaleMs(settings), {
-      kinds: Array.from(AUTONOMY_JOB_KINDS),
+      kinds: [...AUTONOMY_JOB_KINDS, "notification.deliver"],
     });
 
     const latestScannerRun = stateStore.getLatestScannerRun();
@@ -2654,7 +2687,7 @@ const runControlPlaneTick = async (): Promise<void> => {
         "Assurance queueing timed out.",
       ),
       withPhaseTimeout(
-        queueDueDiscoveryEnrichmentJobs(),
+        settings.discoveryEnabled ? queueDueDiscoveryEnrichmentJobs().then(() => undefined) : Promise.resolve(),
         BACKGROUND_QUEUE_TIMEOUT_MS,
         "Discovery enrichment queueing timed out.",
       ),
@@ -2672,6 +2705,7 @@ const runControlPlaneTick = async (): Promise<void> => {
       });
     });
 
+    if (!holdsLeadership()) return;
     const latestPeriodicAgentWake = stateStore.getLatestAgentRunByWakeReason("periodic_review");
     const agentWakeQueueBusy = stateStore.hasDurableJobsInFlight([AGENT_WAKE_JOB_KIND]);
     if (latestAgentWakeIsStale(latestPeriodicAgentWake, settings) && !agentWakeQueueBusy) {
@@ -2704,9 +2738,7 @@ const startLeaderWorkers = (settings: RuntimeSettings, options?: { immediate?: b
     }
     currentCoordinatorIntervalMs = controlIntervalMs;
     coordinatorHandle = setInterval(() => {
-      void runControlPlaneTick().catch((error) => {
-        console.error("Control-plane tick failed", error);
-      });
+      launchBackgroundLane("coordinator", () => runControlPlaneTick());
     }, controlIntervalMs);
   }
 
@@ -2717,18 +2749,11 @@ const startLeaderWorkers = (settings: RuntimeSettings, options?: { immediate?: b
     }
     currentSessionSweepIntervalMs = sessionSweepIntervalMs;
     sessionSweepHandle = setInterval(() => {
-      void protocolSessionManager.sweep().catch((error) => {
-        console.error("Protocol session sweep failed", error);
-      });
-      void webSessionManager.sweep().catch((error) => {
-        console.error("Web session sweep failed", error);
-      });
-      void pollGatewayBindings().catch((error) => {
-        console.error("Gateway polling worker failed", error);
-      });
-      void processNotificationJobs().catch((error) => {
-        console.error("Notification worker failed", error);
-      });
+      if (!holdsLeadership()) return;
+      launchBackgroundLane("protocol sweep", () => protocolSessionManager.sweep());
+      launchBackgroundLane("web sweep", () => webSessionManager.sweep());
+      launchBackgroundLane("gateway", () => pollGatewayBindings());
+      launchBackgroundLane("notification", () => processNotificationJobs(25, holdsLeadership));
       expireStale();
       localToolRuntime.expireStaleApprovals();
     }, sessionSweepIntervalMs);
@@ -2736,21 +2761,16 @@ const startLeaderWorkers = (settings: RuntimeSettings, options?: { immediate?: b
 
   if (options?.immediate) {
     setTimeout(() => {
-      void runControlPlaneTick().catch((error) => {
-        console.error("Control-plane bootstrap failed", error);
-      });
+      launchBackgroundLane("coordinator", () => runControlPlaneTick());
     }, 0);
   }
 
-  void processNotificationJobs().catch((error) => {
-    console.error("Notification worker startup failed", error);
-  });
-  void pollGatewayBindings().catch((error) => {
-    console.error("Gateway polling startup failed", error);
-  });
+  launchBackgroundLane("notification", () => processNotificationJobs(25, holdsLeadership));
+  launchBackgroundLane("gateway", () => pollGatewayBindings());
 };
 
 const stopLeaderWorkers = (): void => {
+  activeDiscovery?.close();
   stopDigestScheduler();
   stopDeviceAutomationScheduler();
 
@@ -2784,17 +2804,17 @@ const scheduleLegacyInvestigationQueueCleanup = (): void => {
         LEGACY_INVESTIGATION_QUEUE_PURGE_BATCH_SIZE,
       );
       if (purgedLegacyInvestigationJobs > 0) {
-        console.warn(`Purged ${purgedLegacyInvestigationJobs} legacy investigation queue entries.`);
+        workerLog("info", "cleanup", "legacy_jobs_removed");
         scheduleLegacyInvestigationQueueCleanup();
       }
     } catch (error) {
-      console.error("Legacy investigation queue cleanup failed", error);
+      workerLog("error", "cleanup", "failed", error);
     }
   }, 0);
 };
 
 const refreshLeadership = async (): Promise<void> => {
-  if (leadershipRefreshRunning) {
+  if (stopping || leadershipRefreshRunning) {
     return;
   }
 
@@ -2812,6 +2832,7 @@ const refreshLeadership = async (): Promise<void> => {
 
     if (!lease.acquired) {
       if (leaderActive) {
+        workerLog("warn", "leadership", "lease_lost");
         leaderActive = false;
         stopLeaderWorkers();
       }
@@ -2821,6 +2842,7 @@ const refreshLeadership = async (): Promise<void> => {
     const becameLeader = !leaderActive;
     leaderActive = true;
     if (becameLeader) {
+      workerLog("info", "leadership", "lease_acquired");
       stateStore.markStaleScannerRuns(cycleLeaseTtlMs("interval", settings));
       stateStore.markStaleAgentRuns(agentWakeLeaseTtlMs(settings));
       stateStore.requeueProcessingDurableJobs({
@@ -2829,6 +2851,7 @@ const refreshLeadership = async (): Promise<void> => {
           ...Array.from(DISCOVERY_JOB_KINDS),
           ...Array.from(RUNTIME_JOB_KINDS),
           ...Array.from(AUTONOMY_JOB_KINDS),
+          "notification.deliver",
         ],
       });
       scheduleLegacyInvestigationQueueCleanup();
@@ -2842,6 +2865,7 @@ const refreshLeadership = async (): Promise<void> => {
 const runScannerCycle = async (
   trigger: "manual" | "interval" = "manual",
 ): Promise<StewardCycleSummary> => {
+  if (stopping) return emptyCycleSummary();
   if (scannerCycleRunning) {
     if (trigger === "manual") {
       throw new Error("Scanner cycle already running. Wait for the current cycle to finish.");
@@ -2851,6 +2875,7 @@ const runScannerCycle = async (
   }
 
   const runtimeSettings = stateStore.getRuntimeSettings();
+  if (!runtimeSettings.discoveryEnabled) return emptyCycleSummary();
   const cycleLease = stateStore.tryAcquireRuntimeLease(
     CYCLE_LEASE_NAME,
     PROCESS_HOLDER_ID,
@@ -2882,6 +2907,15 @@ const runScannerCycle = async (
   };
 
   try {
+    const validate = discoveryCheckpoint(runtimeSettings, getLocalIpv4Interfaces());
+    const guard = new DiscoveryGuard(() => {
+      const lease = stateStore.getRuntimeLease(CYCLE_LEASE_NAME);
+      if (stopping || lease?.holder !== PROCESS_HOLDER_ID || !(Date.parse(lease.expiresAt) > Date.now())) {
+        throw new Error("Discovery lease lost");
+      }
+      validate(stateStore.getRuntimeSettings(), getLocalIpv4Interfaces());
+    });
+    activeDiscovery = guard;
     await stateStore.upsertScannerRun(runRecord);
     await stateStore.addAction({
       actor: "steward",
@@ -2898,6 +2932,7 @@ const runScannerCycle = async (
 
     const discover = await withPhaseTimeout(
       discoverPhase(
+        guard,
         trigger,
         Math.max(
           30_000,
@@ -2907,6 +2942,7 @@ const runScannerCycle = async (
       discoveryPhaseTimeoutMs(trigger, runtimeSettings),
       "Discovery phase timed out before cycle completion.",
     );
+    guard.check();
     const discoveryEnrichment = await queueDueDiscoveryEnrichmentJobs(discover.scanMode, "scanner-cycle");
     runRecord.details = {
       ...runRecord.details,
@@ -2915,6 +2951,7 @@ const runScannerCycle = async (
       discoveryScanMode: discover.scanMode,
       activeTargets: discover.activeTargets,
     };
+    guard.check();
     const actPromise = actPhase(discover.devices);
     const understandPromise = understandPhase(discover.devices, discover.deepScan);
     const learnPromise = learnPhase(discover.devices);
@@ -2973,12 +3010,13 @@ const runScannerCycle = async (
 
     return summary;
   } catch (error) {
+    activeDiscovery?.close();
     runRecord.completedAt = new Date().toISOString();
     runRecord.outcome = "error";
-    runRecord.summary = `Scanner cycle failed: ${error instanceof Error ? error.message : "unknown error"}`;
+    runRecord.summary = `Scanner cycle failed: ${failureCategory(error)}`;
     runRecord.details = {
       ...runRecord.details,
-      error: error instanceof Error ? error.stack ?? error.message : String(error),
+      error: failureCategory(error),
     };
 
     try {
@@ -2992,11 +3030,13 @@ const runScannerCycle = async (
         },
       });
     } catch (persistError) {
-      console.error("Failed to persist failed scanner run", persistError);
+      workerLog("error", "persistence", "failed", persistError);
     }
 
     throw error;
   } finally {
+    activeDiscovery?.close();
+    activeDiscovery = undefined;
     scannerCycleRunning = false;
     stateStore.releaseRuntimeLease(CYCLE_LEASE_NAME, PROCESS_HOLDER_ID);
   }
@@ -3009,18 +3049,20 @@ export const runStewardCycle = async (
 export const requestScannerCycle = (trigger: "manual" | "interval" = "manual"): void => {
   const settings = stateStore.getRuntimeSettings();
   enqueueScannerJob(trigger, settings);
-  void processScannerJobs().catch((error) => {
-    console.error("Manual scanner request failed", error);
-  });
+  launchBackgroundLane("scanner", () => processScannerJobs());
 };
 
 export const requestRuntimeJobProcessing = (): void => {
   ensureStewardLoop();
-  queueApprovedPlaybookRuns();
-  launchBackgroundLane("runtime", () => processRuntimeJobs());
+  if (leaderActive) launchBackgroundLane("runtime", () => processRuntimeJobs());
 };
 
 export const ensureStewardLoop = (): void => {
+  if (stopping) return;
+  if (!leadershipHandle) {
+    process.once("SIGTERM", stopStewardLoop);
+    process.once("SIGINT", stopStewardLoop);
+  }
   const runtimeSettings = stateStore.getRuntimeSettings();
   const refreshMs = leaderRefreshIntervalMs(runtimeSettings);
   if (!leadershipHandle || currentLeadershipRefreshMs !== refreshMs) {
@@ -3032,17 +3074,21 @@ export const ensureStewardLoop = (): void => {
     currentLeadershipRefreshMs = refreshMs;
     leadershipHandle = setInterval(() => {
       void refreshLeadership().catch((error) => {
-        console.error("Steward leadership refresh failed", error);
+        workerLog("error", "leadership", "failed", error);
       });
     }, refreshMs);
   }
 
   void refreshLeadership().catch((error) => {
-    console.error("Steward leadership bootstrap failed", error);
+    workerLog("error", "leadership", "failed", error);
   });
 };
 
 export const stopStewardLoop = (): void => {
+  if (stopping) return;
+  stopping = true;
+  process.off("SIGTERM", stopStewardLoop);
+  process.off("SIGINT", stopStewardLoop);
   if (leadershipHandle) {
     clearInterval(leadershipHandle);
     leadershipHandle = undefined;
@@ -3050,9 +3096,13 @@ export const stopStewardLoop = (): void => {
   }
   leaderActive = false;
   stopLeaderWorkers();
-  stateStore.releaseRuntimeLease(LOOP_LEASE_NAME, PROCESS_HOLDER_ID);
-  stateStore.releaseRuntimeLease(CYCLE_LEASE_NAME, PROCESS_HOLDER_ID);
-  stateStore.releaseRuntimeLease(AGENT_WAKE_LEASE_NAME, PROCESS_HOLDER_ID);
+  void drain.stop(() => protocolSessionManager.shutdown(), 8000).then(drained => {
+    if (drained && !scannerCycleRunning) {
+      stateStore.releaseRuntimeLease(LOOP_LEASE_NAME, PROCESS_HOLDER_ID);
+    } else {
+      workerLog("warn", "shutdown", "drain_timeout");
+    }
+  }).catch(() => workerLog("error", "shutdown", "failed"));
 };
 
 export const isStewardCycleRunning = (): boolean => {

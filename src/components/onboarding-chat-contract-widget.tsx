@@ -434,7 +434,7 @@ export function OnboardingChatContractWidget({
               </p>
             ) : null}
             <div className="rounded-md border border-dashed px-4 py-6 text-sm text-muted-foreground">
-              Steward has not produced a responsibility or assurance proposal yet. Continue the onboarding chat and refresh once the device purpose is clearer.
+              Stewardess has not produced a responsibility or assurance proposal yet. Continue the onboarding chat and refresh once the device purpose is clearer.
             </div>
           </div>
         ) : null}
@@ -466,7 +466,7 @@ export function OnboardingChatContractWidget({
               <div>
                 <p className="text-sm font-medium">Responsibilities</p>
                 <p className="text-xs text-muted-foreground">
-                  Toggle the outcomes Steward should own, then adjust category or criticality where needed.
+                  Toggle the outcomes Stewardess should own, then adjust category or criticality where needed.
                 </p>
               </div>
               <Table>
@@ -541,7 +541,7 @@ export function OnboardingChatContractWidget({
               <div>
                 <p className="text-sm font-medium">Assurances</p>
                 <p className="text-xs text-muted-foreground">
-                  Confirm which checks Steward should keep running and what each check should attach to.
+                  Confirm which checks Stewardess should keep running and what each check should attach to.
                 </p>
               </div>
               <Table>

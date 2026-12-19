@@ -1,5 +1,6 @@
 "use client";
 
+import { defaultProfile, type RequestProfile } from "@/lib/llm/request-profile";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
@@ -71,7 +72,7 @@ import type {
 } from "@/lib/state/types";
 import { formatIncidentType } from "@/lib/incidents/utils";
 import { cn } from "@/lib/utils";
-import { withApiTokenQuery, withClientApiToken } from "@/lib/auth/client-token";
+import { withClientApiToken } from "@/lib/auth/client-token";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -185,6 +186,9 @@ function settingsSignature<T>(value: T): string {
 // ---------------------------------------------------------------------------
 
 interface ProviderDraft {
+  requestProfile?: RequestProfile;
+  temperatureMode?: "auto" | "omit" | "send";
+  apiStyle?: "chat" | "responses";
   enabled: boolean;
   model: string;
   apiKey: string;
@@ -435,7 +439,7 @@ function AnthropicOAuthSection({
       }
 
       const successMessage = data.credentialMode === "api-key"
-        ? "Anthropic connected. Steward stored the API key created from Anthropic Console."
+        ? "Anthropic connected. Stewardess stored the API key created from Anthropic Console."
         : "Anthropic connected via Claude Pro/Max OAuth.";
       setPhase("complete");
       setPastedCode("");
@@ -636,11 +640,13 @@ function RedirectOAuthSection({
           disabled={disabled}
           title={disabled ? disabledReason : undefined}
           onClick={() => {
-            window.open(
-              withApiTokenQuery(`/api/providers/oauth/start?provider=${provider}`),
-              "_blank",
-              "noopener,noreferrer",
-            );
+            void fetch(`/api/providers/oauth/start?provider=${provider}`, withClientApiToken({
+              headers: { accept: "application/json" },
+            })).then(async response => {
+              if (!response.ok) throw new Error();
+              const { authorizeUrl } = await response.json();
+              window.location.assign(authorizeUrl);
+            }).catch(() => window.alert("Could not start OAuth. Check provider settings and sign-in."));
           }}
         >
           <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
@@ -733,12 +739,18 @@ function ProvidersSection() {
 
   // Fetch available models
   const fetchModels = useCallback(
-    (provider: LLMProvider, refresh = false) => {
+    (provider: LLMProvider, pending?: ProviderDraft) => {
       const requestSeq = ++modelsRequestSeq.current;
       setModelsLoading(true);
       setModelsError(null);
-      const url = `/api/providers/models?provider=${provider}${refresh ? "&refresh=1" : ""}`;
-      fetch(url, withClientApiToken())
+      const url = pending ? "/api/providers/models" : `/api/providers/models?provider=${provider}`;
+      fetch(url, withClientApiToken(pending ? {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          provider, apiKey: pending.apiKey.trim() || undefined, baseUrl: pending.baseUrl.trim() || undefined,
+        }),
+      } : undefined))
         .then(async (res) => {
           const data = (await res.json()) as { models?: string[]; error?: string };
           if (requestSeq !== modelsRequestSeq.current) {
@@ -746,7 +758,7 @@ function ProvidersSection() {
           }
 
           setAvailableModels(Array.isArray(data.models) ? data.models : []);
-          setModelsError(res.ok ? null : (typeof data.error === "string" ? data.error : "Failed to load models from provider API."));
+          setModelsError(res.ok ? (data.models?.length ? null : "Connected, but no models were returned.") : (typeof data.error === "string" ? data.error : "Failed to load models from provider API."));
           setModelsLoading(false);
         })
         .catch(() => {
@@ -762,6 +774,15 @@ function ProvidersSection() {
     [],
   );
 
+  const editConnection = (change: Partial<ProviderDraft>) => {
+    ++modelsRequestSeq.current;
+    setAvailableModels([]);
+    setModelsLoading(false);
+    setModelsError(null);
+    setFeedback(null);
+    setDraft(prev => ({ ...prev, ...change, model: "" }));
+  };
+
   // Fetch models when provider changes
   useEffect(() => {
     setAvailableModels([]);
@@ -769,17 +790,21 @@ function ProvidersSection() {
     fetchModels(selectedId);
   }, [selectedId, fetchModels]);
 
+  const profileKey = JSON.stringify(selectedConfig?.requestProfile ?? defaultProfile);
   // Sync draft when provider selection or config changes
   useEffect(() => {
     const meta = PROVIDER_REGISTRY.find((p) => p.id === selectedId);
     setDraft({
       enabled: selectedConfig?.enabled ?? true,
+      temperatureMode: selectedConfig?.temperatureMode ?? "auto",
+      apiStyle: selectedConfig?.apiStyle ?? "chat",
+      requestProfile: JSON.parse(profileKey),
       model: selectedConfig?.model ?? "",
       apiKey: "",
       baseUrl: selectedConfig?.baseUrl ?? meta?.defaultBaseUrl ?? "",
     });
     setFeedback(null);
-  }, [selectedId, selectedConfig]);
+  }, [selectedId, selectedConfig?.enabled, selectedConfig?.model, selectedConfig?.baseUrl, selectedConfig?.temperatureMode, selectedConfig?.apiStyle, profileKey]);
 
   useEffect(() => {
     if (stateLoading) {
@@ -822,9 +847,11 @@ function ProvidersSection() {
         enabled: true,
         model: draft.model || undefined,
         apiKey: draft.apiKey || undefined,
-        baseUrl: draft.baseUrl || undefined,
+        baseUrl: draft.baseUrl.trim() || undefined,
+        ...(selectedMeta?.openaiCompatible && { temperatureMode: draft.temperatureMode, apiStyle: draft.apiStyle, requestProfile: draft.requestProfile }),
       });
       setDraft((prev) => ({ ...prev, apiKey: "" }));
+      await refreshCredentialStatus();
       setFeedback({ type: "ok", message: "Configuration saved." });
     } catch (err) {
       setFeedback({
@@ -834,7 +861,7 @@ function ProvidersSection() {
     } finally {
       setSaving(false);
     }
-  }, [availableModels, selectedId, draft, saveProvider]);
+  }, [availableModels, selectedId, selectedMeta, draft, saveProvider, refreshCredentialStatus]);
 
   // Disconnect handler — removes all credentials from vault and refreshes status
   const handleDisconnect = useCallback(
@@ -866,7 +893,7 @@ function ProvidersSection() {
   }, [refresh, refreshCredentialStatus]);
 
   const showBaseUrl = selectedMeta?.openaiCompatible || selectedMeta?.category === "local";
-  const showApiKey = selectedMeta?.requiresApiKey !== false;
+  const showApiKey = selectedMeta?.requiresApiKey !== false || showBaseUrl;
   const showOAuth = selectedMeta?.supportsOAuth === true;
 
   return (
@@ -906,7 +933,7 @@ function ProvidersSection() {
             <Select
               value={selectedId}
               onValueChange={(v) => setSelectedId(v as LLMProvider)}
-              disabled={!vaultReady}
+              disabled={saving || !vaultReady}
             >
               <SelectTrigger className="w-full">
                 <SelectValue />
@@ -979,57 +1006,6 @@ function ProvidersSection() {
 
           <Separator />
 
-          {/* Model */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <Label htmlFor="provider-model" className="text-xs text-muted-foreground">
-                Model
-              </Label>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => fetchModels(selectedId, true)}
-                  disabled={modelsLoading || !vaultReady}
-                  className="text-muted-foreground hover:text-foreground disabled:opacity-50"
-                  title="Refresh models"
-                >
-                  <RefreshCw className={cn("h-3 w-3", modelsLoading && "animate-spin")} />
-                </button>
-              </div>
-            </div>
-            <Select
-              value={draft.model || undefined}
-              disabled={!vaultReady || modelsLoading || availableModels.length === 0}
-              onValueChange={(v) => setDraft((prev) => ({ ...prev, model: v }))}
-            >
-              <SelectTrigger id="provider-model" className="w-full">
-                {modelsLoading ? (
-                  <span className="flex items-center gap-2 text-muted-foreground">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Loading...
-                  </span>
-                ) : (
-                  <SelectValue placeholder={availableModels.length ? "Select a model" : "No models returned by provider API"} />
-                )}
-              </SelectTrigger>
-              <SelectContent>
-                {availableModels.map((m) => (
-                  <SelectItem key={m} value={m}>
-                    {m}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-[10px] text-muted-foreground">
-              Models are retrieved directly from the selected provider API.
-            </p>
-            {modelsError && (
-              <p className="text-[10px] text-destructive">
-                {modelsError}
-              </p>
-            )}
-          </div>
-
           {/* Authentication */}
           {(showApiKey || showOAuth) && (
             <>
@@ -1044,7 +1020,7 @@ function ProvidersSection() {
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
                       <Label htmlFor="provider-key" className="text-xs text-muted-foreground">
-                        API Key
+                        API Key{selectedMeta?.requiresApiKey === false ? " (optional)" : ""}
                       </Label>
                       {selectedMeta?.consoleUrl && (
                         <a
@@ -1063,7 +1039,7 @@ function ProvidersSection() {
                       type="password"
                       value={draft.apiKey}
                       onChange={(e) =>
-                        setDraft((prev) => ({ ...prev, apiKey: e.target.value }))
+                        editConnection({ apiKey: e.target.value })
                       }
                       disabled={!vaultReady}
                       placeholder={
@@ -1071,7 +1047,7 @@ function ProvidersSection() {
                       }
                     />
                     <p className="text-[10px] text-muted-foreground">
-                      Stored securely in the encrypted vault.
+                      {credentialStatus[selectedId] ? "Leave blank to keep saved credentials." : "Stored in the encrypted vault when saved."}
                     </p>
                   </div>
                 )}
@@ -1139,7 +1115,7 @@ function ProvidersSection() {
                   id="provider-url"
                   value={draft.baseUrl}
                   onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, baseUrl: e.target.value }))
+                    editConnection({ baseUrl: e.target.value })
                   }
                   disabled={!vaultReady}
                   placeholder={
@@ -1148,7 +1124,7 @@ function ProvidersSection() {
                 />
                 {selectedMeta?.category === "local" && (
                   <p className="text-[10px] text-muted-foreground">
-                    OpenAI-compatible endpoint
+                    OpenAI-compatible endpoint. Use HTTPS for remote keys. Disconnect saved credentials before switching addresses.
                   </p>
                 )}
               </div>
@@ -1157,12 +1133,128 @@ function ProvidersSection() {
 
           <Separator />
 
+          {/* Model */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="provider-model" className="text-xs text-muted-foreground">
+                Model
+              </Label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fetchModels(selectedId, draft)}
+                  disabled={modelsLoading || !vaultReady}
+                  className="text-muted-foreground hover:text-foreground disabled:opacity-50"
+                  title="Test connection and load models"
+                >
+                  <RefreshCw className={cn("inline h-3 w-3", modelsLoading && "animate-spin")} /> Test connection and load models
+                </button>
+              </div>
+            </div>
+            <Select
+              value={draft.model || undefined}
+              disabled={!vaultReady || modelsLoading || availableModels.length === 0}
+              onValueChange={(v) => setDraft((prev) => ({ ...prev, model: v }))}
+            >
+              <SelectTrigger id="provider-model" className="w-full">
+                {modelsLoading ? (
+                  <span className="flex items-center gap-2 text-muted-foreground">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Loading...
+                  </span>
+                ) : (
+                  <SelectValue placeholder={availableModels.length ? "Select a model" : "No models returned by provider API"} />
+                )}
+              </SelectTrigger>
+              <SelectContent>
+                {availableModels.map((m) => (
+                  <SelectItem key={m} value={m}>
+                    {m}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-[10px] text-muted-foreground">
+              Models are retrieved directly from the selected provider API.
+            </p>
+            {modelsError && (
+              <p className="text-[10px] text-destructive">
+                {modelsError}
+              </p>
+            )}
+          </div>
+
+          {showBaseUrl && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs">Request API
+                <select className="mt-1 block w-full rounded border bg-background p-2" value={draft.apiStyle ?? "chat"}
+                  onChange={e => setDraft(prev => ({ ...prev, apiStyle: e.target.value === "responses" ? "responses" : "chat" }))}>
+                  <option value="chat">Chat Completions</option>
+                  <option value="responses">Responses</option>
+                </select>
+              </label>
+              <label className="text-xs">Temperature
+                <select className="mt-1 block w-full rounded border bg-background p-2" value={draft.temperatureMode ?? "auto"}
+                  onChange={e => setDraft(prev => ({ ...prev, temperatureMode: e.target.value as ProviderDraft["temperatureMode"] }))}>
+                  <option value="auto">{selectedId === "custom" ? "Automatic (omit)" : "Automatic"}</option>
+                  <option value="omit">Always omit</option>
+                  <option value="send">Send when requested</option>
+                </select>
+              </label>
+              <label className="text-xs">Reasoning effort
+                <select className="mt-1 block w-full rounded border bg-background p-2" value={draft.requestProfile?.reasoning ?? "auto"}
+                  onChange={e => {
+                    const reasoning = e.target.value as RequestProfile["reasoning"];
+                    setDraft(prev => ({ ...prev, requestProfile: { ...defaultProfile, ...prev.requestProfile, reasoning } }));
+                  }}>
+                  <option value="auto">Provider default</option>
+                  <option value="omit">Omit reasoning options</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                </select>
+              </label>
+              <label className="text-xs">Output token field
+                <select className="mt-1 block w-full rounded border bg-background p-2" disabled={draft.apiStyle === "responses"}
+                  value={draft.apiStyle === "responses" ? "responses" : draft.requestProfile?.outputTokens ?? "auto"}
+                  onChange={e => {
+                    const outputTokens = e.target.value as RequestProfile["outputTokens"];
+                    setDraft(prev => ({ ...prev, requestProfile: { ...defaultProfile, ...prev.requestProfile, outputTokens } }));
+                  }}>
+                  {draft.apiStyle === "responses" && <option value="responses">max_output_tokens</option>}
+                  <option value="auto">SDK default</option>
+                  <option value="legacy">max_tokens</option>
+                  <option value="completion">max_completion_tokens</option>
+                </select>
+              </label>
+              <fieldset className="col-span-full space-y-2 text-xs">
+                <legend>Supported requests</legend>
+                {(["tools", "structured", "streaming"] as const).map(key => (
+                  <label key={key} className="mr-4 inline-flex items-center gap-1">
+                    <input type="checkbox" checked={draft.requestProfile?.[key] ?? true} onChange={e => {
+                      const allowed = e.target.checked;
+                      setDraft(prev => ({ ...prev, requestProfile: { ...defaultProfile, ...prev.requestProfile, [key]: allowed } }));
+                    }} />
+                    {{ tools: "Tools", structured: "Structured output", streaming: "Streaming" }[key]}
+                  </label>
+                ))}
+                <p className="text-muted-foreground">Requests that need a disabled feature stop before transmission. Chat needs streaming and may require tools. Reasoning effort suppresses automatic temperature.</p>
+              </fieldset>
+            </div>
+          )}
+          {credentialStatus[selectedId] && !showOAuth && (
+            <Button size="sm" variant="outline" onClick={() => void handleDisconnect(selectedId)
+              .then(() => editConnection({ apiKey: "" }))
+              .catch(() => setFeedback({ type: "error", message: "Could not disconnect provider." }))}>
+              Disconnect and remove saved key
+            </Button>
+          )}
           {/* Actions */}
           <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
               onClick={() => void handleSave()}
-              disabled={saving}
+              disabled={saving || modelsLoading || !availableModels.includes(draft.model) || (showBaseUrl && !draft.baseUrl.trim())}
             >
               {saving ? (
                 <>
@@ -1212,7 +1304,7 @@ function VaultSection() {
           <CardTitle className="text-base">Vault Status</CardTitle>
           <CardDescription>
             Encrypted secret storage for API keys and credentials.
-            Keys are protected automatically using {protection ?? "OS-native encryption"}.
+            {ready && protection ? "Key protection: " + protection : null}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -1226,11 +1318,13 @@ function VaultSection() {
               <div className="flex items-center gap-2">
                 <p className="text-sm font-medium">State</p>
                 <Badge variant={ready ? "default" : "secondary"} className="text-[10px]">
-                  {ready ? "Active" : "Initializing..."}
+                  {ready ? "Active" : vaultStatus ? "Locked" : "Checking…"}
                 </Badge>
               </div>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                {keyCount} secret{keyCount !== 1 ? "s" : ""} stored
+                {ready ? `${keyCount} secret${keyCount !== 1 ? "s" : ""} stored`
+                  : vaultStatus ? "Check the original vault files and wrapping key before retrying. See the operator guide for recovery."
+                    : "Waiting for vault status."}
               </p>
             </div>
           </div>
@@ -1333,6 +1427,7 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
     systemSettings,
     saveSystemSettings,
     authSettings,
+    authStatus,
     setApiToken,
   } = useSteward();
   const [running, setRunning] = useState(false);
@@ -1342,6 +1437,8 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
   const [feedback, setFeedback] = useState<{ type: "ok" | "error"; message: string } | null>(null);
   const [runtimeDraft, setRuntimeDraft] = useState(runtimeSettings);
   const [systemDraft, setSystemDraft] = useState(systemSettings);
+  const [tokenDeadline, setTokenDeadline] = useState("");
+  const [tokenRole, setTokenRole] = useState<typeof authSettings.apiTokenRole>("ReadOnly");
   const [apiTokenDraft, setApiTokenDraft] = useState("");
   const [webResearchKeyStatus, setWebResearchKeyStatus] = useState<Record<WebResearchProvider, boolean>>({
     brave_scrape: false,
@@ -1500,17 +1597,17 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
   }, [runAgentCycle]);
 
   type RuntimeNumberField = {
-    [K in keyof RuntimeSettings]: RuntimeSettings[K] extends number ? K : never;
+    [K in keyof RuntimeSettings]-?: RuntimeSettings[K] extends number ? K : never;
   }[keyof RuntimeSettings];
   type RuntimeBooleanField = {
-    [K in keyof RuntimeSettings]: RuntimeSettings[K] extends boolean ? K : never;
+    [K in keyof RuntimeSettings]-?: RuntimeSettings[K] extends boolean ? K : never;
   }[keyof RuntimeSettings];
 
   const setDraftField = (key: RuntimeNumberField, value: number) => {
     setRuntimeDraft((current) => ({
       ...current,
       [key]: Number.isFinite(value)
-        ? Math.max(key === "webResearchDeepReadPages" ? 0 : 1, Math.floor(value))
+        ? Math.max(key === "webResearchDeepReadPages" || key === "chatImageRetentionDays" ? 0 : 1, Math.floor(value))
         : current[key],
     }));
   };
@@ -1610,7 +1707,10 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
     setSavingToken(true);
     setFeedback(null);
     try {
-      await setApiToken(apiTokenDraft.trim() || null);
+      await setApiToken(apiTokenDraft.trim() || null, tokenRole,
+        apiTokenDraft.trim() && tokenDeadline ? new Date(tokenDeadline).toISOString() : undefined);
+      setTokenDeadline("");
+      setTokenRole("ReadOnly");
       setApiTokenDraft("");
       setFeedback({
         type: "ok",
@@ -1621,7 +1721,7 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
     } finally {
       setSavingToken(false);
     }
-  }, [apiTokenDraft, setApiToken]);
+  }, [apiTokenDraft, tokenRole, tokenDeadline, setApiToken]);
 
   const content = (() => {
     switch (tab) {
@@ -2012,7 +2112,7 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
             <CardHeader>
               <CardTitle className="text-base">Discovery Scope</CardTitle>
               <CardDescription>
-                Tune scan cadence, target budgets, and the core discovery protocols Steward uses on the network.
+                Tune scan cadence, target budgets, and the core discovery protocols Stewardess uses on the network.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -2050,6 +2150,56 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
               </div>
 
               <div className="space-y-3 rounded-md border border-border/60 bg-muted/30 p-3">
+                <SettingsNumberField
+                  label="Keep new chat screenshots for this many days (0–3650)"
+                  value={runtimeDraft.chatImageRetentionDays}
+                  onChange={value => setDraftField("chatImageRetentionDays", Math.min(3650, value))}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Set zero to stop saving screenshots. Existing images keep their original deadlines.
+                </p>
+                <label className="block text-sm">
+                  Worker log level
+                  <select className="ml-3 rounded border bg-background p-1" value={runtimeDraft.workerLogLevel ?? "warn"}
+                    onChange={event => {
+                      const level = event.target.value;
+                      if (level === "error" || level === "warn" || level === "info") {
+                        setRuntimeDraft(current => ({ ...current, workerLogLevel: level }));
+                      }
+                    }}>
+                    <option value="error">Errors only</option>
+                    <option value="warn">Warnings and errors</option>
+                    <option value="info">Include leadership changes</option>
+                  </select>
+                </label>
+                <SettingsToggleRow
+                  label="Start background workers on server restart"
+                  checked={runtimeDraft.startWorkersOnBoot}
+                  onChange={(checked) => setRuntimeToggleField("startWorkersOnBoot", checked)}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Requires an enrolled Owner and an accessible vault. Review pending work, policies and schedules first.
+                  Changes take effect on restart. Manual actions can still start workers.
+                </p>
+                <SettingsToggleRow
+                  label="Allow discovery within authorized networks"
+                  checked={runtimeDraft.discoveryEnabled}
+                  onChange={(checked) => setRuntimeToggleField("discoveryEnabled", checked)}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Enter one value per line. Exclusions take precedence. Changes apply to new work. A Docker bridge sees its own interfaces.
+                </p>
+                {(["discoveryInterfaces", "discoveryAllow", "discoveryExclude"] as const).map(field => (
+                  <label key={field} className="block text-xs">
+                    {{ discoveryInterfaces: "Authorized interface names", discoveryAllow: "Allowed IPv4 CIDRs", discoveryExclude: "Excluded IPv4 CIDRs" }[field]}
+                    <textarea rows={2} className="block w-full rounded border bg-background p-2 font-mono"
+                      value={(runtimeDraft[field] ?? []).join("\n")}
+                      onChange={e => {
+                        const lines = e.target.value.split("\n");
+                        setRuntimeDraft(current => ({ ...current, [field]: lines }));
+                      }} />
+                  </label>
+                ))}
                 <SettingsToggleRow
                   label="Enable mDNS discovery"
                   checked={runtimeDraft.enableMdnsDiscovery}
@@ -2081,7 +2231,7 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
             <CardHeader>
               <CardTitle className="text-base">Fingerprinting &amp; Enrichment</CardTitle>
               <CardDescription>
-                Control how aggressively Steward fingerprints hosts and refreshes vendor-level metadata.
+                Control how aggressively Stewardess fingerprints hosts and refreshes vendor-level metadata.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -2285,7 +2435,7 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
               {runtimeDraft.webResearchFallbackStrategy === "selected_only" && (
                 <Alert>
                   <AlertDescription>
-                    Selected-only fallback means Steward will not retry another provider if the chosen search engine returns zero results.
+                    Selected-only fallback means Stewardess will not retry another provider if the chosen search engine returns zero results.
                   </AlertDescription>
                 </Alert>
               )}
@@ -2471,6 +2621,11 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
                   </Select>
                 </div>
                 <div className="space-y-1.5">
+                  <label className="flex items-center gap-2 text-xs">
+                    <input type="checkbox" checked={systemDraft.viewerProxyPath ?? false}
+                      onChange={e => setSystemDraft(current => ({ ...current, viewerProxyPath: e.target.checked }))} />
+                    Use the same HTTPS origin for the viewer at /steward-viewer/
+                  </label>
                   <Label className="text-xs text-muted-foreground">Daily digest schedule</Label>
                   <div className="flex items-center gap-3 rounded-md border px-3 py-2">
                     <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -2524,23 +2679,42 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
                 <div className="flex items-center justify-between">
                   <Label className="text-xs text-muted-foreground">API auth token</Label>
                   <Badge variant={authSettings.apiTokenEnabled ? "default" : "secondary"} className="text-[10px]">
-                    {authSettings.apiTokenEnabled ? "Enabled" : "Disabled"}
+                    {authSettings.apiTokenEnabled ? authSettings.apiTokenRole : "Disabled"}
                   </Badge>
                 </div>
+                <label className="flex items-center justify-between gap-2 text-xs">
+                  New token expiration (optional, local time)
+                  <Input type="datetime-local" value={tokenDeadline}
+                    disabled={savingToken || authStatus?.role !== "Owner" || authSettings.mode === "token"}
+                    onChange={e => setTokenDeadline(e.target.value)} />
+                </label>
+                {authSettings.apiTokenExpiresAt && <p className="text-xs">
+                  Token deadline {new Date(authSettings.apiTokenExpiresAt).toLocaleString()}
+                </p>}
+                <label className="flex items-center justify-between gap-2 text-xs">
+                  New token role
+                  <select className="rounded-md border bg-background p-2" value={tokenRole}
+                    onChange={e => setTokenRole(e.target.value as typeof tokenRole)}
+                    disabled={savingToken || authStatus?.role !== "Owner"}>
+                    {["ReadOnly", "Auditor", "Operator", "Admin", "Owner"].map(role => <option key={role}>{role}</option>)}
+                  </select>
+                </label>
                 <div className="flex gap-2">
                   <Input
                     type="password"
+                    autoComplete="new-password"
+                    disabled={authStatus?.role !== "Owner"}
                     placeholder="Enter new token (min 16 chars)"
                     value={apiTokenDraft}
                     onChange={(e) => setApiTokenDraft(e.target.value)}
                   />
-                  <Button onClick={() => void handleSetToken()} disabled={savingToken}>
+                  <Button onClick={() => void handleSetToken()} disabled={savingToken || authStatus?.role !== "Owner" || (!apiTokenDraft.trim() && !authSettings.apiTokenEnabled) || (authSettings.mode === "token" && (!apiTokenDraft.trim() || tokenRole !== "Owner"))}>
                     {savingToken ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
-                    {savingToken ? "Saving..." : "Set / Clear"}
+                    {savingToken ? "Saving..." : apiTokenDraft.trim() ? "Set token" : "Revoke token"}
                   </Button>
                 </div>
                 <p className="text-[10px] text-muted-foreground">
-                  Token values are never returned by the API. Send it as `Authorization: Bearer &lt;token&gt;` or `x-steward-token`.
+                  Changing the role requires a fresh token and revokes the previous one. Token-only mode requires Owner access.
                 </p>
               </div>
             </CardContent>

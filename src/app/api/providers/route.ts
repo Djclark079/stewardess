@@ -1,9 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { requestProfileSchema } from "@/lib/llm/request-profile";
 import { z } from "zod";
 import { isAuthorized } from "@/lib/auth/guard";
 import { listProviderConfigs } from "@/lib/llm/config";
+import { providerKeyRef, savedProviderKey, serializeProviderWrite } from "@/lib/llm/provider-key";
 import { getProviderMeta } from "@/lib/llm/registry";
-import { listProviderModelsFromApi, normalizeProviderModel } from "@/lib/llm/models";
+import { draftSchema, validEndpoint } from "@/lib/llm/provider-draft";
+import { invalidateProviderModels, modelListFailure, listProviderModelsFromApi, normalizeProviderModel } from "@/lib/llm/models";
 import { ensureVaultReadyForProviders } from "@/lib/security/vault-gate";
 import { vault } from "@/lib/security/vault";
 import { defaultProviderConfigs, providerPriority } from "@/lib/state/defaults";
@@ -16,15 +19,12 @@ const defaultProviderConfigMap = new Map(
   defaultProviderConfigs().map((config) => [config.provider, config]),
 );
 
-const providerSchema = z.object({
-  provider: z
-    .string()
-    .min(1)
-    .refine((value) => Boolean(getProviderMeta(value as LLMProvider)), "Unknown provider"),
+const providerSchema = draftSchema.extend({
   enabled: z.boolean().optional(),
-  model: z.string().min(1).optional(),
-  apiKey: z.string().min(1).optional(),
-  baseUrl: z.string().optional(),
+  model: z.string().trim().min(1).optional(),
+  temperatureMode: z.enum(["auto", "omit", "send"]).optional(),
+  requestProfile: requestProfileSchema.optional(),
+  apiStyle: z.enum(["chat", "responses"]).optional(),
 });
 
 export async function GET(request: NextRequest) {
@@ -39,7 +39,7 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({
     providers: configs.map((config) => ({
       ...config,
-      hasApiKeyInVault: secretKeys.includes(`llm.api.${config.provider}.key`),
+      hasApiKeyInVault: secretKeys.includes(providerKeyRef(config.provider, config.baseUrl)) || secretKeys.includes(`llm.api.${config.provider}.key`),
       hasOAuthTokenInVault: (config.oauthTokenSecret
         ?? defaultProviderConfigMap.get(config.provider)?.oauthTokenSecret)
         ? secretKeys.includes(
@@ -56,6 +56,12 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  return serializeProviderWrite(async () => isAuthorized(request)
+    ? saveProvider(request)
+    : NextResponse.json({ error: "Authorization changed." }, { status: 403 }));
+}
+
+async function saveProvider(request: NextRequest) {
   const vaultGate = await ensureVaultReadyForProviders();
   if (!vaultGate.ok) {
     return NextResponse.json(
@@ -64,7 +70,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const payload = providerSchema.safeParse(await request.json());
+  const payload = providerSchema.safeParse(await request.json().catch(() => null));
   if (!payload.success) {
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
   }
@@ -73,15 +79,29 @@ export async function POST(request: NextRequest) {
   const provider = data.provider as LLMProvider;
   const normalizedModel = normalizeProviderModel(provider, data.model);
   const existingConfig = (await listProviderConfigs()).find((config) => config.provider === provider);
+  const meta = getProviderMeta(provider);
+  if (!validEndpoint(provider, data.baseUrl) || ((data.requestProfile || data.temperatureMode || data.apiStyle) && !meta?.openaiCompatible)) {
+    return NextResponse.json({ error: "This provider does not accept endpoint overrides." }, { status: 400 });
+  }
+  const secret = providerKeyRef(provider, data.baseUrl ?? existingConfig?.baseUrl);
+  const previousKey = await vault.getSecret(secret);
+  const previousEndpoint = existingConfig?.baseUrl ?? meta?.defaultBaseUrl;
+  if (data.baseUrl && data.baseUrl !== previousEndpoint &&
+      (await savedProviderKey(provider, previousEndpoint) || (existingConfig?.oauthTokenSecret && await vault.getSecret(existingConfig.oauthTokenSecret)))) {
+    return NextResponse.json({ error: "Disconnect saved credentials before changing the endpoint." }, { status: 409 });
+  }
   const existingModel = existingConfig?.model?.trim() || undefined;
   const candidateModel = normalizedModel ?? existingModel;
   const shouldEnable = data.enabled ?? existingConfig?.enabled ?? false;
   let modelToPersist = normalizedModel;
 
-  if (candidateModel || shouldEnable) {
+  const disableOnly = data.enabled === false && Object.keys(data).every(key => key === "provider" || key === "enabled");
+  if (!disableOnly && (candidateModel || shouldEnable)) {
+    if (!isAuthorized(request)) return NextResponse.json({ error: "Authorization changed." }, { status: 403 });
     try {
       const providerModels = await listProviderModelsFromApi(provider, {
         forceRefresh: true,
+        draft: true,
         tokenOverride: data.apiKey,
         baseUrlOverride: data.baseUrl || undefined,
       });
@@ -109,70 +129,88 @@ export async function POST(request: NextRequest) {
     } catch (error) {
       return NextResponse.json(
         {
-          error: `Unable to validate model against ${provider} provider API: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
+          error: modelListFailure(error),
         },
         { status: 502 },
       );
     }
   }
+  if (!isAuthorized(request)) return NextResponse.json({ error: "Authorization changed." }, { status: 403 });
   let activeProvider: LLMProvider | undefined;
 
-  await stateStore.updateState((state) => {
-    const existingIndex = state.providerConfigs.findIndex((c) => c.provider === provider);
-    const existing = existingIndex >= 0 ? state.providerConfigs[existingIndex] : undefined;
-
-    const nextConfig = {
-      ...(existing ?? { provider, enabled: false, model: "" }),
-      ...(data.enabled !== undefined && { enabled: data.enabled }),
-      ...(modelToPersist !== undefined && { model: modelToPersist }),
-      ...(data.baseUrl !== undefined && { baseUrl: data.baseUrl || undefined }),
-    };
-
-    if (existingIndex >= 0) {
-      state.providerConfigs[existingIndex] = nextConfig;
-    } else {
-      state.providerConfigs.push(nextConfig);
-    }
-
-    const providerOrder = Array.from(
-      new Set<LLMProvider>([
-        provider,
-        "openai",
-        ...providerPriority,
-        ...state.providerConfigs.map((c) => c.provider),
-      ]),
-    );
-
-    if (nextConfig.enabled) {
-      activeProvider = provider;
-    } else {
-      const currentlyEnabled = state.providerConfigs
-        .filter((c) => c.enabled)
-        .map((c) => c.provider);
-
-      const candidates = currentlyEnabled.length > 0
-        ? currentlyEnabled
-        : state.providerConfigs.map((c) => c.provider);
-
-      activeProvider =
-        providerOrder.find((candidate) => candidates.includes(candidate)) ??
-        candidates[0];
-    }
-
-    state.providerConfigs = state.providerConfigs.map((config) => ({
-      ...config,
-      enabled: config.provider === activeProvider,
-    }));
-
-    return state;
-  });
-
   if (data.apiKey) {
-    await vault.setSecret(`llm.api.${provider}.key`, data.apiKey);
+    try {
+      await vault.setSecret(secret, data.apiKey);
+    } catch {
+      return NextResponse.json({ error: "Could not store provider credentials." }, { status: 500 });
+    }
+  }
+  let revoked = false;
+  try {
+    if (!isAuthorized(request)) {
+      revoked = true;
+      throw new Error("Authorization changed.");
+    }
+    stateStore.updateProviderConfigs((configs) => {
+      const existingIndex = configs.findIndex((c) => c.provider === provider);
+      const existing = existingIndex >= 0 ? configs[existingIndex] : undefined;
+
+      const nextConfig = {
+        ...(existing ?? { provider, enabled: false, model: "" }),
+        ...(data.requestProfile && { requestProfile: data.requestProfile }),
+        ...(data.apiStyle && { apiStyle: data.apiStyle }),
+        ...(data.temperatureMode && { temperatureMode: data.temperatureMode }),
+        ...(data.enabled !== undefined && { enabled: data.enabled }),
+        ...(modelToPersist !== undefined && { model: modelToPersist }),
+        ...(data.baseUrl !== undefined && { baseUrl: data.baseUrl || undefined }),
+      };
+
+      if (existingIndex >= 0) {
+        configs[existingIndex] = nextConfig;
+      } else {
+        configs.push(nextConfig);
+      }
+
+      const providerOrder = Array.from(
+        new Set<LLMProvider>([
+          provider,
+          "openai",
+          ...providerPriority,
+          ...configs.map((c) => c.provider),
+        ]),
+      );
+
+      if (nextConfig.enabled) {
+        activeProvider = provider;
+      } else {
+        const currentlyEnabled = configs
+          .filter((c) => c.enabled)
+          .map((c) => c.provider);
+
+        activeProvider = providerOrder.find(candidate => currentlyEnabled.includes(candidate));
+      }
+
+      configs = configs.map((config) => ({
+        ...config,
+        enabled: config.provider === activeProvider,
+      }));
+
+      return configs;
+    });
+  } catch {
+    if (data.apiKey) {
+      try {
+        if (previousKey !== undefined) await vault.setSecret(secret, previousKey);
+        else await vault.deleteSecret(secret);
+      } catch {
+        return NextResponse.json({ error: "Settings unchanged. Credential recovery required. Review the provider before retrying." }, { status: 500 });
+      }
+    }
+    if (revoked) return NextResponse.json({ error: "Authorization changed." }, { status: 403 });
+    return NextResponse.json({ error: "Could not save provider settings." }, { status: 500 });
   }
 
+  invalidateProviderModels(provider);
   await stateStore.addAction({
     actor: "user",
     kind: "config",

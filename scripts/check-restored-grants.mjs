@@ -1,0 +1,57 @@
+// Run against a stopped, isolated recovery copy after applying schema migrations.
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+function inspect(path, read) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN");
+    return read(db);
+  } finally {
+    db.close();
+  }
+}
+
+function check(directory, full) {
+  const counts = inspect(join(directory, "steward_state.db"), db => {
+    const tables = db.prepare(`SELECT count(*) AS n FROM sqlite_schema
+      WHERE type='table' AND name IN ('site_grants','pending_site_revocations')`).get();
+    if (tables.n !== 2) throw new Error("Unsupported schema");
+    // Count even expired grants. A clock correction could make them usable again.
+    const grants = db.prepare(`SELECT
+      (SELECT count(*) FROM site_grants WHERE revokedAt IS NULL) AS unrevoked,
+      (SELECT count(*) FROM pending_site_revocations) AS pendingAudit`).get();
+    if (!full) return grants;
+    return { ...grants, ...db.prepare(`SELECT
+      (SELECT count(*) FROM auth_users WHERE disabled=0) AS enabledAccounts,
+      (SELECT count(*) FROM auth_sessions) AS sessions,
+      (SELECT count(*) FROM auth_oidc_states) AS pendingSignIns,
+      (SELECT count(*) FROM metadata WHERE key='auth.apiTokenHash') AS serviceTokens,
+      (SELECT count(*) FROM playbook_runs WHERE status NOT IN ('completed','denied','failed')) AS reviewPlaybooks,
+      (SELECT count(*) FROM local_tool_approvals WHERE status IN ('pending','approved')) AS toolApprovals,
+      (SELECT count(*) FROM missions WHERE status='active' AND autoRun<>0) AS automaticMissions,
+      (SELECT count(*) FROM device_automations WHERE enabled<>0 AND scheduleKind<>'manual') AS scheduledAutomations
+    `).get() };
+  });
+  if (full) counts.unfinishedJobs = inspect(join(directory, "steward_audit.db"), db =>
+    db.prepare("SELECT count(*) AS n FROM durable_jobs WHERE status <> 'completed'").get().n);
+  return counts;
+}
+
+const full = process.argv[3] === "--full";
+if (process.argv.length !== (full ? 4 : 3)) {
+  console.error("Usage: node scripts/check-restored-grants.mjs RESTORED_STATE_DIRECTORY [--full]");
+  process.exitCode = 1;
+} else {
+  try {
+    const counts = check(process.argv[2], full);
+    console.log(JSON.stringify(counts));
+    if (Object.values(counts).some(count => count > 0)) {
+      console.error("Keep isolated. Review restored access and unfinished work before reconnecting.");
+      process.exitCode = 2;
+    }
+  } catch {
+    console.error("Could not verify restored site grants. Check the isolated copy and schema before reconnecting.");
+    process.exitCode = 1;
+  }
+}

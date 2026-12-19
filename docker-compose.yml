@@ -1,9 +1,15 @@
 services:
   guacd:
+    platform: linux/amd64
     image: guacamole/guacd:1.6.0
     restart: unless-stopped
 
   steward:
+    image: stewardess:local
+    pull_policy: never
+    platform: linux/amd64
+    secrets:
+      - steward_vault_key
     build:
       context: .
       dockerfile: Dockerfile
@@ -12,13 +18,12 @@ services:
         condition: service_started
     init: true
     ports:
-      - "3010:3000"
-      - "3011:3001"
+      - "127.0.0.1:3010:3000"
+      - "127.0.0.1:3011:3001"
     volumes:
       - steward_state:/app/.steward
-    cap_add:
-      - NET_ADMIN
-      - NET_RAW
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/health || exit 1"]
       interval: 30s
@@ -29,3 +34,7 @@ services:
 
 volumes:
   steward_state:
+
+secrets:
+  steward_vault_key:
+    file: /etc/steward/vault-key

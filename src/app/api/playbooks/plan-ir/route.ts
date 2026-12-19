@@ -86,7 +86,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Device not found" }, { status: 404 });
   }
 
-  if (!runtimeSettings.laneBAllowedEnvironments.includes(device.environmentLabel ?? "lab")) {
+  if (!runtimeSettings.laneBAllowedEnvironments.includes(device.environmentLabel ?? "prod")) {
     return NextResponse.json({ error: "Lane B disallowed for this environment" }, { status: 403 });
   }
 
@@ -118,7 +118,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const run = buildPlaybookRun(synthesizedPlaybook, {
+  let run = buildPlaybookRun(synthesizedPlaybook, {
     deviceId: device.id,
     incidentId: parsed.data.incidentId,
     policyEvaluation,
@@ -127,7 +127,7 @@ export async function POST(request: NextRequest) {
   });
 
   if (policyEvaluation.decision === "REQUIRE_APPROVAL") {
-    createApproval(run, device);
+    run = createApproval(run, device);
   } else {
     stateStore.upsertPlaybookRun(run);
     queuePlaybookExecution(run, "auto");

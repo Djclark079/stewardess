@@ -39,7 +39,7 @@ import type { DeviceAdoptionStatus } from "@/lib/state/device-adoption";
 import { countRunningPlaybookRuns } from "@/lib/jobs";
 import { filterActivePlaybookApprovals } from "@/lib/playbooks/approval-utils";
 import { defaultRuntimeSettings } from "@/lib/state/runtime-defaults";
-import { persistApiToken, withApiTokenQuery, withClientApiToken } from "@/lib/auth/client-token";
+import { persistApiToken, withClientApiToken } from "@/lib/auth/client-token";
 
 export interface AuthClientStatus {
   authenticated: boolean;
@@ -50,6 +50,7 @@ export interface AuthClientStatus {
   apiTokenEnabled: boolean;
   role?: UserRole;
   source?: "token" | "session";
+  serviceId?: string;
   user?: AuthUser;
 }
 
@@ -81,7 +82,9 @@ async function fetchJson<T>(input: RequestInfo, init?: RequestInit): Promise<T> 
     if (res.status === 401 || res.status === 403) {
       throw new UnauthorizedError(message || `Request failed with status ${res.status}`, res.status);
     }
-    throw new Error(message || `Request failed with status ${res.status}`);
+    const requestId = res.headers.get("X-Request-Id");
+    const reference = requestId && /^[a-f0-9-]{36}$/i.test(requestId) ? " (request " + requestId + ")" : "";
+    throw new Error((message || `Request failed with status ${res.status}`) + reference);
   }
   return (await res.json()) as T;
 }
@@ -241,7 +244,7 @@ export interface StewardContextValue {
   dismissRecommendation: (id: string) => Promise<void>;
   saveProvider: (
     provider: LLMProvider,
-    data: { enabled?: boolean; model?: string; apiKey?: string; baseUrl?: string },
+    data: { enabled?: boolean; model?: string; apiKey?: string; baseUrl?: string; temperatureMode?: ProviderConfig["temperatureMode"]; apiStyle?: ProviderConfig["apiStyle"]; requestProfile?: ProviderConfig["requestProfile"] },
   ) => Promise<void>;
   sendChat: (
     input: string,
@@ -270,7 +273,7 @@ export interface StewardContextValue {
   deleteAdapterPackage: (id: string) => Promise<void>;
   saveRuntimeSettings: (settings: RuntimeSettings) => Promise<void>;
   saveSystemSettings: (settings: SystemSettings) => Promise<void>;
-  setApiToken: (token: string | null) => Promise<void>;
+  setApiToken: (token: string | null, role: UserRole, expiresAt?: string) => Promise<void>;
   setDeviceAdoptionStatus: (id: string, status: DeviceAdoptionStatus) => Promise<void>;
   createPolicyRule: (
     input: Omit<PolicyRule, "id" | "createdAt" | "updatedAt">,
@@ -350,7 +353,9 @@ export function StewardProvider({ children }: { children: ReactNode }) {
 
         const [s, v, approvals, digest, adapterList] = await Promise.all([
           fetchJson<StatePayload>("/api/state"),
-          fetchJson<VaultStatus>("/api/vault"),
+          nextAuthStatus.role === "Admin" || nextAuthStatus.role === "Owner"
+            ? fetchJson<VaultStatus>("/api/vault")
+            : null,
         fetchJson<PlaybookRun[]>("/api/approvals").catch(() => [] as PlaybookRun[]),
         fetchJson<DailyDigest>("/api/digest").catch(() => null),
         fetchJson<AdapterRecordClient[]>("/api/adapters").catch(() => [] as AdapterRecordClient[]),
@@ -394,7 +399,7 @@ export function StewardProvider({ children }: { children: ReactNode }) {
 
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let stream: EventSource | null = null;
+    let stream: AbortController | null = null;
 
     const clearReconnect = () => {
       if (!reconnectTimer) {
@@ -410,7 +415,8 @@ export function StewardProvider({ children }: { children: ReactNode }) {
       }
 
       clearReconnect();
-      stream = new EventSource(withApiTokenQuery("/api/state/stream"));
+      const controller = new AbortController();
+      stream = controller;
 
       const onPatch = (event: MessageEvent<string>) => {
         try {
@@ -435,7 +441,7 @@ export function StewardProvider({ children }: { children: ReactNode }) {
         if (disposed) {
           return;
         }
-        stream?.close();
+        stream?.abort();
         stream = null;
         clearReconnect();
         void (async () => {
@@ -462,8 +468,25 @@ export function StewardProvider({ children }: { children: ReactNode }) {
         })();
       };
 
-      stream.addEventListener("patch", onPatch as EventListener);
-      stream.onerror = onError;
+      void (async () => {
+        const response = await fetch("/api/state/stream", withClientApiToken({ signal: controller.signal }));
+        if (!response.ok || !response.body) throw new Error("State stream unavailable");
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let pending = "";
+        while (!disposed) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          pending = (pending + value).replaceAll("\r\n", "\n");
+          const frames = pending.split("\n\n");
+          pending = frames.pop() ?? "";
+          for (const frame of frames) {
+            if (frame.startsWith("event: error")) throw new Error("State stream failed");
+            if (frame.startsWith("event: patch\ndata: ")) {
+              onPatch(new MessageEvent("patch", { data: frame.slice(frame.indexOf("data: ") + 6) }));
+            }
+          }
+        }
+      })().then(onError, onError);
     };
 
     connect();
@@ -471,7 +494,7 @@ export function StewardProvider({ children }: { children: ReactNode }) {
     return () => {
       disposed = true;
       clearReconnect();
-      stream?.close();
+      stream?.abort();
       stream = null;
     };
   }, [authStatus, clearProtectedState]);
@@ -574,7 +597,7 @@ export function StewardProvider({ children }: { children: ReactNode }) {
   const saveProvider = useCallback(
     async (
       provider: LLMProvider,
-      data: { enabled?: boolean; model?: string; apiKey?: string; baseUrl?: string },
+      data: { enabled?: boolean; model?: string; apiKey?: string; baseUrl?: string; temperatureMode?: ProviderConfig["temperatureMode"]; apiStyle?: ProviderConfig["apiStyle"]; requestProfile?: ProviderConfig["requestProfile"] },
     ) => {
       await fetchJson("/api/providers", {
         method: "POST",
@@ -743,15 +766,15 @@ export function StewardProvider({ children }: { children: ReactNode }) {
     await loadState();
   }, [loadState]);
 
-  const setApiToken = useCallback(async (token: string | null) => {
+  const setApiToken = useCallback(async (token: string | null, role: UserRole, expiresAt?: string) => {
     await fetchJson("/api/settings/auth-token", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ token }),
+      body: JSON.stringify({ token, role, expiresAt }),
     });
-    persistApiToken(token?.trim() ? token.trim() : null);
+    if (authStatus?.source === "token") persistApiToken(token?.trim() || null);
     await loadState();
-  }, [loadState]);
+  }, [authStatus?.source, loadState]);
 
   const setDeviceAdoptionStatus = useCallback(async (id: string, status: DeviceAdoptionStatus) => {
     await fetchJson(`/api/devices/${id}`, {
@@ -864,6 +887,7 @@ export function StewardProvider({ children }: { children: ReactNode }) {
       },
       authSettings: state?.authSettings ?? {
         apiTokenEnabled: false,
+        apiTokenRole: "ReadOnly",
         mode: "hybrid",
         sessionTtlHours: 12,
         oidc: {

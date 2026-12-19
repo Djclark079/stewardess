@@ -340,7 +340,7 @@ export default function MissionsPage() {
           <Target className="h-6 w-6 text-muted-foreground" />
           <div>
             <h1 className="steward-heading-font text-2xl font-semibold tracking-tight">Missions</h1>
-            <p className="text-sm text-muted-foreground">Durable responsibilities Steward owns over time.</p>
+            <p className="text-sm text-muted-foreground">Durable responsibilities Stewardess owns over time.</p>
           </div>
         </div>
         <div className="flex items-center gap-2">

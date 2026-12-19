@@ -1,3 +1,6 @@
+import { isLocalDevice } from "@/lib/state/site";
+import { discoveryAuthorization } from "./authorization";
+import { getLocalIpv4Interfaces } from "./local";
 import { candidateToDevice } from "@/lib/discovery/classify";
 import {
   annotateDiscoveryPhaseTargets,
@@ -124,7 +127,7 @@ const normalizeEnrichedDevice = (previous: Device, candidate: DiscoveryCandidate
 const eligibleDevicesForEnrichment = (devices: Device[]): Device[] => {
   const nowMs = Date.now();
   return devices.filter((device) => {
-    if (!device.ip || device.status === "offline") {
+    if (!isLocalDevice(device) || !device.ip || device.status === "offline") {
       return false;
     }
     const lastSeenAtMs = Date.parse(device.lastSeenAt);
@@ -187,7 +190,8 @@ export const planDiscoveryEnrichmentJobs = (
   scanMode: "incremental" | "deep",
 ): DiscoveryEnrichmentPlan[] => {
   const deepScan = scanMode === "deep";
-  const candidates = eligibleDevicesForEnrichment(devices).map(deviceToDiscoveryCandidate);
+  const scope = discoveryAuthorization(runtimeSettings, getLocalIpv4Interfaces());
+  const candidates = eligibleDevicesForEnrichment(devices).filter(device => scope.address(device.ip)).map(deviceToDiscoveryCandidate);
   const plans: DiscoveryEnrichmentPlan[] = [];
 
   const fingerprintDue = selectFingerprintTargets(
@@ -422,9 +426,11 @@ export const executeDiscoveryEnrichmentJob = async (
     };
   }
 
+  const scope = discoveryAuthorization(stateStore.getRuntimeSettings(), getLocalIpv4Interfaces());
   const previousDevices = requestedIds
     .map((deviceId) => stateStore.getDeviceById(deviceId))
-    .filter((device): device is Device => Boolean(device));
+    .filter((device): device is Device => Boolean(device))
+    .filter(device => isLocalDevice(device) && scope.address(device.ip));
   if (previousDevices.length === 0) {
     return {
       summary: `Discovery enrichment ${payload.phase} skipped: target devices no longer exist.`,

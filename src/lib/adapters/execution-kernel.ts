@@ -1,3 +1,4 @@
+import { isLocalDevice } from "@/lib/state/site";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { runShell } from "@/lib/utils/shell";
@@ -323,7 +324,7 @@ async function injectCredentialIntoCommand(
   }
 
   const hostToken = username.length > 0 ? `${username}@${device.ip}` : device.ip;
-  const baseSsh = `ssh -o BatchMode=yes -o StrictHostKeyChecking=no ${hostToken}`;
+  const baseSsh = `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes ${hostToken}`;
 
   let rewritten = command;
   for (const host of hostPatterns) {
@@ -657,6 +658,15 @@ export async function executeOperationWithGates(
     startedAt,
     completedAt: nowIso(),
   });
+
+  if (!isLocalDevice(device)) {
+    const reason = "Remote site inventory has no authorized local execution route";
+    gateResults.push(gate("policy", false, reason));
+    return finish({
+      ok: false, status: "blocked", phase: "blocked", proof: "none",
+      summary: reason, output: reason, idempotencyKey: context.idempotencySeed + ":site-blocked",
+    });
+  }
 
   let operation: OperationSpec;
   try {

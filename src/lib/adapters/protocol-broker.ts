@@ -1,3 +1,5 @@
+import { maskSecrets, redactPreview } from "@/lib/llm/prompt-firewall";
+import { isLocalDevice } from "@/lib/state/site";
 import net from "node:net";
 import { interpolateOperationValue } from "@/lib/adapters/execution-template";
 import {
@@ -129,6 +131,7 @@ function getCredentialCandidatesForBroker(
   deviceId: string,
   protocols: string[],
   adapterId?: string,
+  allowProvidedCredentials = false,
 ): { candidates: DeviceCredential[]; availableStatuses: string[] } {
   const normalizedProtocols = new Set(protocols.map((protocol) => normalizeCredentialProtocol(protocol)));
   const candidates = stateStore.getDeviceCredentials(deviceId)
@@ -161,7 +164,9 @@ function getCredentialCandidatesForBroker(
   });
 
   return {
-    candidates: sorted,
+    candidates: sorted.filter(item => item.deviceId === deviceId
+      && (!item.adapterId || item.adapterId === adapterId)
+      && (item.status === "validated" || (allowProvidedCredentials && item.status === "provided"))),
     availableStatuses: Array.from(new Set(candidates.map((credential) => credential.status))),
   };
 }
@@ -172,22 +177,10 @@ function getCredentialForBroker(
   allowProvidedCredentials?: boolean,
   adapterId?: string,
 ): { credential?: DeviceCredential; availableStatuses: string[] } {
-  const { candidates, availableStatuses } = getCredentialCandidatesForBroker(deviceId, protocols, adapterId);
-  return {
-    credential: candidates[0]
-      ?? (allowProvidedCredentials ? candidates.find((credential) => credential.status === "provided") : undefined),
-    availableStatuses,
-  };
-}
-
-function isSshAuthenticationFailure(result: Pick<BrokerExecutionResult, "summary" | "output">): boolean {
-  const text = `${result.summary}\n${result.output}`.toLowerCase();
-  return /permission denied/.test(text)
-    || /configured password was not accepted/.test(text)
-    || /password was not accepted/.test(text)
-    || /authentication failed/.test(text)
-    || /access denied/.test(text)
-    || /too many authentication failures/.test(text);
+  const { candidates, availableStatuses } = getCredentialCandidatesForBroker(
+    deviceId, protocols, adapterId, allowProvidedCredentials,
+  );
+  return { credential: candidates[0], availableStatuses };
 }
 
 function readTrustedSshHostKeys(device: Device): TrustedSshHostKeyRecord[] {
@@ -227,64 +220,6 @@ function findTrustedSshHostKey(device: Device, host: string, port: number): stri
   return readTrustedSshHostKeys(device)
     .find((entry) => entry.port === port && hostCandidates.has(entry.host))
     ?.keyId;
-}
-
-function parsePlinkUnknownHostKey(output: string): string | undefined {
-  if (!/cannot confirm a host key in batch mode/i.test(output)) {
-    return undefined;
-  }
-
-  const normalized = output.replace(/\r\n/g, "\n");
-  const fingerprintMatch = normalized.match(/^\s*(ssh-[^\s]+\s+(?:\d+\s+)?(?:SHA256:[A-Za-z0-9+/=]+|MD5:[0-9a-f:]+))\s*$/im);
-  return fingerprintMatch?.[1]?.trim();
-}
-
-async function persistTrustedSshHostKey(
-  device: Device,
-  host: string,
-  port: number,
-  keyId: string,
-  actor: BrokerExecutionContext["actor"],
-): Promise<void> {
-  const normalizedHost = host.trim().toLowerCase();
-  const existing = readTrustedSshHostKeys(device);
-  if (existing.some((entry) => entry.host === normalizedHost && entry.port === port && entry.keyId === keyId)) {
-    return;
-  }
-
-  const trustedAt = new Date().toISOString();
-  const updatedDevice: Device = {
-    ...device,
-    lastChangedAt: trustedAt,
-    metadata: {
-      ...device.metadata,
-      trustedSshHostKeys: [
-        ...existing.filter((entry) => !(entry.host === normalizedHost && entry.port === port)),
-        {
-          host: normalizedHost,
-          port,
-          keyId,
-          trustedAt,
-        },
-      ],
-    },
-  };
-
-  await stateStore.upsertDevice(updatedDevice);
-  device.metadata = updatedDevice.metadata;
-  device.lastChangedAt = trustedAt;
-  await stateStore.addAction({
-    actor,
-    kind: "config",
-    message: `Trusted SSH host key for ${device.name}`,
-    context: {
-      deviceId: device.id,
-      host: normalizedHost,
-      port,
-      keyId,
-      trustModel: "first-use",
-    },
-  });
 }
 
 function winrmFailureCacheKey(input: {
@@ -781,7 +716,7 @@ async function runSshCommandWithCredential(input: {
           input.accountLabel,
           ...(port !== 22 ? ["-p", String(port)] : []),
           "-o",
-          "StrictHostKeyChecking=no",
+          "StrictHostKeyChecking=yes",
           input.host,
           ...remoteArgs,
         ],
@@ -789,20 +724,9 @@ async function runSshCommandWithCredential(input: {
       )
   );
 
-  let trustedHostKey = findTrustedSshHostKey(input.device, input.host, port);
-  let trustedHostKeySource: "stored" | "observed" | undefined = trustedHostKey ? "stored" : undefined;
-  let rawResult = await executeSsh(trustedHostKey);
-
-  if (process.platform === "win32" && !trustedHostKey) {
-    const discoveredHostKey = parsePlinkUnknownHostKey(`${rawResult.stdout}\n${rawResult.stderr}`.trim());
-    if (discoveredHostKey) {
-      await persistTrustedSshHostKey(input.device, input.host, port, discoveredHostKey, input.context.actor);
-      trustedHostKey = discoveredHostKey;
-      trustedHostKeySource = "observed";
-      rawResult = await executeSsh(discoveredHostKey);
-    }
-  }
-
+  const trustedHostKey = findTrustedSshHostKey(input.device, input.host, port);
+  const trustedHostKeySource = trustedHostKey ? "stored" : undefined;
+  const rawResult = await executeSsh(trustedHostKey);
   const result = formatCommandOutput(rawResult);
 
   if (result.ok) {
@@ -1135,6 +1059,24 @@ function parseHttpResponseJson(body: string): unknown {
   }
 }
 
+// Decode JSON escapes before filtering reflected credentials. Filter field
+// names too, since a device can return a submitted value as an object key.
+function httpEvidence(body: string, redact: (text: string) => string) {
+  const parsed = parseHttpResponseJson(body);
+  if (parsed === undefined) return { redactedBody: redact(body), responseJson: undefined };
+  function visit(value: unknown, depth: number): unknown {
+    if (depth > 32) return "[REDACTED]";
+    if (typeof value === "string") return redact(value);
+    if (Array.isArray(value)) return value.map(item => visit(item, depth + 1));
+    if (!value || typeof value !== "object") return value;
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+      redact(key), visit(redactPreview(key, item), depth + 1),
+    ]));
+  }
+  const responseJson = visit(parsed, 0);
+  return { responseJson, redactedBody: JSON.stringify(responseJson) };
+}
+
 async function executeSshBroker(
   operation: OperationSpec,
   device: Device,
@@ -1157,6 +1099,7 @@ async function executeSshBroker(
     device.id,
     ["ssh"],
     operation.adapterId,
+    context.allowProvidedCredentials,
   );
   if (candidates.length === 0) {
     logCredentialAccess(
@@ -1166,7 +1109,7 @@ async function executeSshBroker(
       "ssh",
       availableStatuses.length > 0 ? "credential_unusable" : "no_stored_credential",
       {
-        allowedStatuses: ["pending", "provided", "validated", "invalid"],
+        allowedStatuses: context.allowProvidedCredentials ? ["validated", "provided"] : ["validated"],
         availableStatuses,
       },
     );
@@ -1262,9 +1205,7 @@ async function executeSshBroker(
         attemptedCredentials,
       },
     };
-    if (!isSshAuthenticationFailure(result)) {
-      return lastFailure;
-    }
+    return lastFailure;
   }
 
   return lastFailure ?? brokerResult({
@@ -1309,7 +1250,7 @@ async function executeTelnetBroker(
       "telnet",
       availableStatuses.length > 0 ? "credential_unusable" : "no_stored_credential",
       {
-        allowedStatuses: ["pending", "provided", "validated", "invalid"],
+        allowedStatuses: context.allowProvidedCredentials ? ["validated", "provided"] : ["validated"],
         availableStatuses,
       },
     );
@@ -1416,7 +1357,7 @@ async function executeWinrmBroker(
         "ssh",
         availableStatuses.length > 0 ? "credential_unusable" : "no_stored_credential",
         {
-          allowedStatuses: ["pending", "provided", "validated", "invalid"],
+          allowedStatuses: context.allowProvidedCredentials ? ["validated", "provided"] : ["validated"],
           availableStatuses,
           fallbackFromProtocol: "winrm",
         },
@@ -2201,25 +2142,44 @@ async function executeHttpBroker(
     )
     : {};
   const body = broker.body ? interpolateOperationValue(broker.body, device.ip, params) : undefined;
+  const blocked = () => brokerResult({
+    status: "failed", phase: "not-started", proof: "none",
+    summary: "HTTP target or credential is outside the permitted scope", output: "",
+  });
+  const schemes = broker.schemes?.length ? broker.schemes : [broker.scheme ?? "https"];
+  const unsafeHeader = /^(host|:authority|cookie|authorization|proxy-authorization|connection|transfer-encoding|content-length)$/i;
+  if (!net.isIPv4(device.ip) || !path.startsWith("/") || path.startsWith("//") || /[\\\x00-\x1f]/.test(path)
+    || (broker.port !== undefined && (!Number.isInteger(broker.port) || broker.port < 1 || broker.port > 65535))
+    || Object.keys(renderedHeaders).some(key => unsafeHeader.test(key)) || broker.insecureSkipVerify
+    || schemes.length !== 1 || schemes[0] !== "https") return blocked();
   let credentialSecret: string | undefined;
   let credentialApplied = false;
 
-  const { credential, availableStatuses } = getCredentialForBroker(
+  const origin = new URL("https://" + device.ip + ":" + (broker.port ?? 443)).origin;
+  const { candidates, availableStatuses } = getCredentialCandidatesForBroker(
     device.id,
     ["http-api"],
-    context.allowProvidedCredentials,
     operation.adapterId,
+    context.allowProvidedCredentials,
   );
+  const credential = candidates.find(item => item.scopeJson.origin === origin
+    && item.scopeJson.siteId === (device.siteId ?? "site.local.default")
+    && (!item.adapterId || item.adapterId === operation.adapterId));
+  if (availableStatuses.length && !credential) return blocked();
   if (credential) {
+    const auth = getHttpApiCredentialAuth(credential.scopeJson);
+    if (credential.deviceId !== device.id || (credential.adapterId && credential.adapterId !== operation.adapterId)
+      || !(credential.status === "validated" || (credential.status === "provided" && context.allowProvidedCredentials))
+      || (auth.headerName && unsafeHeader.test(auth.headerName))) return blocked();
     const secret = await vault.getSecret(credential.vaultSecretRef);
-    if (secretIsMissing(secret)) {
+    if (secretIsMissing(secret) || !secret) {
       logCredentialAccess(context, operation, device, "http-api", "missing_secret", {
         accountLabel: credential.accountLabel ?? null,
         credentialStatus: credential.status,
       }, credential.id);
     } else {
       credentialSecret = secret;
-      const auth = getHttpApiCredentialAuth(credential.scopeJson);
+
       const accountLabel = credential.accountLabel?.trim() || undefined;
       let unusableReason: string | undefined;
 
@@ -2272,14 +2232,12 @@ async function executeHttpBroker(
     }
   } else if (availableStatuses.length > 0) {
     logCredentialAccess(context, operation, device, "http-api", "credential_unusable", {
-      allowedStatuses: ["pending", "provided", "validated", "invalid"],
+      allowedStatuses: context.allowProvidedCredentials ? ["validated", "provided"] : ["validated"],
       availableStatuses,
     });
   }
 
-  const schemes = broker.schemes && broker.schemes.length > 0
-    ? broker.schemes
-    : [broker.scheme ?? "https"];
+  if (credential && !credentialApplied) return blocked();
 
   let lastFailure = "HTTP broker request failed";
   for (const scheme of schemes) {
@@ -2288,6 +2246,7 @@ async function executeHttpBroker(
       url.searchParams.set(key, value);
     }
 
+    if (url.origin !== origin || url.username || url.password) return blocked();
     const session = await webSessionManager.resolveSessionForUrl({
       deviceId: device.id,
       targetUrl: url.toString(),
@@ -2302,14 +2261,16 @@ async function executeHttpBroker(
     const response = await requestText(url, {
       method: broker.method,
       headers: requestHeaders,
-      insecureSkipVerify: broker.insecureSkipVerify ?? false,
+      insecureSkipVerify: false,
       body,
       timeoutMs: operation.timeoutMs,
     });
-    const redactedUrl = redactSensitiveHttpValue(url.toString(), credentialSecret);
-    const redactedBody = redactSensitiveHttpValue(response.body, credentialSecret);
-    const redactedError = response.error ? redactSensitiveHttpValue(response.error, credentialSecret) : "";
-    const responseJson = parseHttpResponseJson(redactedBody);
+    const sensitive = [credentialSecret, sessionCookie, renderedHeaders.Authorization,
+      renderedHeaders.Authorization?.split(" ")[1], credentialSecret && new URLSearchParams({ v: credentialSecret }).toString().slice(2)];
+    const redact = (value: string) => maskSecrets(sensitive.reduce<string>((text, secret) => redactSensitiveHttpValue(text, secret), value));
+    const redactedUrl = redact(url.toString());
+    const { redactedBody, responseJson } = httpEvidence(response.body, redact);
+    const redactedError = response.error ? redact(response.error) : "";
 
     const outputLines = [
       redactedBody,
@@ -2319,7 +2280,7 @@ async function executeHttpBroker(
     ].filter((value) => value.trim().length > 0);
     const output = outputLines.join("\n").trim();
 
-    if (!response.ok) {
+    if (!response.ok || response.statusCode < 200 || response.statusCode >= 300) {
       lastFailure = output || lastFailure;
       continue;
     }
@@ -2327,7 +2288,7 @@ async function executeHttpBroker(
     if (broker.expectRegex) {
       const matched = new RegExp(broker.expectRegex, "i").test(response.body);
       if (!matched) {
-        lastFailure = `${output}\n[expectation failed] ${broker.expectRegex}`.trim();
+        lastFailure = `${output}\n[expectation failed]`.trim();
         continue;
       }
     }
@@ -2414,7 +2375,7 @@ async function executeMqttBroker(
     }
   } else if (availableStatuses.length > 0) {
     logCredentialAccess(context, operation, device, "mqtt", "credential_unusable", {
-      allowedStatuses: ["pending", "provided", "validated", "invalid"],
+      allowedStatuses: context.allowProvidedCredentials ? ["validated", "provided"] : ["validated"],
       availableStatuses,
     });
   }
@@ -2942,6 +2903,10 @@ export async function executeBrokerOperation(
   params: Record<string, string>,
   context: BrokerExecutionContext,
 ): Promise<BrokerExecutionResult> {
+  if (!isLocalDevice(device)) {
+    return brokerResult({ status: "blocked", phase: "blocked", proof: "none",
+      summary: "No authorized remote site route", output: "" });
+  }
   if (!operation.brokerRequest) {
     return brokerResult({
       handled: false,

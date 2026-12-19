@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Keyboard, Maximize2, Minimize2, Monitor, RefreshCw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { viewerSocketUrl } from "@/lib/remote-desktop/viewer-url";
 import { cn } from "@/lib/utils";
 import type { RemoteDesktopControlMode, RemoteDesktopProtocol } from "@/lib/remote-desktop/types";
 
@@ -187,7 +188,6 @@ export function RemoteDesktopViewer({
   const [scaleMode, setScaleMode] = useState<"fit" | "actual">("fit");
   const [scale, setScale] = useState(1);
   const [remoteSize, setRemoteSize] = useState({ width: initialWidth, height: initialHeight });
-  const [connectNonce, setConnectNonce] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [keyboardCaptured, setKeyboardCaptured] = useState(false);
 
@@ -401,7 +401,7 @@ export function RemoteDesktopViewer({
       }
       guacRef.current = Guacamole;
 
-      const tunnel = new Guacamole.WebSocketTunnel(bridgeWsUrl);
+      const tunnel = new Guacamole.WebSocketTunnel(viewerSocketUrl(window.location.origin, bridgeWsUrl));
       const client = new Guacamole.Client(tunnel);
       clientRef.current = client;
 
@@ -411,7 +411,6 @@ export function RemoteDesktopViewer({
           return;
         }
         setRemoteSize({ width, height });
-        window.requestAnimationFrame(() => applyScale());
       };
 
       if (displayMount) {
@@ -451,7 +450,6 @@ export function RemoteDesktopViewer({
           settleHandshake();
           setStatus("connected");
           setError(null);
-          window.requestAnimationFrame(() => applyScale());
           return;
         }
         if (nextState === stateEnum.CONNECTING || nextState === stateEnum.WAITING) {
@@ -518,7 +516,7 @@ export function RemoteDesktopViewer({
         displayMount.replaceChildren();
       }
     };
-  }, [applyScale, bridgeConnectQuery, bridgeWsUrl, connectNonce, focusViewport]);
+  }, [bridgeConnectQuery, bridgeWsUrl, focusViewport]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -636,7 +634,7 @@ export function RemoteDesktopViewer({
             onClick={() => {
               setStatus("connecting");
               setError(null);
-              setConnectNonce((current) => current + 1);
+              window.location.reload();
             }}
           >
             <RefreshCw className="mr-1.5 h-3.5 w-3.5" />

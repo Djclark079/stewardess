@@ -1,6 +1,7 @@
 ﻿import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { isAuthorized } from "@/lib/auth/guard";
+import { viewerPrincipal } from "@/lib/remote-desktop/grants";
+import { getAuthContext, isAuthorized } from "@/lib/auth/guard";
 import { remoteDesktopManager, RemoteDesktopConflictError } from "@/lib/remote-desktop/manager";
 import { stateStore } from "@/lib/state/store";
 
@@ -15,7 +16,6 @@ const createSessionSchema = z.object({
   width: z.number().int().min(640).max(4096).optional(),
   height: z.number().int().min(480).max(4096).optional(),
   dpi: z.number().int().min(72).max(300).optional(),
-  holder: z.string().min(1).optional(),
   purpose: z.string().min(1).optional(),
   mode: z.enum(["observe", "command"]).optional(),
   exclusive: z.boolean().optional(),
@@ -39,7 +39,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!isAuthorized(request)) {
+  const principal = viewerPrincipal(getAuthContext(request));
+  if (!principal) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -53,17 +54,23 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Device not found" }, { status: 404 });
   }
 
+  if (viewerPrincipal(getAuthContext(request)) !== principal) {
+    return NextResponse.json({ error: "Access changed" }, { status: 403 });
+  }
+  if (parsed.data.host && parsed.data.host !== device.ip) {
+    return NextResponse.json({ error: "Use the enrolled device address." }, { status: 400 });
+  }
   try {
     const access = await remoteDesktopManager.openSession({
       device,
       protocol: parsed.data.protocol,
       credentialId: parsed.data.credentialId,
-      host: parsed.data.host,
+      host: device.ip,
       port: parsed.data.port,
       width: parsed.data.width,
       height: parsed.data.height,
       dpi: parsed.data.dpi,
-      holder: parsed.data.holder ?? `api:${device.id}`,
+      holder: principal,
       purpose: parsed.data.purpose ?? `Remote desktop session for ${device.name}`,
       mode: parsed.data.mode ?? "observe",
       exclusive: parsed.data.exclusive,
@@ -79,7 +86,7 @@ export async function POST(request: NextRequest) {
       viewerPath: access.viewerPath,
       viewerUrl: access.viewerPath,
       viewerTokenExpiresAt: access.viewerTokenExpiresAt,
-    });
+    }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to open remote desktop session.";
     return NextResponse.json(

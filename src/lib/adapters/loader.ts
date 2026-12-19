@@ -1,7 +1,9 @@
 import { z } from "zod";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, lstatSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { compileFunction } from "node:vm";
+import { BUILTIN_ADAPTERS } from "./starter-pack";
+import { isolatedProfile } from "./profile-client";
 import type { AdapterManifest, StewardAdapter } from "@/lib/adapters/types";
 import { normalizeToolSkills } from "@/lib/adapters/skills";
 
@@ -27,6 +29,11 @@ function formatManifestError(error: z.ZodError): string {
 }
 
 const ManifestSchema = z.object({
+  runner: z.object({
+    sdk: z.literal("stewardess.profile.v1"),
+    signerId: z.string().min(1).max(128),
+    signature: z.string().length(88),
+  }).strict().optional(),
   id: z.string().min(1),
   name: z.string().min(1),
   description: z.string().default(""),
@@ -201,28 +208,18 @@ export async function loadAdapterModule(
   adapterDir: string,
   manifest: AdapterManifest,
 ): Promise<StewardAdapter> {
-  const entryPath = path.resolve(adapterDir, manifest.entry ?? "index.js");
-  if (!existsSync(entryPath)) {
-    throw new Error(
-      `Adapter entry file not found: ${entryPath}`,
-    );
+  // Only immutable starter-pack source may execute inside the server.
+  const bundle = BUILTIN_ADAPTERS.find(item => item.manifest.id === manifest.id);
+  if (bundle) {
+    if (path.basename(adapterDir) !== bundle.dirName) throw Error("Reserved adapter identity");
+    const target = { exports: {} as StewardAdapter };
+    compileFunction(bundle.entrySource, ["module"])(target);
+    return target.exports;
   }
-
-  // Use file:// URL for ESM dynamic import compatibility
-  const fileUrl = pathToFileURL(entryPath).href;
-
-  try {
-    const mod = await import(/* webpackIgnore: true */ fileUrl);
-    const adapter: StewardAdapter = mod.default ?? mod.adapter ?? mod;
-
-    // Basic shape validation
-    if (typeof adapter !== "object" || adapter === null) {
-      throw new Error("Adapter entry must export an object");
-    }
-
-    return adapter;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    throw new Error(`Failed to load adapter module ${entryPath}: ${message}`);
-  }
+  if (!manifest.runner) throw Error("Unsigned custom adapter disabled. Install a signed isolated profile.");
+  const file = path.join(adapterDir, "index.js");
+  const info = lstatSync(file);
+  if (!info.isFile() || info.size > 12288) throw Error("Expected a small regular profile file");
+  const { packRepository } = await import("@/lib/packs/repository");
+  return isolatedProfile(manifest, readFileSync(file, "utf8"), id => packRepository.getSignerById(id));
 }

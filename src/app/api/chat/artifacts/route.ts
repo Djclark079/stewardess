@@ -1,63 +1,37 @@
-import { readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, realpath } from "node:fs/promises";
 import path from "node:path";
 import { NextResponse, type NextRequest } from "next/server";
-import { isAuthorized } from "@/lib/auth/guard";
+import { getAuthContext } from "@/lib/auth/guard";
+import { artifactPrincipal, imageType, readChatImage } from "@/lib/chat/artifacts";
 import { getDataDir } from "@/lib/state/db";
 
-const CHAT_ARTIFACTS_ROOT = path.resolve(getDataDir(), "artifacts");
-const ALLOWED_ARTIFACT_PREFIXES = [
-  "artifacts/browser-browse/",
-  "artifacts/remote-desktop/",
-] as const;
-
-function inferContentType(filePath: string): string {
-  const ext = path.extname(filePath).toLowerCase();
-  if (ext === ".png") return "image/png";
-  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
-  if (ext === ".webp") return "image/webp";
-  return "application/octet-stream";
-}
-
-function normalizeRelativeArtifactPath(value: string): string | null {
-  const normalized = value.replace(/\\/g, "/").trim();
-  if (!normalized) {
-    return null;
-  }
-  if (normalized.includes("..") || normalized.startsWith("/") || /^[a-zA-Z]:/.test(normalized)) {
-    return null;
-  }
-  if (!ALLOWED_ARTIFACT_PREFIXES.some((prefix) => normalized.startsWith(prefix))) {
-    return null;
-  }
-  return normalized;
+// Legacy files have no recorded creator. Only Owners can retrieve them.
+async function legacyImage(name: string) {
+  if (!/^artifacts\/(browser-browse|remote-desktop)\/\d+-[0-9a-f-]{36}\.(png|jpg|webp)$/.test(name)) return;
+  const root = await realpath(getDataDir());
+  const target = path.join(root, name);
+  if (await realpath(target) !== target) return;
+  const file = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 8 * 1024 * 1024) return;
+    if (process.platform === "linux" && await realpath("/proc/self/fd/" + file.fd) !== target) return;
+    return await file.readFile();
+  } finally { await file.close(); }
 }
 
 export async function GET(request: NextRequest) {
-  if (!isAuthorized(request)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const rawPath = request.nextUrl.searchParams.get("path") ?? "";
-  const relativePath = normalizeRelativeArtifactPath(rawPath);
-  if (!relativePath) {
-    return NextResponse.json({ error: "Invalid artifact path." }, { status: 400 });
-  }
-
-  const absolutePath = path.resolve(getDataDir(), ...relativePath.split("/"));
-  if (!absolutePath.startsWith(`${CHAT_ARTIFACTS_ROOT}${path.sep}`)) {
-    return NextResponse.json({ error: "Artifact path rejected." }, { status: 403 });
-  }
-
-  try {
-    const content = await readFile(absolutePath);
-    return new NextResponse(content, {
-      status: 200,
-      headers: {
-        "content-type": inferContentType(absolutePath),
-        "cache-control": "private, max-age=60",
-      },
-    });
-  } catch {
-    return NextResponse.json({ error: "Artifact not found." }, { status: 404 });
-  }
+  const auth = getAuthContext(request);
+  const principal = artifactPrincipal(auth);
+  if (!principal) return NextResponse.json({ error: "Unauthorized" }, { status: auth.status === 403 ? 403 : 401 });
+  const id = request.nextUrl.searchParams.get("path") ?? "";
+  const content = /^[0-9a-f-]{36}$/.test(id) ? readChatImage(id, principal)
+    : auth.role === "Owner" ? await legacyImage(id).catch(() => undefined) : undefined;
+  const type = content && imageType(content);
+  if (!content || !type) return NextResponse.json({ error: "Artifact not found." }, { status: 404 });
+  return new NextResponse(new Uint8Array(content), { headers: {
+    "Content-Type": type, "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'",
+  } });
 }

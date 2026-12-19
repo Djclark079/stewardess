@@ -455,7 +455,7 @@ function RunEntry({
 
 const ACTOR_OPTIONS = [
   { value: "all", label: "All Actors" },
-  { value: "steward", label: "Steward" },
+  { value: "steward", label: "Stewardess" },
   { value: "user", label: "User" },
 ];
 

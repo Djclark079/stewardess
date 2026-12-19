@@ -14,7 +14,7 @@ export function ensureThreadChatSession(threadId: string): string | undefined {
   }
 
   const existing = thread.chatSessionId
-    ? stateStore.getChatSessionById(thread.chatSessionId)
+    ? stateStore.getChatSessionById(thread.chatSessionId, "internal")
     : stateStore.getChatSessionByGatewayThreadId(thread.id);
   if (existing) {
     if (!thread.chatSessionId || existing.id !== thread.chatSessionId) {

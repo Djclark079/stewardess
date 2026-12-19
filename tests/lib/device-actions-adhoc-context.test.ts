@@ -32,10 +32,10 @@ vi.mock("@/lib/llm/providers", () => ({
 
 vi.mock("@/lib/state/store", () => ({
   stateStore: {
+    getPlaybookRunById: () => ({ id: "review", status: "pending_approval", deviceId: "device-1", steps: [], evidence: { logs: [] } }),
     getRecentActions: mocks.getRecentActionsMock,
     getPolicyRules: mocks.getPolicyRulesMock,
     getMaintenanceWindows: mocks.getMaintenanceWindowsMock,
-    getPlaybookRunById: vi.fn(() => null),
     addAction: mocks.addActionMock,
     upsertDeviceFindingByDedupe: mocks.upsertDeviceFindingByDedupeMock,
     upsertPlaybookRun: vi.fn(),
@@ -173,6 +173,21 @@ describe("device chat adhoc task context resolution", () => {
       failureCount: 0,
     } satisfies PlaybookRun));
     mocks.createApprovalMock.mockImplementation((run: PlaybookRun) => run);
+  });
+
+  it.each(["approve", "deny"])("shows a review card without acting on a model classification of %s", async approvalDecision => {
+    mocks.generateObjectMock.mockResolvedValueOnce({ object: { intent: "approval_response", approvalDecision } });
+    const result = await tryHandleDeviceChatAction({
+      input: "what did we decide?", provider: "anthropic", attachedDevice: buildDevice(),
+      history: [{ ...assistantMessage("Pending"), metadata: { playbookRun: {
+        runId: "review", deviceId: "device-1", status: "pending_approval",
+      } } }],
+    });
+    expect(result.chatMessageMetadata?.playbookRun?.runId).toBe("review");
+    expect(result.response).toContain("approval controls");
+    const queue = await import("@/lib/approvals/queue");
+    expect(queue.approveAction).not.toHaveBeenCalled();
+    expect(queue.denyAction).not.toHaveBeenCalled();
   });
 
   it("resolves shorthand retries against prior conversation context before planning", async () => {

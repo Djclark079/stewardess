@@ -7,7 +7,7 @@ export interface LaneContext {
 }
 
 export function resolveLaneEnvironment(device: Device): EnvironmentLabel {
-  return device.environmentLabel ?? "lab";
+  return device.environmentLabel ?? "prod";
 }
 
 export function isLaneAllowed(ctx: LaneContext, settings: RuntimeSettings): { allowed: boolean; reason: string } {

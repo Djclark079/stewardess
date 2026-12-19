@@ -494,7 +494,7 @@ export function DeviceAccessPanel({
             ) : null}
           </div>
         </div>
-        <CardDescription>Observed or accepted management surfaces Steward can reach on this device</CardDescription>
+        <CardDescription>Observed or accepted management surfaces Stewardess can reach on this device</CardDescription>
       </CardHeader>
       <CardContent className="min-h-0 flex-1">
         {(snapshot?.accessMethods.length ?? 0) === 0 ? (
@@ -784,7 +784,7 @@ export function DeviceAccessPanel({
           <DialogHeader>
             <DialogTitle>{editingCredentialId ? "Edit Credential" : "Add Credential"}</DialogTitle>
             <DialogDescription>
-              Choose the protocol, then provide the least-privilege secret Steward should use.
+              Choose the protocol, then provide the least-privilege secret Stewardess should use.
             </DialogDescription>
           </DialogHeader>
 

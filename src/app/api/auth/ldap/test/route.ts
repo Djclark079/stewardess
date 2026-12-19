@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { getAuthContext } from "@/lib/auth/guard";
 import { authenticateViaLdap, testLdapConnection } from "@/lib/auth/ldap";
-import { getAuthSettingsWithSecretFlags, getLdapBindPassword } from "@/lib/auth/settings";
+import { authSnapshot } from "@/lib/auth/settings";
 
 export const runtime = "nodejs";
 
@@ -22,12 +22,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
   }
 
-  const settings = await getAuthSettingsWithSecretFlags();
+  const snapshot = await authSnapshot();
+  const latest = getAuthContext(request);
+  if (!latest.authorized || latest.user?.id !== auth.user?.id || latest.serviceId !== auth.serviceId || !snapshot.current()) {
+    return NextResponse.json({ error: "Access or settings changed." }, { status: 403 });
+  }
+  const settings = snapshot.settings;
   if (!settings.ldap.enabled) {
     return NextResponse.json({ error: "LDAP is disabled." }, { status: 400 });
   }
 
-  const bindPassword = await getLdapBindPassword();
+  const bindPassword = snapshot.ldapSecret;
 
   if (payload.data.username && payload.data.password) {
     try {
@@ -38,9 +43,9 @@ export async function POST(request: NextRequest) {
         bindPassword,
       );
       return NextResponse.json({ ok: true, mode: "user-auth", user: resolved });
-    } catch (error) {
+    } catch {
       return NextResponse.json(
-        { ok: false, error: error instanceof Error ? error.message : "LDAP user auth failed." },
+        { ok: false, error: "LDAP user auth failed." },
         { status: 400 },
       );
     }

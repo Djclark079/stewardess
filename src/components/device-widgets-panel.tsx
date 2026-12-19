@@ -337,7 +337,7 @@ export function DeviceWidgetsPanel({
               <Badge variant="secondary" className="ml-auto">{widgets.length}</Badge>
             </div>
             <CardDescription>
-              Persistent, device-scoped UI surfaces generated in chat and stored with Steward.
+              Persistent, device-scoped UI surfaces generated in chat and stored with Stewardess.
             </CardDescription>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" onClick={() => void refreshAll()} disabled={refreshing}>
