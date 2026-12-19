@@ -1,0 +1,51 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { expect, it } from "vitest";
+import { applyAuditSchemaAndMigrations, applyStateSchemaAndMigrations } from "@/lib/state/db";
+
+it("counts restored access and unfinished work without disclosing records or changing them", () => {
+  const root = mkdtempSync(join(tmpdir(), "restore-review-"));
+  const state = new Database(join(root, "steward_state.db"));
+  const audit = new Database(join(root, "steward_audit.db"));
+  const review = () => spawnSync(process.execPath,
+    ["scripts/check-restored-grants.mjs", root, "--full"], { encoding: "utf8" });
+  try {
+    applyStateSchemaAndMigrations(state);
+    expect(review().status).toBe(1);
+    applyAuditSchemaAndMigrations(audit, { stateDatabase: state });
+    expect(review().status).toBe(0);
+    state.exec(`
+      INSERT INTO auth_users(id,username,displayName,role,createdAt,updatedAt)
+        VALUES ('a','private-marker','fixture','Owner','a','a');
+      INSERT INTO auth_sessions(id,userId,tokenHash,createdAt,expiresAt,lastSeenAt)
+        VALUES ('a','a','private-marker','a','b','a');
+      INSERT INTO auth_oidc_states VALUES ('a','private-marker','a','a','a','a');
+      INSERT INTO metadata(key,value) VALUES ('auth.apiTokenHash','private-marker');
+      INSERT INTO missions(id,slug,title,kind,createdAt,updatedAt) VALUES ('m','m','private-marker','m','a','a');
+      INSERT INTO playbook_runs(id,playbookId,family,name,deviceId,actionClass,status,createdAt,updatedAt)
+        VALUES ('a','a','a','private-marker','a','A','quarantined','a','a'),
+               ('b','b','b','private-marker','b','A','completed','a','a');
+    `);
+    audit.exec(`INSERT INTO durable_jobs(id,kind,payload,status,runAfter,createdAt,updatedAt)
+      VALUES ('1','fixture','private-marker','processing','a','a','a'),
+             ('2','fixture','private-marker','pending','a','a','a'),
+             ('3','fixture','private-marker','completed','a','a','a')`);
+    const before = [state.serialize(), audit.serialize()];
+    const result = review();
+    expect(result.status).toBe(2);
+    expect(result.stdout + result.stderr).not.toContain("private-marker");
+    expect(JSON.parse(result.stdout)).toEqual({
+      unrevoked: 0, pendingAudit: 0, enabledAccounts: 1, sessions: 1, pendingSignIns: 1,
+      serviceTokens: 1, reviewPlaybooks: 1, toolApprovals: 0, automaticMissions: 1,
+      scheduledAutomations: 0, unfinishedJobs: 2,
+    });
+    expect(state.serialize().equals(before[0])).toBe(true);
+    expect(audit.serialize().equals(before[1])).toBe(true);
+  } finally {
+    state.close(); audit.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

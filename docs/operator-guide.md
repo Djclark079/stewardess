@@ -136,6 +136,12 @@ Exit 2 means unrevoked grants or pending revocation records remain. This include
 
 Exit 1 means the check could not verify the copy. Exit 0 covers only those two counts. Review global accounts, sessions, service tokens, device credentials and queued work separately. The script runs from the repository and requires no vault key.
 
+For a broader review, run `node scripts/check-restored-grants.mjs rehearsal/state --full` before starting the recovered copy. Both databases must come from the same stopped recovery copy. The report prints counts only. Exit 2 means at least one item needs review. A healthy restored installation with an enabled Owner normally returns 2. Preserve a verified Owner login.
+
+1. Compare enabled accounts with current authorization records. Review existing sessions, pending sign-ins and service tokens, including expired entries. Invalidate outdated access and rotate credentials before restoring connectivity.
+2. Check pending or approved local tool requests, unfinished or quarantined playbooks, and incomplete delivery and worker jobs against the last confirmed actions. Verify outcomes before retrying any interrupted changes.
+3. Review automatic missions and scheduled device automations before restoring network access. Check device credentials, discovery scope and backup settings separately. A zero count cannot establish that the deployment is safe to reconnect.
+
 ## Provider and network setup
 
 For a custom OpenAI-compatible server, enter the API root including any required version path and optionally a key. List models before saving. Choose the API style supported by the gateway and select Omit for endpoints that reject temperature. Disconnect attached credentials before changing the endpoint. Use TLS for remote connections. Plain HTTP exposes credentials and conversation content in transit even when the browser supports the chat ID fallback.

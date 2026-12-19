@@ -61,4 +61,8 @@ tar -xf "$work/recovery.tar" -C "$work/archive"
 node tools/offline-state.mjs restore-private "$work/archive" "$work/verification" "$work/private.pem" "$work/key"
 test -s "$work/verification/state/steward_state.db"
 test -s "$work/verification/state/steward_audit.db"
+result=0
+node scripts/check-restored-grants.mjs "$work/verification/state" --full > "$work/counts.json" || result=$?
+test "$result" = 2
+node -e 'const counts = require(process.argv[1]); if (counts.enabledAccounts !== 1 || counts.sessions < 1) process.exit(1)' "$work/counts.json"
 echo "Passed unattended encrypted backup and operator recovery"
