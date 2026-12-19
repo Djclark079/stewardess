@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { vault } from "@/lib/security/vault";
 import { stateStore } from "@/lib/state/store";
 import type {
@@ -61,6 +61,19 @@ function channelMatchesEvent(channel: NotificationChannel, event: NotificationEv
   return true;
 }
 
+// The audit queue must not contain the receiver URL, thread or secret reference.
+function destinationBinding(channel: NotificationChannel) {
+  return createHash("sha256").update(JSON.stringify([
+    channel.id, channel.kind, channel.target, channel.vaultSecretRef ?? null,
+    channelOptions(channel.kind, channel.configJson) ?? null,
+  ])).digest("hex");
+}
+
+interface Dispatch {
+  delivery: NotificationDelivery;
+  check: () => void;
+}
+
 function notificationText(event: NotificationEventInput): string {
   const severityLine = event.severity ? `Severity: ${event.severity}\n` : "";
   return `${event.title}\n${severityLine}${event.body}`.trim();
@@ -97,7 +110,7 @@ async function postNotification(url: string, options: RequestInit) {
   if (!response.ok) throw new DeliveryFailure("Notification receiver returned HTTP " + response.status);
 }
 
-async function deliverTelegram(channel: NotificationChannel, event: NotificationEventInput): Promise<void> {
+async function deliverTelegram(channel: NotificationChannel, event: NotificationEventInput, dispatch: Dispatch): Promise<void> {
   const tokenRef = channel.vaultSecretRef;
   if (!tokenRef) {
     throw new Error("Telegram channel is missing a bot token secret");
@@ -118,6 +131,7 @@ async function deliverTelegram(channel: NotificationChannel, event: Notification
     payload.message_thread_id = messageThreadId;
   }
 
+  dispatch.check();
   await postNotification(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: "POST",
     headers: {
@@ -127,12 +141,13 @@ async function deliverTelegram(channel: NotificationChannel, event: Notification
   });
 }
 
-async function deliverWebhook(channel: NotificationChannel, event: NotificationEventInput): Promise<void> {
+async function deliverWebhook(channel: NotificationChannel, event: NotificationEventInput, dispatch: Dispatch): Promise<void> {
   if (!validWebhookTarget(channel.target)) {
     throw new DeliveryFailure("Webhook requires HTTPS without embedded credentials");
   }
   const config = asRecord(channel.configJson);
   const headers: Record<string, string> = {
+    "Idempotency-Key": dispatch.delivery.id,
     "Content-Type": "application/json",
   };
 
@@ -150,6 +165,7 @@ async function deliverWebhook(channel: NotificationChannel, event: NotificationE
     headers[headerName] = `${headerPrefix}${secret}`;
   }
 
+  dispatch.check();
   await postNotification(channel.target, {
     method: "POST",
     headers,
@@ -160,21 +176,21 @@ async function deliverWebhook(channel: NotificationChannel, event: NotificationE
       body: event.body,
       severity: event.severity ?? null,
       metadata: event.metadata ?? {},
-      sentAt: nowIso(),
+      sentAt: dispatch.delivery.createdAt,
     }),
   });
 }
 
-async function deliverNotification(channel: NotificationChannel, event: NotificationEventInput): Promise<void> {
+async function deliverNotification(channel: NotificationChannel, event: NotificationEventInput, dispatch: Dispatch): Promise<void> {
   if (!channelOptions(channel.kind, channel.configJson)) {
     throw new DeliveryFailure("Replace unsupported notification settings before delivery");
   }
   if (channel.kind === "telegram") {
-    await deliverTelegram(channel, event);
+    await deliverTelegram(channel, event, dispatch);
     return;
   }
   if (channel.kind === "webhook") {
-    await deliverWebhook(channel, event);
+    await deliverWebhook(channel, event, dispatch);
     return;
   }
   throw new Error(`Unsupported notification channel kind: ${channel.kind}`);
@@ -231,6 +247,7 @@ export async function enqueueNotificationEvent(event: NotificationEventInput): P
       {
         deliveryId: delivery.id,
         deliveryCreatedAt: delivery.createdAt,
+        destinationBinding: destinationBinding(channel),
         channelId: channel.id,
         event,
       },
@@ -269,13 +286,15 @@ export async function processNotificationJobs(limit = 25, mayClaim = () => true)
       stateStore.completeDurableJob(job);
       continue;
     }
-    if (!delivery || !channel || !channelMatchesEvent(channel, event)) {
+    const eligible = (current: NotificationChannel | null) => current !== null
+      && channelMatchesEvent(current, event) && destinationBinding(current) === job.payload.destinationBinding;
+    if (!delivery || delivery.channelId !== channelId || !channel || !eligible(channel)) {
       if (delivery) {
         stateStore.upsertNotificationDelivery({
           ...delivery,
           status: "failed",
           attempts: delivery.attempts + 1,
-          lastError: "Notification target missing or no longer eligible",
+          lastError: "Notification destination missing, changed or no longer eligible",
           updatedAt: nowIso(),
         });
       }
@@ -285,28 +304,13 @@ export async function processNotificationJobs(limit = 25, mayClaim = () => true)
     }
 
     try {
-      await deliverNotification(channel, event);
-      if (!stateStore.ownsDurableJob(job)) continue;
-      stateStore.upsertNotificationDelivery({
-        ...delivery,
-        status: "delivered",
-        attempts: delivery.attempts + 1,
-        lastError: undefined,
-        deliveredAt: nowIso(),
-        updatedAt: nowIso(),
-      });
-      stateStore.completeDurableJob(job);
-      delivered += 1;
-
-      void stateStore.addAction({
-        actor: "steward",
-        kind: "notification",
-        message: `Delivered ${event.kind} notification via ${channel.kind}`,
-        context: {
-          channelId: channel.id,
-          deliveryId: delivery.id,
-          eventKind: event.kind,
-          eventRef: event.eventRef,
+      await deliverNotification(channel, event, {
+        delivery,
+        check() {
+          // Vault reads yield. Recheck the claim and receiver immediately before fetch.
+          if (!stateStore.ownsDurableJob(job) || !eligible(stateStore.getNotificationChannelById(channelId))) {
+            throw new DeliveryFailure("Notification authorization changed before dispatch");
+          }
         },
       });
     } catch (error) {
@@ -321,7 +325,32 @@ export async function processNotificationJobs(limit = 25, mayClaim = () => true)
       });
       stateStore.failDurableJob(job, message, Math.min(15 * 60_000, 30_000 * Math.max(1, job.attempts)));
       failed += 1;
+      continue;
     }
+    // A failed queue acknowledgement must never downgrade a recorded delivery.
+    if (!stateStore.ownsDurableJob(job)) continue;
+    stateStore.upsertNotificationDelivery({
+      ...delivery,
+      status: "delivered",
+      attempts: delivery.attempts + 1,
+      lastError: undefined,
+      deliveredAt: nowIso(),
+      updatedAt: nowIso(),
+    });
+    stateStore.completeDurableJob(job);
+    delivered += 1;
+
+    void stateStore.addAction({
+      actor: "steward",
+      kind: "notification",
+      message: `Delivered ${event.kind} notification via ${channel.kind}`,
+      context: {
+        channelId: channel.id,
+        deliveryId: delivery.id,
+        eventKind: event.kind,
+        eventRef: event.eventRef,
+      },
+    });
   }
 
   return {

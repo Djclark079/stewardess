@@ -20,7 +20,8 @@ vi.mock("@/lib/state/db", async original => ({
   ...await original<typeof import("@/lib/state/db")>(),
   getDb: () => state, getAuditDb: () => audit,
 }));
-vi.mock("@/lib/security/vault", () => ({ vault: {} }));
+const readSecret = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/security/vault", () => ({ vault: { getSecret: readSecret } }));
 
 it("keeps evidence and one alert per outage through repeated observations and a restart", async () => {
   const extended = inject("extendedFleetReplay") === true;
@@ -35,7 +36,7 @@ it("keeps evidence and one alert per outage through repeated observations and a 
     applyStateSchemaAndMigrations(state);
     applyAuditSchemaAndMigrations(audit, { stateDatabase: state });
   };
-  const send = vi.fn(async () => new Response("ok"));
+  const send = vi.fn<(target: string, init: RequestInit) => Promise<Response>>(async () => new Response("ok"));
   vi.stubGlobal("fetch", send);
   start();
   try {
@@ -86,6 +87,11 @@ it("keeps evidence and one alert per outage through repeated observations and a 
       }
       if (round === 1) {
         expect(result.delivered).toBe(1);
+        const first = send.mock.calls[0][1];
+        const retry = send.mock.calls[size][1];
+        expect(new Headers(first.headers).get("Idempotency-Key")).toBeTruthy();
+        expect(retry.headers).toEqual(first.headers);
+        expect(retry.body).toEqual(first.body);
         continue;
       }
       expect(result.delivered).toBe(round % cycle === 0 ? size : 0);
@@ -115,6 +121,31 @@ it("keeps evidence and one alert per outage through repeated observations and a 
     expect((await processNotificationJobs()).failed).toBe(1);
     expect(send).toHaveBeenCalledTimes(alerts + 2);
     expect(state.prepare("SELECT COUNT(*) AS n FROM notification_deliveries WHERE status='delivered'").get()).toEqual({ n: alerts + 1 });
+    stateStore.upsertNotificationChannel(channel);
+    expect(await enqueueNotificationEvent({ ...event, dedupeKey: "moved" })).toBe(1);
+    stateStore.upsertNotificationChannel({ ...channel, target: "https://second.invalid" });
+    expect((await processNotificationJobs()).failed).toBe(1);
+    expect(await enqueueNotificationEvent({ ...event, dedupeKey: "legacy" })).toBe(1);
+    audit.exec("UPDATE durable_jobs SET payload=json_remove(payload,'$.destinationBinding') WHERE status='pending'");
+    expect((await processNotificationJobs()).failed).toBe(1);
+    expect(send).toHaveBeenCalledTimes(alerts + 2);
+    expect(await enqueueNotificationEvent({ ...event, dedupeKey: "ack" })).toBe(1);
+    const ack = vi.spyOn(stateStore, "completeDurableJob").mockImplementationOnce(() => { throw Error("lost ack"); });
+    try {
+      await expect(processNotificationJobs()).rejects.toThrow("lost ack");
+    } finally { ack.mockRestore(); }
+    stateStore.requeueProcessingDurableJobs({ kinds: ["notification.deliver"] });
+    expect(await processNotificationJobs()).toEqual({ claimed: 1, delivered: 0, failed: 0 });
+    expect(send).toHaveBeenCalledTimes(alerts + 3);
+    stateStore.upsertNotificationChannel({ ...channel, vaultSecretRef: "fake" });
+    readSecret.mockImplementationOnce(async () => {
+      stateStore.upsertNotificationChannel({ ...channel, enabled: false });
+      return "fake";
+    });
+    expect(await enqueueNotificationEvent({ ...event, dedupeKey: "revoked" })).toBe(1);
+    expect((await processNotificationJobs()).failed).toBe(1);
+    expect(readSecret).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledTimes(alerts + 3);
     timings.sort((a, b) => a - b);
     console.info("Fleet routing and persistence", {
       size, rounds, alerts, p95Ms: timings[Math.ceil(rounds * 0.95) - 1].toFixed(1),
