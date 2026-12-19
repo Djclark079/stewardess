@@ -25,3 +25,25 @@ it.each([["save", true, "Updated"], ["generate", false, "Created"]] as const)(
     expect(extractWidgetMutation({ ...result, action: "get" }, tool, { action })).toBeUndefined();
   },
 );
+
+it.each([
+  ["steward_get_adapter_package", { error: "Adapter fixture not found." }, "Adapter fixture not found."],
+  ["steward_query_network", { reason: "No inventory data available." }, "No inventory data available."],
+  ["steward_control_widget", { error: "Error", summary: "Missing control." }, "Missing control."],
+  ["steward_browser_browse", { error: { message: "Navigation timed out." } }, "Navigation timed out."],
+  ["steward_remote_desktop", { gates: [{ passed: false, message: "Session expired." }] }, "Session expired."],
+  ["steward_manage_widget", { ...widget, updatedExisting: true, reason: "Revision conflict." }, "Revision conflict."],
+  ["steward_query_network", {}, "Network query failed."],
+] as const)("preserves specific failure evidence for %s before success formatting", (name, fields, expected) => {
+  const output = { ...fields, ok: false };
+  expect(summarizeToolExecution(output, name, undefined, { action: "save" }))
+    .toMatchObject({ status: "failed", summary: expected });
+});
+
+it("bounds and redacts failure summaries and previews", () => {
+  const result = summarizeToolExecution({ ok: false, error: "Rejected token=private-marker " + "x".repeat(1500) },
+    "steward_get_adapter_package");
+  expect(result.summary).toContain("Rejected token=[REDACTED]");
+  expect(result.summary.length).toBeLessThanOrEqual(1200);
+  expect(JSON.stringify(result)).not.toContain("private-marker");
+});

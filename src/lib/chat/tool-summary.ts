@@ -43,7 +43,7 @@ export function extractWidgetMutation(
   toolName?: string,
   input?: unknown,
 ): ChatToolWidgetMutation | undefined {
-  if (output.ok !== true || output.error || toolName !== "steward_manage_widget") return;
+  if (output.ok !== true || output.success === false || output.error || toolName !== "steward_manage_widget") return;
   const action = isRecord(input) ? input.action : undefined;
   if (output.action !== undefined && output.action !== action) return;
 
@@ -289,25 +289,46 @@ function summarizeRemoteDesktopOutputPreview(output: Record<string, unknown>, sc
   return previewValue(minimal, 8_000);
 }
 
+function failureSummary(output: Record<string, unknown>, toolName?: string): string | undefined {
+  const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
+  const error = text(output.error) || (isRecord(output.error) ? text(output.error.message) : "");
+  if (!error && output.ok !== false && output.success !== false) return;
+  const details = [error, text(output.reason), firstFailedGateMessage(output), text(output.message),
+    text(output.summary), text(output.output)];
+  const detail = details.find(value => value && !/^(?:error|failed|failure|tool execution failed|request failed)[.!]?$/i.test(value));
+  if (detail) return clampText(maskSecrets(detail), 1200);
+  switch (toolName) {
+    case "steward_manage_device": return "Device settings update failed.";
+    case "steward_browser_browse": return "Browser flow failed.";
+    case "steward_remote_desktop": return "Remote desktop flow failed.";
+    case "steward_query_network": return "Network query failed.";
+    case "steward_control_widget": return "Widget control query failed.";
+    case "steward_manage_widget": return "Widget operation failed.";
+    case "steward_manage_onboarding": return "Onboarding action failed.";
+    case "steward_get_adapter_package": return "Failed to load adapter package.";
+    default: return "Tool execution failed.";
+  }
+}
+
 export function summarizeToolExecution(output: unknown, toolName?: string, scope?: ArtifactScope, input?: unknown): {
   status: ChatToolEvent["status"];
   summary: string;
   outputPreview?: string;
 } {
   if (isRecord(output)) {
+    const failure = failureSummary(output, toolName);
+    if (failure) {
+      const outputPreview = toolName === "steward_browser_browse" ? summarizeBrowserOutputPreview(output, scope)
+        : toolName === "steward_remote_desktop" ? summarizeRemoteDesktopOutputPreview(output, scope)
+        : previewValue(output, 1200);
+      return { status: "failed", summary: failure, outputPreview };
+    }
+
     if (toolName === "steward_manage_device") {
       const changedFields = Array.isArray(output.changedFields)
         ? output.changedFields.filter((value): value is string => typeof value === "string")
         : [];
       const explicitSummary = typeof output.summary === "string" ? output.summary.trim() : "";
-      const failedText = typeof output.error === "string" ? output.error.trim() : "";
-      if (output.ok === false || failedText.length > 0) {
-        return {
-          status: "failed",
-          summary: failedText || explicitSummary || "Device settings update failed.",
-          outputPreview: previewValue(output, 1200),
-        };
-      }
 
       if (changedFields.length === 0) {
         return {
@@ -327,14 +348,6 @@ export function summarizeToolExecution(output: unknown, toolName?: string, scope
 
     if (toolName === "steward_browser_browse") {
       const browserPreview = summarizeBrowserOutputPreview(output, scope);
-      const failedText = typeof output.error === "string" ? output.error.trim() : "";
-      if (output.ok === false || failedText.length > 0) {
-        return {
-          status: "failed",
-          summary: failedText || "Browser flow failed.",
-          outputPreview: browserPreview,
-        };
-      }
       const summaryParts: string[] = [];
       if (typeof output.title === "string" && output.title.trim().length > 0) {
         summaryParts.push(output.title.trim());
@@ -351,14 +364,6 @@ export function summarizeToolExecution(output: unknown, toolName?: string, scope
 
     if (toolName === "steward_remote_desktop") {
       const remotePreview = summarizeRemoteDesktopOutputPreview(output, scope);
-      const failedText = typeof output.error === "string" ? output.error.trim() : "";
-      if (output.ok === false || failedText.length > 0) {
-        return {
-          status: "failed",
-          summary: failedText || "Remote desktop flow failed.",
-          outputPreview: remotePreview,
-        };
-      }
       const summaryParts: string[] = [];
       if (typeof output.deviceName === "string" && output.deviceName.trim().length > 0) {
         summaryParts.push(output.deviceName.trim());
@@ -377,14 +382,6 @@ export function summarizeToolExecution(output: unknown, toolName?: string, scope
     }
 
     if (toolName === "steward_query_network") {
-      const failedText = typeof output.error === "string" ? output.error.trim() : "";
-      if (output.ok === false || failedText.length > 0) {
-        return {
-          status: "failed",
-          summary: failedText || "Network query failed.",
-          outputPreview: previewValue(output, 1200),
-        };
-      }
 
       const action = typeof output.action === "string" ? output.action : "inventory";
       const explicitSummary = typeof output.summary === "string" ? output.summary.trim() : "";
@@ -448,14 +445,6 @@ export function summarizeToolExecution(output: unknown, toolName?: string, scope
     }
 
     if (toolName === "steward_control_widget") {
-      const failedText = typeof output.error === "string" ? output.error.trim() : "";
-      if (output.ok === false || failedText.length > 0) {
-        return {
-          status: "failed",
-          summary: failedText || "Widget control query failed.",
-          outputPreview: previewValue(output, 1200),
-        };
-      }
 
       const explicitSummary = typeof output.summary === "string" ? output.summary.trim() : "";
       if (explicitSummary.length > 0) {
@@ -511,15 +500,7 @@ export function summarizeToolExecution(output: unknown, toolName?: string, scope
     }
 
     if (toolName === "steward_manage_onboarding") {
-      const failedText = typeof output.error === "string" ? output.error.trim() : "";
       const explicitSummary = typeof output.summary === "string" ? output.summary.trim() : "";
-      if (output.ok === false || failedText.length > 0) {
-        return {
-          status: "failed",
-          summary: failedText || explicitSummary || "Onboarding action failed.",
-          outputPreview: previewValue(output, 1200),
-        };
-      }
 
       const action = typeof output.action === "string" ? output.action.trim().toLowerCase() : "";
       if (action === "show_contract_review") {
@@ -559,8 +540,8 @@ export function summarizeToolExecution(output: unknown, toolName?: string, scope
         ? output.deletedWidgetSlug.trim()
         : output.deletedWidgetId;
       return {
-        status: output.ok === false ? "failed" : "completed",
-        summary: `${output.ok === false ? "Failed to delete" : "Deleted"} widget ${deletedName}`,
+        status: "completed",
+        summary: `Deleted widget ${deletedName}`,
         outputPreview: previewValue(output, 1200),
       };
     }
@@ -571,7 +552,7 @@ export function summarizeToolExecution(output: unknown, toolName?: string, scope
       && typeof output.count === "number"
     ) {
       return {
-        status: output.ok === false ? "failed" : "completed",
+        status: "completed",
         summary: `Listed ${output.count} adapter${output.count === 1 ? "" : "s"}.`,
         outputPreview: previewValue(output, 1200),
       };
@@ -586,8 +567,8 @@ export function summarizeToolExecution(output: unknown, toolName?: string, scope
             ? output.adapterId
             : "adapter";
       return {
-        status: output.ok === false ? "failed" : "completed",
-        summary: `${output.ok === false ? "Failed to load" : "Loaded"} adapter package ${adapterName}.`,
+        status: "completed",
+        summary: `Loaded adapter package ${adapterName}.`,
         outputPreview: previewValue(output, 1200),
       };
     }
@@ -600,10 +581,9 @@ export function summarizeToolExecution(output: unknown, toolName?: string, scope
           : "adapter";
       const explicitSummary = typeof output.summary === "string" ? output.summary.trim() : "";
       const verb = toolName === "steward_create_adapter_package" ? "Created" : "Updated";
-      const failureVerb = toolName === "steward_create_adapter_package" ? "Failed to create" : "Failed to update";
       return {
-        status: output.ok === false ? "failed" : "completed",
-        summary: explicitSummary || `${output.ok === false ? failureVerb : verb} adapter ${adapterName}.`,
+        status: "completed",
+        summary: explicitSummary || `${verb} adapter ${adapterName}.`,
         outputPreview: previewValue(output, 1200),
       };
     }
@@ -622,22 +602,12 @@ export function summarizeToolExecution(output: unknown, toolName?: string, scope
       const explicitSummary = typeof output.summary === "string" ? output.summary.trim() : "";
       const verb = output.replaced === true ? "Updated" : "Added";
       return {
-        status: output.ok === false ? "failed" : "completed",
-        summary: explicitSummary || `${output.ok === false ? "Failed to extend" : `${verb} adapter tool ${skillName} on ${adapterName}`}.`,
+        status: "completed",
+        summary: explicitSummary || `${verb} adapter tool ${skillName} on ${adapterName}.`,
         outputPreview: previewValue(output, 1200),
       };
     }
 
-    const errorText = typeof output.error === "string" ? output.error.trim() : "";
-    if (errorText) {
-      return {
-        status: "failed",
-        summary: errorText,
-        outputPreview: previewValue(output, 1200),
-      };
-    }
-
-    const explicitOk = typeof output.ok === "boolean" ? output.ok : undefined;
     const explicitSummary = typeof output.summary === "string" ? output.summary.trim() : "";
     const preview = previewValue(
       typeof output.output === "string" || isRecord(output.output) || Array.isArray(output.output)
@@ -645,20 +615,6 @@ export function summarizeToolExecution(output: unknown, toolName?: string, scope
         : output.summary ?? output,
       1200,
     );
-
-    if (explicitOk === false) {
-      const failedSummary =
-        (typeof output.reason === "string" && output.reason.trim().length > 0 ? output.reason.trim() : "")
-        || (typeof output.summary === "string" && output.summary.trim().length > 0 ? output.summary.trim() : "")
-        || firstFailedGateMessage(output)
-        || (typeof output.output === "string" && output.output.trim().length > 0 ? output.output.trim() : "")
-        || "Tool execution failed.";
-      return {
-        status: "failed",
-        summary: failedSummary,
-        outputPreview: previewValue(output, 1200),
-      };
-    }
 
     if (explicitSummary.length > 0) {
       return {

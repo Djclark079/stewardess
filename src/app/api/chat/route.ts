@@ -802,7 +802,8 @@ export async function POST(request: NextRequest) {
           widgetMutation,
         };
 
-        const assistantText = buildDirectWidgetResponse(output, execution.summary);
+        const assistantText = execution.status === "failed" ? execution.summary
+          : buildDirectWidgetResponse(output, execution.summary);
         const metadata: ChatMessageMetadata = { toolEvents: [toolEvent] };
 
         if (sessionId) {
