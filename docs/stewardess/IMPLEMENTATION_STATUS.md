@@ -2,7 +2,9 @@
 
 ## Initial release scope · December 18, 2026
 
-The [pinned review deployment](../../compose.review.yml) targets Linux AMD64. The [latest application build](https://github.com/Djclark079/stewardess/actions/runs/50450763059) passed signature, inventory and build verification. Subsequent changes cover verification tooling, tests and documentation. See [original issues A–H](#original-problem-reports) for the current results.
+The [pinned review deployment](../../compose.review.yml) targets Linux AMD64. The [signed chat reliability release](https://github.com/Djclark079/stewardess/actions/runs/50457760420) at `25b79ed` passed signature, inventory and build verification. See [original issues A–H](#original-problem-reports) for the current results.
+
+The local suite passed 351 tests across 74 files, TypeScript and lint. Tool repair accepts only lossless JSON unwrapping and declines ambiguous inputs. Automatic continuation carries forward the SDK transcript, including paired tool calls and results. Streaming and standard SDK tests use a simulated provider. Widget summaries require a confirmed write before reporting creation or update. Failed tool results retain specific, bounded explanations with credential masking. The two-day Linux replay measured 72.9 ms at the 95th percentile per routing and persistence round.
 
 | Priority | Review evidence | Limits for this release |
 | --- | --- | --- |
