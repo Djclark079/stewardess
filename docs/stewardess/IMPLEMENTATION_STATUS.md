@@ -1,5 +1,16 @@
 # Stewardess implementation status
 
+## December 18, 2026 · Delivery recovery and weekly simulation
+
+Local TypeScript, lint and all 323 tests passed. The additional seven-day simulation ran 200 devices through 10,080 rounds, with 2,016,000 observations and 1,400 expected alerts. Routing and persistence took 34.6 ms at the 95th percentile and 2,897.5 ms at maximum on the local development machine. The fixture advances a simulated clock, reverses time and reopens both databases. It checks integrity, foreign keys and delivery completion. These timings exclude real network and provider latency.
+
+Run the longer fixture with `npx --no-install vitest run tests/lib/fleet-replay.test.ts --config vitest.weekly.mts --reporter=verbose --silent=false`. The release workflow keeps the two-day fixture.
+
+- P0 and P3 bind pending alerts to their destination and credential reference. Drain old deliveries before upgrading. Channel edits recheck permissions and concurrent changes. A crash during rotation can leave an unused credential in the vault. Webhook receivers should deduplicate by Idempotency-Key.
+- P1 rechecks playbook ownership at checkpoints. An unchanged chat retry in the same session reuses the unconfirmed delivery ID until acknowledgement, session removal, sign-out or page reload.
+- P2 readiness distinguishes historical backup verification from verification under the current policy. Scheduled backups remain disabled in the test deployment. Workflow checkout no longer retains credentials.
+- P4 bounds the isolated scoring queue and provides Owner inspection and replay of pending site revocation records. Delegated access remains read-only.
+
 ## December 18, 2026 · Debian 13 AMD64 rollout
 
 The [signed review image](https://github.com/Djclark079/stewardess/actions/runs/50445442429) at `2170998` pins the Linux AMD64 Debian 13 base and verifies the Microsoft feed installer checksum. The image includes packet capture with the usual opt-in requirement. It omits PowerShell's PSResourceGet module. The read-only smoke test gives the service user temporary home storage and checks command availability without connecting to a remote machine.

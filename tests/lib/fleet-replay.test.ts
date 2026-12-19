@@ -11,6 +11,7 @@ import { enqueueNotificationEvent, processNotificationJobs } from "@/lib/notific
 declare module "vitest" {
   interface ProvidedContext {
     extendedFleetReplay?: boolean;
+    weeklyFleetReplay?: boolean;
   }
 }
 
@@ -27,8 +28,9 @@ it("keeps evidence and one alert per outage through repeated observations and a 
   const extended = inject("extendedFleetReplay") === true;
   const size = extended ? 200 : 50;
   const cycle = extended ? 1440 : 12;
-  const rounds = cycle * 2;
-  const alerts = size * 2;
+  const cycles = inject("weeklyFleetReplay") ? 7 : 2;
+  const rounds = cycle * cycles;
+  const alerts = size * cycles;
   const dir = mkdtempSync(join(tmpdir(), "fleet-replay-"));
   const start = () => {
     state = new Database(join(dir, "state.db"));
@@ -51,10 +53,10 @@ it("keeps evidence and one alert per outage through repeated observations and a 
     vi.useFakeTimers({ toFake: ["Date"] });
     const epoch = Date.now();
     for (let round = 0; round < rounds; round++) {
-      if (round === cycle || round === 2 || round === cycle + 3) {
+      if ((round > 0 && round % cycle === 0) || round === 2 || round % cycle === 3) {
         state.close(); audit.close(); start();
       }
-      vi.setSystemTime(epoch + (round === cycle + 1 ? cycle - 2 : round) * 60_000);
+      vi.setSystemTime(epoch + (round >= cycle && round % cycle === 1 ? round - 3 : round) * 60_000);
       const then = performance.now();
       let incidents = stateStore.getIncidents();
       for (const deviceId of devices) {
@@ -97,6 +99,12 @@ it("keeps evidence and one alert per outage through repeated observations and a 
       expect(result.delivered).toBe(round % cycle === 0 ? size : 0);
     }
     expect(send).toHaveBeenCalledTimes(alerts + 1);
+    for (const db of [state, audit]) {
+      expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
+      expect(db.pragma("foreign_key_check")).toEqual([]);
+    }
+    expect(audit.prepare("SELECT COUNT(*) AS n FROM durable_jobs WHERE kind='notification.deliver' AND status!='completed'").get())
+      .toEqual({ n: 0 });
     const retained = Math.min(5000, size * rounds);
     expect(state.prepare("SELECT COUNT(*) AS n FROM finding_occurrences").get()).toEqual({ n: retained });
     expect(state.prepare(`SELECT COUNT(*) AS n, COUNT(DISTINCT o.deviceId) AS devices
@@ -167,7 +175,7 @@ it("keeps evidence and one alert per outage through repeated observations and a 
     expect(legacy.payloadJson).not.toHaveProperty("body");
     timings.sort((a, b) => a - b);
     console.info("Fleet routing and persistence", {
-      size, rounds, alerts, p95Ms: timings[Math.ceil(rounds * 0.95) - 1].toFixed(1),
+      size, rounds, alerts, observations: size * rounds, p95Ms: timings[Math.ceil(rounds * 0.95) - 1].toFixed(1),
       maxMs: timings[rounds - 1].toFixed(1),
     });
   } finally {
@@ -176,7 +184,7 @@ it("keeps evidence and one alert per outage through repeated observations and a 
     state.close(); audit.close();
     rmSync(dir, { recursive: true, force: true });
   }
-}, 600_000);
+}, 2_400_000);
 
 it("trims equal timestamps deterministically and rolls back if trimming fails", () => {
   state = new Database(":memory:");
