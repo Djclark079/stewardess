@@ -167,6 +167,7 @@ def main():
     now = datetime.now(timezone.utc)
     spdx = read(args.spdx)
     scope, groups = inventory(read(args.scan), spdx, read(args.kev), args.context, now)
+    require(args.channel == "development" or (args.runtime and args.bundles))
     if args.runtime:
         runtime = read(args.runtime)
         require(all(runtime[k] for k in ("next", "bundles", "node", "sqlite", "chromium", "powershell", "utilities")))

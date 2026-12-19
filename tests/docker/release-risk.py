@@ -24,7 +24,12 @@ scan = dict(descriptor=dict(name="grype", timestamp=stamp, configuration={},
             distro=dict(name="debian"), matches=[match])
 
 
-def run(channel="stable", report=scan, register=None, expected=1, catalog=kev, inventory=packages):
+runtime = {field: marker for field in ("next", "bundles", "node", "sqlite", "chromium", "powershell", "utilities")}
+bundles = {"counts": dict(critical=0, high=1, moderate=0, low=0, info=0), "digest": "d"*64}
+
+
+def run(channel="stable", report=scan, register=None, expected=1, catalog=kev, inventory=packages,
+        installed=runtime, upstream=bundles):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         cmd = [sys.executable, "scripts/release-risk.py"]
@@ -33,6 +38,10 @@ def run(channel="stable", report=scan, register=None, expected=1, catalog=kev, i
             path.write_text(json.dumps(value))
             cmd.append(str(path))
         cmd += ["a"*40, "--channel", channel, "--template", str(root/"template")]
+        for field, data in (("runtime", installed), ("bundles", upstream)):
+            if data is not None:
+                (root/field).write_text(json.dumps(data))
+                cmd += ["--" + field, str(root/field)]
         if register is not None:
             (root/"register").write_text(json.dumps(register))
             cmd += ["--register", str(root/"register")]
@@ -60,6 +69,11 @@ assert run("preview")[0]["blockers"] == 1
 ok = reviewed()
 summary, _ = run(register=ok, expected=0)
 assert summary["publicationEligible"] and summary["added"] == summary["resolved"] == 1
+run(register=ok, installed=None)
+run(register=ok, upstream=None)
+run(register=ok, installed=dict(runtime, sqlite="changed"))
+run(register=ok, upstream=dict(bundles, digest="f"*64))
+run(register=ok, upstream=dict(bundles, counts={}))
 run(register=reviewed(action="block"))
 run(register=dict(ok, stableApproval={}))
 run(register=dict(ok, stableApproval=dict(ok["stableApproval"], reviewed=str(today-timedelta(days=7)))))

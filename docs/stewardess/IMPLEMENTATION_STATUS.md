@@ -1,5 +1,23 @@
 # Stewardess implementation status
 
+## Security review update · December 19, 2026
+
+The [AMD64 development build](https://github.com/Djclark079/stewardess/actions/runs/50534767048) was rebuilt and its SPDX inventory scanned independently. It has 782 package matches across 344 advisory IDs. There were 12 fewer IDs and no new IDs relative to the pinned review baseline. No direct ID matched the CISA catalog used for this snapshot. A scan is a point-in-time check.
+
+| Disposition proposed for the original 58 decisions | IDs |
+| --- | ---: |
+| No longer detected | 4 |
+| Affected utility or service absent | 7 |
+| Mitigated by deployment controls | 6 |
+| Managed residual risk | 10 |
+| Isolated preview only | 31 |
+
+A private register rehearsal permits isolated preview and blocks stable. The proposed decisions have not been approved for release. Recheck the candidate tree, packages, runtime, deployment privileges and advisory data before requesting approval. Do not copy decisions to a different source tree or deployment. The current signed Compose baseline remains unchanged.
+
+All 104 components without declared versions have installed file fingerprints. The upstream build mapping provides 101 possible version references, with three components attributable only to the enclosing framework. The separate upstream comparison returned 64 possible advisory matches. These are unconfirmed leads and are excluded from the installed totals.
+
+The local suite passed 354 tests in 75 files. Encrypted recovery exercised both databases, 200 synthetic devices, 2,000 observations, private evidence and an interrupted job. A read-only report identifies evidence needing review. The [optional capture overlay](../operator-guide.md#packet-capture-opt-in) separates packet processing from vault and state volumes. The worker refusal path was exercised without network access. Real packet collection, physical device testing and production recovery remain outside this review.
+
 ## Risk-based release assessment · December 19, 2026
 
 The [release policy](RELEASE_RISK.md) separates package matches from release decisions. A fresh check of the signed inventory at `25b79ed` found 799 matches across 356 advisory IDs. The highest severity per ID was critical for 4, high for 53, unknown for 1, medium for 153, low for 22 and negligible for 123. No ID matched the CISA catalog downloaded for that assessment. A missing version on 104 npm inventory records limits coverage. These are point-in-time totals for the pinned image. The lockfile update is separate.

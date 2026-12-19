@@ -56,7 +56,7 @@ docker compose -f compose.review.yml up -d --no-build --wait
 docker compose -f compose.review.yml exec steward cat /app/.steward/setup-code
 ```
 
-**4. Choose what to enable.** Discovery, automatic worker startup, packet capture, and scheduled backups start disabled. Set an authorized discovery scope and review approval policies before enabling work. The image includes `tshark`. Capture requires [additional setup](./docs/operator-guide.md#packet-capture-opt-in).
+**4. Choose what to enable.** Discovery, automatic worker startup, packet capture, and scheduled backups start disabled. Set an authorized discovery scope and review approval policies before enabling work. The image includes `tshark`. Current source builds use an [optional isolated capture worker](./docs/operator-guide.md#packet-capture-opt-in) from the same image. The pinned legacy image predates that worker.
 
 ## Core capabilities
 

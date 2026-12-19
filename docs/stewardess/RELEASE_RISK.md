@@ -75,7 +75,7 @@ A stable approval lasts seven days. Omit it for preview. Verify locally with the
 
 For GitHub Actions, restrict the `preview` and `stable` environments to protected `main`, configure required reviewers, and store only the compact approved register in the appropriate environment secret `RELEASE_RISK_REGISTER`. Use opaque evidence references. The secret is for CI review only and never enters the product, build context or image. Never include private reviews in commits, public logs, artifacts or PRs.
 
-The scope binds the Git tree and package inventory, excluding the image's own tag. A new source tree or package change requires a refreshed review. Each decision also binds all matching package versions, severity, known exploitation and fix data. Recheck after every rebuild. Use a release marker on an empty commit over the reviewed tree if necessary. See the [operator guide](../operator-guide.md#public-amd64-review-images) for publication and verification. A previous release remains subject to reassessment when new advisories appear.
+The scope binds the Git tree and package inventory, excluding the image's own tag. A new source tree or package change requires a refreshed review. Each decision also binds all matching package versions, severity, known exploitation and fix data. Recheck after every rebuild. Use the release marker in the protected PR merge subject and verify the resulting tree. A fresh register is required if the tree differs. Wait for the new digest to pass signature checks before changing deployment pins. See the [operator guide](../operator-guide.md#public-amd64-review-images) for publication and verification. A previous release remains subject to reassessment when new advisories appear.
 
 ## Repository safeguards
 
