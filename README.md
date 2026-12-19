@@ -148,7 +148,7 @@ If you are contributing:
 ### Main branch statistics
 
 <p align="center">
-  <a href="https://github.com/braedonsaunders/codeflow"><img src=".github/codeflow-card.svg" alt="Main branch codebase stats — powered by codeflow" width="100%" /></a>
+  <a href="https://github.com/braedonsaunders/codeflow"><img src="https://raw.githubusercontent.com/Djclark079/stewardess/codeflow-card/card.svg" alt="Main branch codebase stats — powered by codeflow" width="100%" /></a>
 </p>
 
 ## License

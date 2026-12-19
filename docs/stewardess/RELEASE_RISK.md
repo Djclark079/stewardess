@@ -70,3 +70,9 @@ A stable approval lasts seven days. Omit it for preview. Verify locally with the
 For GitHub Actions, restrict the `preview` and `stable` environments to protected `main`, configure required reviewers, and store only the compact approved register in the appropriate environment secret `RELEASE_RISK_REGISTER`. Use opaque evidence references. The secret is for CI review only and never enters the product, build context or image. Never include private reviews in commits, public logs, artifacts or PRs.
 
 The scope binds the Git tree and package inventory, excluding the image's own tag. A new source tree or package change requires a refreshed review. Each decision also binds all matching package versions, severity, known exploitation and fix data. Recheck after every rebuild. Use a release marker on an empty commit over the reviewed tree if necessary. See the [operator guide](../operator-guide.md#public-amd64-review-images) for publication and verification. A previous release remains subject to reassessment when new advisories appear.
+
+## Repository safeguards
+
+The sole maintainer can merge a pull request after the GitHub Actions `validate` check passes on an up-to-date branch and conversations are resolved. Direct pushes, force pushes and deletion of main are blocked for administrators too. Require independent review when a second maintainer is available. The legacy AMD64 review branch is locked. Generated CodeFlow statistics use a separate card-only branch.
+
+Both release environments require maintainer approval and accept only the main branch. In a single-maintainer project, the person who triggered the run may approve deployment. Check branch restrictions and reviewers periodically with `python3 scripts/check-github-guards.py` from an authenticated administrative checkout. A reviewer should examine the private register before approving. Keep release markers out of ordinary commits.
