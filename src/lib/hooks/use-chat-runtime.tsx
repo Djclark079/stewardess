@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { hasDeliveryReceipt, reconcileDelivery } from "@/lib/chat/delivery";
+import { hasDeliveryReceipt, PendingTurns, reconcileDelivery } from "@/lib/chat/delivery";
 import { chatMessageId } from "@/lib/chat/client-id";
 import { withClientApiToken } from "@/lib/auth/client-token";
 import type {
@@ -237,6 +237,7 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
   const freshSessionIdsRef = useRef<Set<string>>(new Set());
   const refreshSessionsRequestIdRef = useRef(0);
   const pendingSessionLoadsRef = useRef<Map<string, Promise<ChatMessageRecord[]>>>(new Map());
+  const pendingTurns = useRef(new PendingTurns());
   const activeStreamAbortRef = useRef<AbortController | null>(null);
   const activeStreamSessionIdRef = useRef<string | null>(null);
   const manuallyStoppedSessionIdsRef = useRef<Set<string>>(new Set());
@@ -263,6 +264,7 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
       return next;
     });
     freshSessionIdsRef.current.delete(sessionId);
+    pendingTurns.current.forget(sessionId);
   }, []);
 
   const upsertSessionRecord = useCallback((session: ChatSessionRecord) => {
@@ -339,8 +341,9 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
   }, [authenticated]);
 
   useEffect(() => {
+    if (!authenticated) pendingTurns.current.clear();
     void refreshSessions();
-  }, [refreshSessions]);
+  }, [authenticated, refreshSessions]);
 
   const loadSessionMessages = useCallback(
     async (sessionId: string, options?: { silent?: boolean }): Promise<ChatMessageRecord[]> => {
@@ -426,7 +429,7 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
   const createSession = useCallback(async (deviceId?: string) => {
     try {
       const res = await fetch("/api/chat/sessions", withClientApiToken({
-        method: "POST",
+        method: "POST", signal: AbortSignal.timeout(10000),
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ title: "New Chat", deviceId }),
       }));
@@ -600,7 +603,7 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
 
     const now = new Date().toISOString();
     const assistantId = chatMessageId();
-    const deliveryId = options.suppressUserMessage ? undefined : chatMessageId();
+    const deliveryId = options.suppressUserMessage ? undefined : pendingTurns.current.begin(sessionId, trimmed, chatMessageId);
     const accepted = (messages: ChatMessageRecord[]) => deliveryId
       ? hasDeliveryReceipt(messages, deliveryId)
       : isTerminalAssistantMessage(messages.at(-1));
@@ -613,7 +616,8 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
         error: false,
         createdAt: now,
       };
-      setSessionMessages(sessionId, (prev) => [...prev, userMessage]);
+      setSessionMessages(sessionId, (prev) => prev.some(message =>
+        message.id === deliveryId || message.metadata?.deliveryId === deliveryId) ? prev : [...prev, userMessage]);
     }
 
     setLoadedSessionIds((prev) => ({ ...prev, [sessionId]: true }));
@@ -772,6 +776,7 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
       );
 
       if (!streamResult.sawTerminalEvent && !accepted(syncedMessages)) return { ok: false, sessionId };
+      if (deliveryId) pendingTurns.current.forget(sessionId, deliveryId);
       if (!streamResult.sawTerminalEvent) showInterrupted(syncedMessages, manuallyStopped);
 
       const session = sessionsRef.current.find((item) => item.id === sessionId);
@@ -803,6 +808,7 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
       const syncedMessages = await reconcileSessionMessages(sessionId, manuallyStopped ? 2 : 6,
         { allowInterrupted: manuallyStopped, deliveryId });
       if (accepted(syncedMessages)) {
+        if (deliveryId) pendingTurns.current.forget(sessionId, deliveryId);
         showInterrupted(syncedMessages, manuallyStopped);
         return { ok: true, sessionId };
       }

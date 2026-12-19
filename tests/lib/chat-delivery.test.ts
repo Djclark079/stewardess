@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { hasDeliveryReceipt } from "@/lib/chat/delivery";
+import { hasDeliveryReceipt, PendingTurns } from "@/lib/chat/delivery";
 
 it("only acknowledges the submitted turn against saved user records", () => {
   expect(hasDeliveryReceipt([], "new")).toBe(false);
@@ -29,4 +29,21 @@ it("returns the saved receipt when later reads fail or stall, and times out with
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("retains a delivery ID only for an unchanged uncertain turn in the same session", () => {
+  const pending = new PendingTurns();
+  let sequence = 0;
+  const create = () => String(++sequence);
+  const first = pending.begin("a", "draft", create);
+  expect(pending.begin("a", "draft", create)).toBe(first);
+  expect(pending.begin("b", "draft", create)).not.toBe(first);
+  const edited = pending.begin("a", "changed", create);
+  expect(edited).not.toBe(first);
+  pending.forget("a", first);
+  expect(pending.begin("a", "changed", create)).toBe(edited);
+  pending.forget("a", edited);
+  expect(pending.begin("a", "changed", create)).not.toBe(edited);
+  pending.clear();
+  expect(pending.begin("b", "draft", create)).toBe("5");
 });

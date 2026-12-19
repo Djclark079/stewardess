@@ -216,7 +216,16 @@ async function smoke() {
     await page.route("**/api/chat", route => route.fulfill({ status: 503, body: "unavailable" }));
     await composer.fill("Keep this draft");
     await page.getByRole("button", { name: "Send message" }).click();
-    assert.equal((await failedPost).status(), 503);
+    const initialFailure = await failedPost;
+    assert.equal(initialFailure.status(), 503);
+    await page.getByText(/Delivery could not be confirmed/).waitFor();
+    const retryPost = page.waitForResponse(r => r.url() === base + "/api/chat" && r.request().method() === "POST");
+    await page.getByRole("button", { name: "Send message" }).click();
+    const retried = await retryPost;
+    const originalTurn = initialFailure.request().postDataJSON();
+    assert.ok(originalTurn.deliveryId);
+    assert.equal(retried.request().postDataJSON().deliveryId, originalTurn.deliveryId);
+    assert.equal(retried.request().postDataJSON().sessionId, originalTurn.sessionId);
     await page.getByText(/Delivery could not be confirmed/).waitFor();
     await page.unroute("**/api/chat");
     assert.equal(await composer.inputValue(), "Keep this draft");

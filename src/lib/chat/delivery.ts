@@ -35,3 +35,24 @@ export async function reconcileDelivery<T extends Pick<ChatMessage, "role" | "me
     clearTimeout(timer);
   }
 }
+
+// Keep at most one uncertain submission per session, in memory only.
+export class PendingTurns {
+  private readonly turns = new Map<string, { text: string; id: string }>();
+
+  begin(session: string, text: string, create: () => string) {
+    const prior = this.turns.get(session);
+    if (prior?.text === text) return prior.id;
+    const id = create();
+    this.turns.set(session, { text, id });
+    return id;
+  }
+
+  forget(session: string, id?: string) {
+    if (!id || this.turns.get(session)?.id === id) this.turns.delete(session);
+  }
+
+  clear() {
+    this.turns.clear();
+  }
+}
