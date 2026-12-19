@@ -185,7 +185,7 @@ A push to `codex/stewardess-amd64-review` in this public fork requests publicati
 
 Review the staged diff and run `python3 tests/docker/release-context.py` on the release commit before pushing. Keep personal files, operator settings, credentials, the private assessment and backups outside the checkout. Automated checks catch common mistakes but cannot recognize all private content in valid source code. Never publish a running container snapshot.
 
-For the checked-in review baseline, run these commands from the repository root with Docker Compose and Cosign installed. The script checks the workflow identity on the signature and both attestations before pulling. It compares the image platform and source revision to the expected values. For a new candidate, supply the digest reference and full source revision from its successful release run.
+For the checked-in review baseline, run these commands from the repository root with Docker Compose, Python 3 and Cosign installed. Before pulling, the script checks the workflow identity on the signature and both attestations. Each verified build record must identify the expected digest, source revision, workflow and Linux AMD64 platform. The check validates the run URL and inventory hash format. It does not recompute the inventory hash from the SPDX attestation. It compares the image platform and source revision to the expected values. For a new candidate, supply the digest reference and full source revision from its successful release run.
 
 ```sh
 ref=$(docker compose -f compose.review.yml config --images)
