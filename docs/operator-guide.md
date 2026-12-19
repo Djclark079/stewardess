@@ -88,8 +88,12 @@ Some features depend on local tooling:
 - `tshark`
 - SNMP utilities
 - Playwright browser runtime
-- PowerShell (the Debian 13 review image omits the PSResourceGet package manager and retains the remoting commands)
+- PowerShell (the Ubuntu 26.04 candidate omits the PSResourceGet package manager and retains the remoting commands)
 - `guacd` for remote desktop
+
+The Linux AMD64 candidate ships a separately built TShark with capture disabled by default. Apply [capture tool updates](stewardess/TSHARK.md) by rebuilding and replacing the image. Keep the control plane unprivileged. The optional worker is the only service that needs capture capabilities.
+
+Before replacing a running deployment, verify the signed digest, stop all writers and preserve the old image reference and a protected snapshot of state. Rehearse recovery offline. To roll back, restore that snapshot into a separate volume and start the previous digest against it. Review restored access and pending jobs before reconnecting.
 
 ## Data location
 

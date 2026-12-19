@@ -6,8 +6,23 @@ docker run --rm --network none --read-only --tmpfs /home/nextjs:rw,nosuid,nodev,
 const fs = require("node:fs");
 const assert = require("node:assert/strict");
 assert.equal(process.arch, "x64");
-assert.match(fs.readFileSync("/etc/os-release", "utf8"), /^VERSION_CODENAME=trixie$/m);
+assert.match(fs.readFileSync("/etc/os-release", "utf8"), /^VERSION_CODENAME=resolute$/m);
 const { execFileSync } = require("node:child_process");
+assert.equal(fs.existsSync("/usr/bin/pebble"), false);
+assert.equal(fs.existsSync("/usr/bin/Xvfb"), false);
+const query = name => execFileSync("dpkg-query", ["-W", "-f=${Version}", name], {encoding:"utf8"});
+execFileSync("dpkg", ["--compare-versions", query("gnu-coreutils"), "ge", "9.7-3ubuntu2.1"]);
+const version = query("tshark").split("-")[0];
+execFileSync("dpkg", ["--compare-versions", version, "ge", "4.6.11"]);
+assert(execFileSync("tshark", ["-v"], {encoding:"utf8"}).split("\n")[0].split(" ").includes(version));
+// One offline Ethernet/IPv4/UDP DNS question. No live interface or capture capabilities.
+const packet = Buffer.from("ffffffffffff02000000000108004500003a0001000040110000c0000201c0000202" +
+  "abcd003500260000123401000001000000000000047465737407696e76616c69640000010001", "hex");
+const header = Buffer.from("d4c3b2a1020004000000000000000000ffff00000100000000000000000000000000000000000000", "hex");
+header.writeUInt32LE(packet.length, 32);
+header.writeUInt32LE(packet.length, 36);
+assert.equal(execFileSync("tshark", ["-n", "-r", "-", "-T", "fields", "-e", "dns.qry.name"],
+  {input:Buffer.concat([header, packet]), encoding:"utf8", timeout:15000}).trim(), "test.invalid");
 for (const tool of ["nmap", "snmpget", "tshark", "pwsh"]) {
   execFileSync(tool, [tool === "snmpget" ? "-V" : "--version"], { timeout: 15000, stdio: ["ignore", "ignore", "inherit"] });
 }

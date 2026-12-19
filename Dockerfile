@@ -38,7 +38,18 @@ RUN --network=none set -e; mkdir -p /out/DEBIAN /out/usr/share/doc/tshark; \
 FROM scratch AS tshark-source
 COPY --from=ws /ws.tar.xz /version /
 
-FROM node:22-trixie-slim@sha256:da924ad3f63821db0b36c849e9bef925fed4201f7d6172944e6c9a2a95f84db2 AS deps
+FROM node:22-trixie-slim@sha256:da924ad3f63821db0b36c849e9bef925fed4201f7d6172944e6c9a2a95f84db2 AS upstream
+FROM ubuntu AS osbase
+# Use the pinned upstream Node distribution, never the host's native modules.
+COPY --from=upstream /usr/local/ /usr/local/
+RUN --mount=type=bind,from=ws,source=/tshark.deb,target=/tshark.deb \
+    rm -f /usr/bin/pebble && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       libstdc++6 ca-certificates gnu-coreutils rust-coreutils /tshark.deb \
+    && ldconfig && tshark -v && node -v && test ! -e /usr/bin/pebble \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM osbase AS deps
 # Fail before installing native modules if a direct build uses the Mac host platform.
 RUN test "$(dpkg --print-architecture)" = amd64 || { echo "Build with --platform linux/amd64" >&2; exit 1; }
 WORKDIR /app
@@ -46,12 +57,12 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 COPY package.json package-lock.json ./
 COPY scripts ./scripts
 RUN apt-get update \
-  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates nmap tshark snmp \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates nmap snmp \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir -p /ms-playwright \
   && npm ci
 
-FROM node:22-trixie-slim@sha256:da924ad3f63821db0b36c849e9bef925fed4201f7d6172944e6c9a2a95f84db2 AS builder
+FROM osbase AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json package-lock.json tsconfig.json next.config.ts postcss.config.mjs components.json ./
@@ -63,7 +74,7 @@ RUN --network=none start=$(date +%s) \
   && NODE_OPTIONS="--max-old-space-size=${BUILD_HEAP_MB}" npm run build \
   && echo "Offline application compile seconds $(( $(date +%s) - start ))"
 
-FROM node:22-trixie-slim@sha256:da924ad3f63821db0b36c849e9bef925fed4201f7d6172944e6c9a2a95f84db2 AS runner
+FROM osbase AS runner
 LABEL org.opencontainers.image.title="Stewardess" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.source="https://github.com/Djclark079/stewardess"
@@ -77,9 +88,9 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN groupadd --system --gid 1001 nodejs && useradd --system --uid 1001 --gid nodejs --create-home --home-dir /home/nextjs --shell /usr/sbin/nologin nextjs
 RUN apt-get update \
   && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
-  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libcap2-bin nmap tshark snmp \
-  && node -e "fetch('https://packages.microsoft.com/config/debian/13/packages-microsoft-prod.deb').then(r=>{if(!r.ok)throw Error(r.status);return r.arrayBuffer()}).then(b=>require('fs').writeFileSync('packages-microsoft-prod.deb',Buffer.from(b)))" \
-  && echo "d0c2f69250c6ce0d4c6220b142f999d039a3c560af7f980b943687d106ca8e38  packages-microsoft-prod.deb" | sha256sum -c - \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libcap2-bin nmap snmp \
+  && node -e "fetch('https://packages.microsoft.com/config/ubuntu/26.04/packages-microsoft-prod.deb').then(r=>{if(!r.ok)throw Error(r.status);return r.arrayBuffer()}).then(b=>require('fs').writeFileSync('packages-microsoft-prod.deb',Buffer.from(b)))" \
+  && echo "b2e7c6b9328e0c6a68bfe5d0045be90ceb192b32e0ca906c6c529b9012726f39  packages-microsoft-prod.deb" | sha256sum -c - \
   && dpkg -i packages-microsoft-prod.deb \
   && rm packages-microsoft-prod.deb \
   && apt-get update \
@@ -92,7 +103,9 @@ COPY --from=deps /app/node_modules/playwright-core ./node_modules/playwright-cor
 COPY --from=deps /ms-playwright /ms-playwright
 
 RUN DEBIAN_FRONTEND=noninteractive node node_modules/playwright/cli.js install-deps chromium \
-  && if [ -x /usr/bin/dumpcap ]; then chgrp nodejs /usr/bin/dumpcap && chmod 750 /usr/bin/dumpcap && setcap cap_net_admin,cap_net_raw=eip /usr/bin/dumpcap; fi \
+  && apt-get purge -y xvfb xserver-common \
+  && chgrp nodejs /usr/bin/dumpcap && chmod 750 /usr/bin/dumpcap \
+  && setcap cap_net_admin,cap_net_raw=eip /usr/bin/dumpcap \
   && rm -rf /var/lib/apt/lists/*
 
 # The standalone server and offline tools invoke Node directly.
