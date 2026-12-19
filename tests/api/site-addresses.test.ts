@@ -29,6 +29,11 @@ it("binds dual-stack inventory to stable site, network and device identities", a
     return (method === "GET" ? GET : method === "POST" ? POST : DELETE)(req, { params: Promise.resolve({ id }) });
   }
   const first = stateStore.getDeviceById("a")!;
+  const runtime = stateStore.getRuntimeSettings();
+  const expectOnlyAudit = (count: number) => {
+    expect(getAuditDb().prepare("SELECT kind,status,count(*) AS n FROM durable_jobs GROUP BY kind,status").all())
+      .toEqual([{ kind: "action_log", status: "completed", n: count }]);
+  };
   await expect(stateStore.upsertDevice({ ...first, siteId: "b", name: "Changed" })).rejects.toThrow(/different site/);
   expect(stateStore.getDeviceById("a")?.name).toBe("A");
   const data = { deviceId: "a", network: "overlay", address: "2001:0db8::1" };
@@ -36,12 +41,18 @@ it("binds dual-stack inventory to stable site, network and device identities", a
   expect((await call("a", "POST", data)).status).toBe(404);
   role = "Owner";
   expect((await call("b", "POST", data)).status).toBe(404);
+  for (const extra of [{ discover: true }, { route: "overlay" }, { managementEnabled: true }]) {
+    expect((await call("a", "POST", { ...data, ...extra })).status).toBe(400);
+  }
   const { id } = await (await call("a", "POST", data)).json();
   applyStateSchemaAndMigrations(db);
   expect((await call("a", "POST", { ...data, address: "2001:db8::1" })).status).toBe(409);
   expect((await call("b", "POST", { ...data, deviceId: "b" })).status).toBe(201);
   expect((await call("a", "POST", { ...data, network: "physical" })).status).toBe(201);
   expect((await call("a", "POST", { ...data, address: "192.0.2.2" })).status).toBe(201);
+  expect(stateStore.getDeviceById("a")).toEqual(first);
+  expect(stateStore.getRuntimeSettings()).toEqual(runtime);
+  expectOnlyAudit(4);
   const query = "deviceId=a&network=overlay&family=6";
   const lookup = (site: string, params = query) => GET(
     new NextRequest("https://test.invalid/api/sites/" + site + "/addresses?" + params),
@@ -70,6 +81,9 @@ it("binds dual-stack inventory to stable site, network and device identities", a
   const { addresses } = await (await call("a", "GET")).json();
   expect(addresses).toMatchObject([{ family: 4, deviceId: "a" }, { family: 6, address: "2001:db8::1" }]);
   expect(db.prepare("SELECT ip FROM devices WHERE id='a'").get()).toEqual({ ip: "192.0.2.1" });
+  expect(stateStore.getDeviceById("a")).toEqual(first);
+  expect(stateStore.getRuntimeSettings()).toEqual(runtime);
+  expectOnlyAudit(7);
   getAuditDb().exec("CREATE TRIGGER fail BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT,'offline'); END");
   await expect(call("a", "POST", data)).rejects.toThrow("offline");
   expect((await (await call("a", "GET")).json()).addresses).toHaveLength(2);

@@ -163,6 +163,12 @@ node tools/offline-state.mjs restore migrated/archive trial backup.key new-vault
 
 Test `trial/state` in isolation with the new key mounted as the service wrapping key. Check credentials and record counts before switching. The source remains unchanged. Retain both key files separately from the archive. If identity verification fails or the vault uses a passphrase, preserve the original and stop migration.
 
+## IPv6 and overlay inventory
+
+In the initial release, a global Owner can [record addresses](api.md#dual-stack-inventory-annotations) for an existing device. Use a separate network label for each address space, especially when a physical network and an overlay reuse addresses. The label identifies an inventory record. It does not select a route or establish reachability.
+
+Adding or removing an annotation leaves the primary device address and discovery settings unchanged. Active IPv6 and overlay management are deferred. Delegated site readers cannot view or change these annotations.
+
 ## Worker startup and interrupted playbooks
 
 After an abrupt exit, a replacement worker waits for the previous leadership lease to expire. The lease lasts three scanner intervals with a minimum of 90 seconds. The default two-minute scanner interval gives a six-minute lease. Allow up to another 30 seconds for the next leadership check under normal conditions. Keep one replacement running and check readiness before retrying. Clearing the lease manually could allow overlapping work.
