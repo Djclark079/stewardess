@@ -53,41 +53,24 @@ describe("tool call repair", () => {
     expect(generateTextMock).not.toHaveBeenCalled();
   });
 
-  it("falls back to a repair model call when the nested JSON is malformed", async () => {
-    generateTextMock.mockResolvedValue({
-      text: "{\"device_id\":\"dev-1\",\"summary\":\"fixed summary\"}",
-    });
-
-    const malformedInput = "\"{\\\"device_id\\\":\\\"dev-1\\\",\\\"summary\\\":\\\"broken\\\",,}\"";
+  it.each([
+    JSON.stringify('{"device_id":"dev-1","summary":"broken",,}'),
+    JSON.stringify('{"device_id":"dev-1","device_id":"dev-2"}'),
+    JSON.stringify('{"nested":{"target":"dev-1","target":"dev-2"}}'),
+    'prefix {"device_id":"dev-2"}',
+    '[{"device_id":"dev-2"}]',
+    '{"device_id":"dev-1"}',
+  ])("declines ambiguous or schema-invalid input without asking a model to retarget it: %s", async input => {
+    generateTextMock.mockResolvedValue({ text: JSON.stringify({ device_id: "dev-2" }) });
+    const toolName = "fixture_lookup";
     const result = await repairMalformedToolCall({
       model: {} as never,
-      toolCall: {
-        type: "tool-call",
-        toolCallId: "toolu_test",
-        toolName: "steward_complete_onboarding",
-        input: malformedInput,
-      },
-      inputSchema: {
-        type: "object",
-        properties: {
-          device_id: { type: "string" },
-          summary: { type: "string" },
-        },
-      },
+      toolCall: { type: "tool-call", toolCallId: "fixture", toolName, input },
+      inputSchema: { type: "object", properties: { device_id: { type: "string" } } },
       messages: [],
-      error: new InvalidToolInputError({
-        toolName: "steward_complete_onboarding",
-        toolInput: malformedInput,
-        cause: new Error("Input should be a valid dictionary"),
-      }),
+      error: new InvalidToolInputError({ toolName, toolInput: input, cause: new Error("Invalid input") }),
     });
-
-    expect(result).toEqual({
-      type: "tool-call",
-      toolCallId: "toolu_test",
-      toolName: "steward_complete_onboarding",
-      input: "{\"device_id\":\"dev-1\",\"summary\":\"fixed summary\"}",
-    });
-    expect(generateTextMock).toHaveBeenCalledTimes(1);
+    expect(result).toBeNull();
+    expect(generateTextMock).not.toHaveBeenCalled();
   });
 });
