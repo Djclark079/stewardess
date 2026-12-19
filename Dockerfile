@@ -1,3 +1,43 @@
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS ubuntu
+RUN test "$(dpkg --print-architecture)" = amd64
+
+FROM ubuntu AS ws
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates curl cmake ninja-build gcc g++ flex bison python3 python3-ply pkg-config xz-utils \
+    libc-ares-dev libglib2.0-dev libpcap-dev libgcrypt20-dev libpcre2-dev libgnutls28-dev liblua5.4-dev \
+    liblz4-dev libzstd-dev libsnappy-dev libnghttp2-dev libnghttp3-dev libssh-dev libxml2-dev libkrb5-dev \
+    libbrotli-dev zlib1g-dev libmaxminddb-dev libsmi2-dev libcap-dev libspeexdsp-dev libspandsp-dev \
+    libopus-dev libbcg729-dev libminizip-dev libsystemd-dev libnl-genl-3-dev libnl-route-3-dev \
+    libxxhash-dev liblzma-dev libngtcp2-dev libgnutls-dane0 libzip-dev libcap2-bin
+
+# Update together using the signed upstream manifest. See docs/stewardess/TSHARK.md.
+RUN version=4.6.11 \
+    && sha=e6a0bc60dea54c49454b2b9eba3098410f5a36885660a93a6eecbc9296223cca \
+    && curl -fsSL --retry 3 "https://www.wireshark.org/download/src/wireshark-$version.tar.xz" -o /ws.tar.xz \
+    && echo "$sha  /ws.tar.xz" | sha256sum -c - \
+    && echo "$version" > /version && mkdir /src && tar xf /ws.tar.xz -C /src --strip-components=1
+RUN --network=none cmake -G Ninja -S /src -B /b -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+    -DBUILD_wireshark=OFF -DBUILD_stratoshark=OFF -DENABLE_QT=OFF -DBUILD_tests=OFF \
+    -DCMAKE_C_FLAGS_RELEASE='-O2 -DNDEBUG -g0' \
+    && cmake --build /b -j3 && DESTDIR=/out cmake --install /b --strip
+
+# Resolve the runtime libraries of the executables and dynamically loaded dissectors.
+RUN --network=none set -e; mkdir -p /out/DEBIAN /out/usr/share/doc/tshark; \
+    cp /src/COPYING /out/usr/share/doc/tshark/copyright; \
+    find /out/usr -type f \( -name '*.so*' -o -executable \) -print0 \
+    | xargs -0 env LD_LIBRARY_PATH=/out/usr/lib:/out/usr/lib/x86_64-linux-gnu ldd 2>/dev/null > /links || test -s /links; \
+    ! grep -q '=> not found' /links || exit 1; \
+    awk '$2=="=>" && $3 ~ /^\/(usr\/)?lib/ {print $3}' /links | sort -u | xargs -r realpath \
+    | sort -u | xargs dpkg-query -S | cut -d: -f1 | sort -u | paste -sd, > /depends; \
+    grep -q libpcap /depends; \
+    printf '%s\n' 'Package: tshark' 'Source: wireshark' "Version: $(cat /version)-0local1" \
+    'Architecture: amd64' 'Maintainer: Stewardess' 'Description: Upstream Wireshark CLI build' \
+    "Depends: $(cat /depends)" > /out/DEBIAN/control; \
+    dpkg-deb -Zgzip -z1 --build /out /tshark.deb
+
+FROM scratch AS tshark-source
+COPY --from=ws /ws.tar.xz /version /
+
 FROM node:22-trixie-slim@sha256:da924ad3f63821db0b36c849e9bef925fed4201f7d6172944e6c9a2a95f84db2 AS deps
 # Fail before installing native modules if a direct build uses the Mac host platform.
 RUN test "$(dpkg --print-architecture)" = amd64 || { echo "Build with --platform linux/amd64" >&2; exit 1; }
