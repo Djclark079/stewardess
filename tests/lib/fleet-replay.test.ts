@@ -162,3 +162,30 @@ it("requires HTTPS and rejects URL credentials before sending notifications", ()
     expect(validWebhookTarget(invalid)).toBe(false);
   }
 });
+
+import { channelOptions, redactNotificationChannel } from "@/lib/notifications/manager";
+
+it("limits notification settings by channel before vault access", () => {
+  expect(channelOptions("telegram", { messageThreadId: "42", disableNotification: true })).toBeTruthy();
+  expect(channelOptions("webhook", { secretHeaderName: "X-API-Key", secretHeaderPrefix: "" })).toBeTruthy();
+  for (const config of [{ headers: { Authorization: "private" } }, { secretHeaderName: "Host" },
+    { secretHeaderPrefix: "private" }, { messageThreadId: 42 }]) {
+    expect(channelOptions("webhook", config)).toBeUndefined();
+  }
+  expect(channelOptions("telegram", { messageThreadId: "private" })).toBeUndefined();
+});
+
+it("hides webhook paths and legacy secrets on channel reads", () => {
+  const channel = {
+    id: "1", kind: "webhook" as const, name: "Fixture", enabled: true, eventKinds: [],
+    createdAt: "a", updatedAt: "b", vaultSecretRef: "private", target: "https://fixture.invalid/private",
+    configJson: { headers: { Authorization: "private" } },
+  };
+  const result = redactNotificationChannel(channel);
+  expect(result).toMatchObject({ hasSecret: true, target: "https://fixture.invalid", configJson: {} });
+  expect(JSON.stringify(result)).not.toContain("private");
+  for (const target of [channel.target + "?key=private", channel.target + "#private", "https://private@fixture.invalid"]) {
+    expect(validWebhookTarget(target)).toBe(false);
+    expect(redactNotificationChannel({ ...channel, target }).target).toBe("[redacted]");
+  }
+});

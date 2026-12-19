@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { isAuthorized } from "@/lib/auth/guard";
-import { redactNotificationChannel, validWebhookTarget } from "@/lib/notifications/manager";
+import { channelOptions, redactNotificationChannel, validWebhookTarget } from "@/lib/notifications/manager";
 import { vault } from "@/lib/security/vault";
 import { stateStore } from "@/lib/state/store";
 
@@ -47,8 +47,11 @@ export async function PATCH(
   if (existing.vaultSecretRef && payload.data.target !== undefined && payload.data.target !== existing.target) {
     return NextResponse.json({ error: "Create a new destination or clear the existing secret first." }, { status: 409 });
   }
+  if (!channelOptions(existing.kind, payload.data.configJson ?? {})) {
+    return NextResponse.json({ error: "Unsupported notification settings. Use secret for credentials." }, { status: 400 });
+  }
   if (existing.kind === "webhook" && payload.data.target !== undefined && !validWebhookTarget(payload.data.target)) {
-    return NextResponse.json({ error: "Use HTTPS without embedded credentials." }, { status: 400 });
+    return NextResponse.json({ error: "Use HTTPS without URL credentials, queries or fragments." }, { status: 400 });
   }
 
   const nextSecretRef = payload.data.clearSecret

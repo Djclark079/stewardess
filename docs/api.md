@@ -146,3 +146,9 @@ Current `GET /api/settings/runtime` responses include a passive `discoveryPrevie
 ### Delegation limits during review
 
 Use a single credential header. Requests carrying both Authorization and X-Steward-Token cannot authenticate to protected routes, even with a session cookie. Both inventory views recheck grant validity and device membership in one SQLite snapshot after audit recording succeeds. A concurrent site reassignment therefore takes effect before a delayed response is populated. Delegates have no access to addresses, credentials, configuration changes or remote operations. Expanding these permissions requires independent isolation review.
+
+## Notification channel settings
+
+For `/api/notifications/channels`, use a direct HTTPS webhook URL without credentials, query or fragment. Paths are stored in SQLite, so use a nonsecret endpoint. Responses show only its origin. Omit target on PATCH to preserve the path. Put credentials in `secret` for vault storage. Webhook `configJson` accepts only `secretHeaderName` (Authorization by default, X-API-Key or X-Auth-Token) and `secretHeaderPrefix` (Bearer followed by a space by default, Basic followed by a space or an empty string). Telegram accepts only a positive integer `messageThreadId` or its decimal string and boolean `disableNotification`.
+
+Delivery stops for unsupported legacy options or invalid webhooks. Replace the entire configJson, rotate any credentials previously in settings and create a new destination if necessary. Old records and backups may still contain the previous values.

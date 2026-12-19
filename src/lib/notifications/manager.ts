@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { vault } from "@/lib/security/vault";
 import { stateStore } from "@/lib/state/store";
@@ -68,8 +69,21 @@ function notificationText(event: NotificationEventInput): string {
 export function validWebhookTarget(target: string) {
   try {
     const url = new URL(target);
-    return url.protocol === "https:" && !url.username && !url.password;
+    return url.protocol === "https:" && !url.username && !url.password && !/[?#]/.test(target);
   } catch { return false; }
+}
+
+const webhookOptions = z.object({
+  secretHeaderName: z.enum(["Authorization", "X-API-Key", "X-Auth-Token"]).optional(),
+  secretHeaderPrefix: z.enum(["Bearer ", "Basic ", ""]).optional(),
+}).strict();
+const telegramOptions = z.object({
+  disableNotification: z.boolean().optional(),
+  messageThreadId: z.union([z.number().int().positive(), z.string().regex(/^[1-9][0-9]{0,15}$/)]).optional(),
+}).strict();
+
+export function channelOptions(kind: NotificationChannel["kind"], config: unknown) {
+  return (kind === "webhook" ? webhookOptions : telegramOptions).safeParse(config).data;
 }
 
 class DeliveryFailure extends Error {}
@@ -122,14 +136,6 @@ async function deliverWebhook(channel: NotificationChannel, event: NotificationE
     "Content-Type": "application/json",
   };
 
-  if (config.headers && typeof config.headers === "object" && !Array.isArray(config.headers)) {
-    for (const [key, value] of Object.entries(config.headers as Record<string, unknown>)) {
-      if (typeof value === "string" && key.trim().length > 0) {
-        headers[key] = value;
-      }
-    }
-  }
-
   if (channel.vaultSecretRef) {
     const secret = await vault.getSecret(channel.vaultSecretRef);
     if (!secret) {
@@ -160,6 +166,9 @@ async function deliverWebhook(channel: NotificationChannel, event: NotificationE
 }
 
 async function deliverNotification(channel: NotificationChannel, event: NotificationEventInput): Promise<void> {
+  if (!channelOptions(channel.kind, channel.configJson)) {
+    throw new DeliveryFailure("Replace unsupported notification settings before delivery");
+  }
   if (channel.kind === "telegram") {
     await deliverTelegram(channel, event);
     return;
@@ -177,10 +186,12 @@ export function redactNotificationChannel(channel: NotificationChannel): Redacte
     name: channel.name,
     kind: channel.kind,
     enabled: channel.enabled,
-    target: channel.target,
+    target: channel.kind === "webhook"
+      ? (validWebhookTarget(channel.target) ? new URL(channel.target).origin : "[redacted]")
+      : channel.target,
     eventKinds: channel.eventKinds,
     minimumSeverity: channel.minimumSeverity,
-    configJson: channel.configJson,
+    configJson: channelOptions(channel.kind, channel.configJson) ?? {},
     createdAt: channel.createdAt,
     updatedAt: channel.updatedAt,
     hasSecret: Boolean(channel.vaultSecretRef),
