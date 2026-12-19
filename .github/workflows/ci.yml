@@ -87,6 +87,15 @@ jobs:
       - name: Check clean state and native architecture
         run: sh tests/docker/release-image.sh stewardess:local
 
+      - name: Retain the clean AMD64 package inventory for independent review
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/risk-based-release'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: amd64-inventory
+          path: ${{ runner.temp }}/packages.json
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Fingerprint the tested Compose runtime
         id: fingerprint
         run: |

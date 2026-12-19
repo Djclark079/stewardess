@@ -37,8 +37,8 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN groupadd --system --gid 1001 nodejs && useradd --system --uid 1001 --gid nodejs --create-home --home-dir /home/nextjs --shell /usr/sbin/nologin nextjs
 RUN apt-get update \
   && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
-  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates wget gpg libcap2-bin nmap tshark snmp \
-  && wget -q https://packages.microsoft.com/config/debian/13/packages-microsoft-prod.deb \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libcap2-bin nmap tshark snmp \
+  && node -e "fetch('https://packages.microsoft.com/config/debian/13/packages-microsoft-prod.deb').then(r=>{if(!r.ok)throw Error(r.status);return r.arrayBuffer()}).then(b=>require('fs').writeFileSync('packages-microsoft-prod.deb',Buffer.from(b)))" \
   && echo "d0c2f69250c6ce0d4c6220b142f999d039a3c560af7f980b943687d106ca8e38  packages-microsoft-prod.deb" | sha256sum -c - \
   && dpkg -i packages-microsoft-prod.deb \
   && rm packages-microsoft-prod.deb \
@@ -69,5 +69,5 @@ COPY tools/offline-state.mjs ./tools/offline-state.mjs
 
 USER nextjs
 EXPOSE 3000 3001
-HEALTHCHECK --interval=30s --timeout=10s --start-period=45s --retries=3 CMD wget -q -O /dev/null http://127.0.0.1:3000/api/health || exit 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=45s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/health',{redirect:'error',signal:AbortSignal.timeout(8000)}).then(r=>process.exit(r.status===200?0:1),()=>process.exit(1))"]
 CMD ["node", "server.js"]

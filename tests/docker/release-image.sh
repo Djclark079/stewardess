@@ -18,6 +18,9 @@ execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", [
   "if (Get-Module -ListAvailable Microsoft.PowerShell.PSResourceGet) { exit 1 }",
 ].join("; ")], { timeout: 15000, stdio: ["ignore", "ignore", "inherit"] });
 assert.ok(fs.existsSync("/usr/bin/tshark"));
+for (const tool of ["wget", "gpg", "tiffcrop", "sqlite3"]) {
+  for (const dir of ["/usr/bin", "/usr/local/bin", "/bin"]) assert(!fs.existsSync(dir + "/" + tool), tool);
+}
 assert.equal(process.getuid(), 1001);
 assert.deepEqual(fs.readdirSync(".steward"), []);
 const files = fs.readdirSync(".", {recursive: true});
