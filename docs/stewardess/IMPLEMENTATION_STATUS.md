@@ -1,5 +1,17 @@
 # Stewardess implementation status
 
+## December 18, 2026 · Isolated AMD64 review
+
+The [signed release](https://github.com/Djclark079/stewardess/actions/runs/50440376370) at `2f10bb5` supersedes `6bae979`. Local tests passed across 68 files (310 tests), with TypeScript and lint clean. CI verified the release digest, build attestation and SPDX inventory. Offline compilation took 68 seconds. The 200-device, two-day simulation measured 88.3 ms at the 95th percentile over 2,880 routing and persistence rounds with 400 alerts. This measures simulated monitoring, not production incident latency.
+
+- P0 restricts public research to bounded direct HTTPS responses from checked addresses. Webhooks now require supported settings. Review [notification migrations](../api.md#notification-channel-settings) before upgrading.
+- P1 tests interrupted provider streams and replay over HTTP and proxied HTTPS. Stored error summaries omit provider bodies.
+- P2 [rollback checks](https://github.com/Djclark079/stewardess/actions/runs/50440639502) verified the previous signed baseline, both SQLite integrity checks and the restored site's link to the original audit ledger.
+- P3 rejects late discovery results on loss of authorization, shutdown or timeout and signals packet collection to stop. Other transports may run to their own deadlines.
+- P4 adds explicit device, network and family selection to Owner inventory reads. Ambiguous matches require an annotation ID. No new remote access is granted.
+
+The production gates and simulation limits below remain in effect. Keep persistent backups disabled for the isolated review.
+
 ## December 16, 2026 · Isolated review
 
 The [signed AMD64 review release](https://github.com/Djclark079/stewardess/actions/runs/50001186674) at `6bae979` supersedes `2fe8af6`. It keeps tshark installed in a single image. Packet capture requires a fresh opt-in even on upgrade because the earlier default could be saved without explicit consent. Tests cover fresh settings, historical reads and re-enabling and disabling capture. Local checks passed 295 tests across 66 files, TypeScript and lint. The release compiled offline in 46 seconds. The 200-device replay measured 290.8 ms at the 95th percentile per round on this Linux runner. The earlier run measured 89.1 ms. The cause of the variation is unconfirmed.
