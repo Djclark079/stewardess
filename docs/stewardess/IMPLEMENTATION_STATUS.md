@@ -1,6 +1,14 @@
 # Stewardess implementation status
 
-## Security review update · December 19, 2026
+## Ubuntu 26.04 AMD64 candidate · December 19, 2026
+
+The review branch now builds Ubuntu 26.04 with Node 22 and a [verified upstream TShark build](TSHARK.md). Capture remains off by default. The application runs without added capabilities. The candidate omits Pebble and the unused X server. Chromium runs headless.
+
+The isolated AMD64 build passed 354 tests and type checking. The 40-site test timed out during parallel work and passed on a serial rerun with the original timeout. HTTP and HTTPS browser checks, worker failover, isolated profile execution, simulated capture, unattended encrypted backup and recovery, token migration and rollback to restored Debian state passed with disposable fixtures.
+
+Independent image and SPDX scans agreed on 272 advisory IDs. The development check found no high, critical or known-exploited matches. The 104 unversioned framework bundles remain fingerprinted, with 64 possible upstream matches requiring separate assessment. Keep release decisions private. This rehearsal does not authorize stable publication or change the signed deployment.
+
+## Earlier Debian security review · December 19, 2026
 
 The [AMD64 development build](https://github.com/Djclark079/stewardess/actions/runs/50534767048) was rebuilt and its SPDX inventory scanned independently. It has 782 package matches across 344 advisory IDs. There were 12 fewer IDs and no new IDs relative to the pinned review baseline. No direct ID matched the CISA catalog used for this snapshot. A scan is a point-in-time check.
 

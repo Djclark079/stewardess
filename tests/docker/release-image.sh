@@ -21,8 +21,11 @@ const packet = Buffer.from("ffffffffffff02000000000108004500003a0001000040110000
 const header = Buffer.from("d4c3b2a1020004000000000000000000ffff00000100000000000000000000000000000000000000", "hex");
 header.writeUInt32LE(packet.length, 32);
 header.writeUInt32LE(packet.length, 36);
-assert.equal(execFileSync("tshark", ["-n", "-r", "-", "-T", "fields", "-e", "dns.qry.name"],
-  {input:Buffer.concat([header, packet]), encoding:"utf8", timeout:15000}).trim(), "test.invalid");
+// TShark requires a regular file here. The container's tmpfs is discarded on exit.
+const fixture = "/tmp/question.pcap";
+fs.writeFileSync(fixture, Buffer.concat([header, packet]), {flag:"wx", mode:0o600});
+assert.equal(execFileSync("tshark", ["-n", "-r", fixture, "-T", "fields", "-e", "dns.qry.name"],
+  {encoding:"utf8", timeout:15000}).trim(), "test.invalid");
 for (const tool of ["nmap", "snmpget", "tshark", "pwsh"]) {
   execFileSync(tool, [tool === "snmpget" ? "-V" : "--version"], { timeout: 15000, stdio: ["ignore", "ignore", "inherit"] });
 }
