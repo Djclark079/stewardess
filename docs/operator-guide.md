@@ -165,6 +165,8 @@ Test `trial/state` in isolation with the new key mounted as the service wrapping
 
 ## Worker startup and interrupted playbooks
 
+After an abrupt exit, a replacement worker waits for the previous leadership lease to expire. The lease lasts three scanner intervals with a minimum of 90 seconds. The default two-minute scanner interval gives a six-minute lease. Allow up to another 30 seconds for the next leadership check under normal conditions. Keep one replacement running and check readiness before retrying. Clearing the lease manually could allow overlapping work.
+
 After enrollment, review pending work and discovery settings before enabling **Start background workers on server restart** in Settings. Restart one instance. An active Owner and initialized, unlockable vault are required for automatic startup. Check the `worker_startup` log entry and authenticated readiness. The default is on demand. Turning off startup does not halt running work or prevent manual operations. Discovery has a separate switch.
 
 Allow the process time to stop. An in-flight lease may remain until expiry. If an interrupted playbook is quarantined, compare device state to the recorded intent and check the audit trail and rollback status. Do not assume the action failed. Only authorize a fresh run after confirming it is safe. Automatic reconciliation of external changes remains incomplete.

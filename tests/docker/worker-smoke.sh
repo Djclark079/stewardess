@@ -55,7 +55,7 @@ async function setup() {
   assert.equal(settings.discoveryEnabled, false);
   assert.equal(settings.enablePacketIntel, false);
   assert.equal((await get("ready")).workers, "on-demand");
-  const saved = await post("settings/runtime", { ...settings, startWorkersOnBoot: true });
+  const saved = await post("settings/runtime", { ...settings, startWorkersOnBoot: true, scannerIntervalMs: 15000 });
   assert.equal(saved.status, 200);
   assert.equal((await get("settings/runtime")).settings.startWorkersOnBoot, true);
   assert.equal((await post("agent/run", {})).status, 403);
@@ -90,6 +90,44 @@ JS
   if [ "$key" = wrong ]; then
     docker logs "$id" 2>&1 | grep -q '"status":"locked"'
     echo "Passed locked vault startup"
+    stop
   fi
-  stop
 done
+
+# Only the disposable fixture above. Preserve its volume and leave the lease untouched.
+previous=$(docker exec "$id" node --no-warnings -e '
+  const db = new (require("node:sqlite").DatabaseSync)("/app/.steward/steward_state.db", {readOnly:true});
+  const lease = db.prepare("SELECT holder,expiresAt FROM runtime_leases WHERE name=?").get("control-plane.leader");
+  if (!lease || !(Date.parse(lease.expiresAt) > Date.now())) process.exit(1);
+  console.log(JSON.stringify(lease));
+  db.close();')
+docker kill --signal KILL "$id" >/dev/null
+docker rm "$id" >/dev/null
+id=
+launch key
+docker exec -i "$id" node - "$previous" <<'JS'
+const { DatabaseSync } = require("node:sqlite");
+const old = JSON.parse(process.argv[2]);
+const expiry = Date.parse(old.expiresAt);
+const db = new DatabaseSync("/app/.steward/steward_state.db", {readOnly:true, timeout: 5000});
+const lease = db.prepare("SELECT holder,updatedAt,expiresAt FROM runtime_leases WHERE name=?");
+async function observeTakeover() {
+  const start = performance.now();
+  for (;;) {
+    if (performance.now() - start > 145000) throw Error("No takeover after lease expiry");
+    const current = lease.get("control-plane.leader");
+    if (lease.get("scanner.cycle")) throw Error("Unexpected scanner lease after crash");
+    if (current && current.holder !== old.holder) {
+      if (!(Date.parse(current.updatedAt) >= expiry && Date.parse(current.expiresAt) > Date.now())) {
+        throw Error("Invalid replacement leadership interval");
+      }
+      if (db.prepare("PRAGMA integrity_check").get().integrity_check !== "ok") throw Error("Damaged state");
+      console.log("Passed unattended post-crash takeover, milliseconds after expiry", Date.now() - expiry);
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+}
+observeTakeover().catch(e => { console.error(e.message); process.exitCode = 1; }).finally(() => db.close());
+JS
+stop
