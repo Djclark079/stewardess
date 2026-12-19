@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS deps
+FROM node:22-trixie-slim@sha256:da924ad3f63821db0b36c849e9bef925fed4201f7d6172944e6c9a2a95f84db2 AS deps
 # Fail before installing native modules if a direct build uses the Mac host platform.
 RUN test "$(dpkg --print-architecture)" = amd64 || { echo "Build with --platform linux/amd64" >&2; exit 1; }
 WORKDIR /app
@@ -11,7 +11,7 @@ RUN apt-get update \
   && mkdir -p /ms-playwright \
   && npm ci
 
-FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS builder
+FROM node:22-trixie-slim@sha256:da924ad3f63821db0b36c849e9bef925fed4201f7d6172944e6c9a2a95f84db2 AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json package-lock.json tsconfig.json next.config.ts postcss.config.mjs components.json ./
@@ -23,7 +23,7 @@ RUN --network=none start=$(date +%s) \
   && NODE_OPTIONS="--max-old-space-size=${BUILD_HEAP_MB}" npm run build \
   && echo "Offline application compile seconds $(( $(date +%s) - start ))"
 
-FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS runner
+FROM node:22-trixie-slim@sha256:da924ad3f63821db0b36c849e9bef925fed4201f7d6172944e6c9a2a95f84db2 AS runner
 LABEL org.opencontainers.image.title="Stewardess" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.source="https://github.com/Djclark079/stewardess"
@@ -34,12 +34,12 @@ ENV HOSTNAME=0.0.0.0
 ENV PORT=3000
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
-RUN addgroup --system --gid 1001 nodejs
-RUN adduser --system --uid 1001 --ingroup nodejs nextjs
+RUN groupadd --system --gid 1001 nodejs && useradd --system --uid 1001 --gid nodejs --home-dir /nonexistent nextjs
 RUN apt-get update \
   && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
   && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates wget gpg libcap2-bin nmap tshark snmp \
-  && wget -q https://packages.microsoft.com/config/debian/12/packages-microsoft-prod.deb \
+  && wget -q https://packages.microsoft.com/config/debian/13/packages-microsoft-prod.deb \
+  && echo "d0c2f69250c6ce0d4c6220b142f999d039a3c560af7f980b943687d106ca8e38  packages-microsoft-prod.deb" | sha256sum -c - \
   && dpkg -i packages-microsoft-prod.deb \
   && rm packages-microsoft-prod.deb \
   && apt-get update \
