@@ -247,3 +247,75 @@ it("hides webhook paths and legacy secrets on channel reads", () => {
     expect(redactNotificationChannel({ ...channel, target }).target).toBe("[redacted]");
   }
 });
+
+it("keeps unaffected devices quiet through overlapping outages and a disconnected receiver", async () => {
+  const root = mkdtempSync(join(tmpdir(), "mixed-fleet-"));
+  const open = () => {
+    state = new Database(join(root, "state.db"));
+    audit = new Database(join(root, "audit.db"));
+    applyStateSchemaAndMigrations(state);
+    applyAuditSchemaAndMigrations(audit, { stateDatabase: state });
+  };
+  const received = new Map<string, string>();
+  const attempts = new Map<string, string>();
+  let unavailable = true;
+  let changed = false;
+  let duplicates = 0;
+  vi.stubGlobal("fetch", async (_target: string, init: RequestInit) => {
+    const id = new Headers(init.headers).get("Idempotency-Key") ?? "";
+    const body = String(init.body);
+    if (!id || (attempts.has(id) && attempts.get(id) !== body)) changed = true;
+    attempts.set(id, body);
+    if (unavailable) return new Response(null, { status: 503 });
+    if (received.has(id)) duplicates++;
+    received.set(id, JSON.parse(body).metadata.deviceId);
+    return new Response("ok");
+  });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const epoch = Date.now();
+  open();
+  try {
+    state.exec(`INSERT INTO notification_channels(id,name,kind,target,eventKinds,createdAt,updatedAt)
+      VALUES ('mixed','Mixed','webhook','https://fixture.invalid','["incident.opened"]','a','b')`);
+    const devices = Array.from({ length: 50 }, (_, n) => "mixed-" + n);
+    const insert = state.prepare(`INSERT INTO devices(id,name,ip,type,status,autonomyTier,firstSeenAt,lastSeenAt,lastChangedAt)
+      VALUES (?,?,?,'server','online',1,'a','b','c')`);
+    devices.forEach((id, n) => insert.run(id, id, "192.0.2." + (n + 1)));
+    for (let minute = 0; minute < 60; minute++) {
+      vi.setSystemTime(epoch + minute * 60000);
+      if ([7, 20, 31].includes(minute)) {
+        state.close(); audit.close(); open();
+      }
+      unavailable = minute < 20;
+      const expected = new Set<string>();
+      let incidents = stateStore.getIncidents();
+      for (const [n, deviceId] of devices.entries()) {
+        const down = n < 10 && minute % 30 >= n && minute % 30 < n + 5;
+        if (down) expected.add(deviceId);
+        incidents = (await routeFinding({
+          incidents, source: "fixture",
+          finding: {
+            deviceId, dedupeKey: "mixed:" + deviceId, findingType: "assurance",
+            title: "Availability", summary: down ? "Offline" : "Online",
+            severity: down ? "critical" : "info", status: down ? "open" : "resolved", evidenceJson: { minute },
+          },
+          incident: { title: "Offline", summary: "Unavailable", severity: "critical", notifyOnOpen: true },
+        })).incidents;
+      }
+      await stateStore.setIncidents(incidents);
+      const active = stateStore.getIncidents().filter(row => row.status === "open").flatMap(row => row.deviceIds);
+      expect(active.sort()).toEqual([...expected].sort());
+      await processNotificationJobs(3);
+      if (unavailable) expect(received.size).toBe(0);
+      if (minute === 29) expect(received.size).toBe(10);
+    }
+    expect(changed).toBe(false);
+    expect(duplicates).toBe(0);
+    expect(attempts.size).toBe(20);
+    expect([...received.values()].sort()).toEqual(devices.slice(0, 10).flatMap(id => [id, id]).sort());
+    expect(audit.prepare("SELECT count(*) FROM durable_jobs WHERE status!='completed'").pluck().get()).toBe(0);
+  } finally {
+    vi.useRealTimers(); vi.unstubAllGlobals();
+    state.close(); audit.close(); rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);

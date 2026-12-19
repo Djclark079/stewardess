@@ -1,5 +1,11 @@
 # Stewardess implementation status
 
+## December 18, 2026 · Initial release boundaries and recovery checks
+
+Delegated access stays read-only for this release. Both site roles were denied grant management, address administration and revocation replay even when the request included an Owner cookie. The [offline recovery review](../operator-guide.md#restored-site-access) now counts recovered access and unfinished work across both databases. The broader check runs separately from the image.
+
+Local tests passed across 71 files (326 tests). The mixed-fleet fixture routed 3,000 synthetic observations over one simulated hour. Ten devices each had two outages while 40 stayed healthy. The receiver returned HTTP 503 for the first 20 minutes, with three database restarts across the run. The worker processed up to three jobs per round. All 20 expected alerts reached the simulated receiver once, with no alerts for unaffected devices. This measures routing from supplied findings. Delayed alerts can arrive after recovery. Real receivers still need to deduplicate retries.
+
 ## December 18, 2026 · Verified Ubuntu upgrade
 
 The [signed Linux AMD64 release](https://github.com/Djclark079/stewardess/actions/runs/50450763059) at `7bf5f11` supersedes `2170998`. CI verified the signature, build record and SPDX inventory. Offline compilation took 67 seconds. The two-day Linux simulation measured 58.5 ms at the 95th percentile per routing and persistence round.
