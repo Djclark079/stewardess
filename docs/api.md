@@ -160,3 +160,7 @@ Webhook retries repeat the delivery UUID in the `Idempotency-Key` header. The `s
 ## Site revocation recovery
 
 Global Owners can check `GET /api/sites/revocations` for the pending count and oldest pending time, including deleted sites. POST to the same endpoint with no body to retry up to 32 outstanding audit writes when workers are idle. A 202 means another batch remains, 503 means a write could not be confirmed, and 200 means the retry queue is empty. Access remains revoked throughout. The 20,000-event audit window now retains the most recently inserted records so late arrivals keep their original timestamps without immediate eviction.
+
+## Notification permissions and content
+
+Admin and Owner can read and manage notification channels. Auditor, Admin and Owner can read delivery history. The history API omits message bodies and replaces historical error text with a generic failure summary. New notifications mask recognized credential patterns, remove HTTP links and limit the title and body to 256 and 3,000 characters. Only device ID, action class and expiration are eligible metadata. Free text can still contain sensitive information. Use trusted destinations and avoid sensitive names and summaries.

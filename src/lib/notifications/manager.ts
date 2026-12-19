@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { createHash, randomUUID } from "node:crypto";
+import { maskSecrets } from "@/lib/llm/prompt-firewall";
 import { vault } from "@/lib/security/vault";
 import { stateStore } from "@/lib/state/store";
 import type {
@@ -214,6 +215,41 @@ export function redactNotificationChannel(channel: NotificationChannel): Redacte
   };
 }
 
+function publicText(value: unknown, limit: number) {
+  if (typeof value !== "string") return "";
+  return maskSecrets(value).replace(/\bhttps?:\/\/[^\s]+/gi, "[link removed]").slice(0, limit);
+}
+
+function deliveryMetadata(input: unknown) {
+  const data = asRecord(input);
+  return {
+    ...(typeof data.deviceId === "string" ? { deviceId: publicText(data.deviceId, 256) } : {}),
+    ...(typeof data.actionClass === "string" && /^[A-D]$/.test(data.actionClass) ? { actionClass: data.actionClass } : {}),
+    ...(typeof data.expiresAt === "string" && z.string().datetime().safeParse(data.expiresAt).success
+      ? { expiresAt: data.expiresAt } : {}),
+  };
+}
+
+function safeEvent(input: NotificationEventInput): NotificationEventInput {
+  return {
+    kind: input.kind, eventRef: publicText(input.eventRef, 256), dedupeKey: input.dedupeKey,
+    title: publicText(input.title, 256), body: publicText(input.body, 3000),
+    severity: input.severity, metadata: deliveryMetadata(input.metadata),
+  };
+}
+
+export function redactDelivery(row: NotificationDelivery): NotificationDelivery {
+  return {
+    ...row, summary: publicText(row.summary, 256),
+    eventRef: publicText(row.eventRef, 256),
+    lastError: row.lastError ? "Delivery failed. Check destination and vault access." : undefined,
+    payloadJson: {
+      title: publicText(row.payloadJson?.title, 256),
+      metadata: deliveryMetadata(row.payloadJson?.metadata),
+    },
+  };
+}
+
 function pendingDelivery(id: string, channelId: string, event: NotificationEventInput, createdAt: string): NotificationDelivery {
   return {
     id,
@@ -234,7 +270,8 @@ function pendingDelivery(id: string, channelId: string, event: NotificationEvent
   };
 }
 
-export async function enqueueNotificationEvent(event: NotificationEventInput): Promise<number> {
+export async function enqueueNotificationEvent(input: NotificationEventInput): Promise<number> {
+  const event = safeEvent(input);
   const channels = stateStore.getNotificationChannels().filter((channel) => channelMatchesEvent(channel, event));
   let enqueued = 0;
 
@@ -274,7 +311,7 @@ export async function processNotificationJobs(limit = 25, mayClaim = () => true)
     if (!stateStore.ownsDurableJob(job)) continue;
     const deliveryId = typeof job.payload.deliveryId === "string" ? job.payload.deliveryId : "";
     const channelId = typeof job.payload.channelId === "string" ? job.payload.channelId : "";
-    const event = asRecord(job.payload.event) as unknown as NotificationEventInput;
+    const event = safeEvent(asRecord(job.payload.event) as unknown as NotificationEventInput);
 
     let delivery = deliveryId ? stateStore.getNotificationDeliveryById(deliveryId) : null;
     const channel = channelId ? stateStore.getNotificationChannelById(channelId) : null;

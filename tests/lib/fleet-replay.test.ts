@@ -146,6 +146,25 @@ it("keeps evidence and one alert per outage through repeated observations and a 
     expect((await processNotificationJobs()).failed).toBe(1);
     expect(readSecret).toHaveBeenCalledOnce();
     expect(send).toHaveBeenCalledTimes(alerts + 3);
+    stateStore.upsertNotificationChannel(channel);
+    const sensitive = {
+      ...event, title: "Fixture password=sentinel", body: "See https://fixture.invalid/sentinel token=sentinel",
+      metadata: { deviceId: "device", actionClass: "C", extra: "sentinel", headers: { cookie: "sentinel" } },
+      dedupeKey: "privacy",
+    };
+    expect(await enqueueNotificationEvent(sensitive)).toBe(1);
+    const job = audit.prepare("SELECT payload FROM durable_jobs WHERE idempotencyKey LIKE '%:privacy'").get();
+    expect(JSON.stringify(job)).not.toContain("sentinel");
+    expect((await processNotificationJobs()).delivered).toBe(1);
+    const payload = JSON.parse(String(send.mock.calls.at(-1)![1].body));
+    expect(payload.metadata).toEqual({ deviceId: "device", actionClass: "C" });
+    expect(JSON.stringify(payload)).not.toContain("sentinel");
+    const saved = stateStore.getNotificationDeliveries(2000).find(row => row.summary.startsWith("Fixture password"))!;
+    expect(saved).toBeDefined();
+    expect(JSON.stringify(saved)).not.toContain("sentinel");
+    const legacy = redactDelivery({ ...saved, lastError: "sentinel", payloadJson: sensitive });
+    expect(JSON.stringify(legacy)).not.toContain("sentinel");
+    expect(legacy.payloadJson).not.toHaveProperty("body");
     timings.sort((a, b) => a - b);
     console.info("Fleet routing and persistence", {
       size, rounds, alerts, p95Ms: timings[Math.ceil(rounds * 0.95) - 1].toFixed(1),
@@ -194,7 +213,7 @@ it("requires HTTPS and rejects URL credentials before sending notifications", ()
   }
 });
 
-import { channelOptions, redactNotificationChannel } from "@/lib/notifications/manager";
+import { channelOptions, redactDelivery, redactNotificationChannel } from "@/lib/notifications/manager";
 
 it("limits notification settings by channel before vault access", () => {
   expect(channelOptions("telegram", { messageThreadId: "42", disableNotification: true })).toBeTruthy();

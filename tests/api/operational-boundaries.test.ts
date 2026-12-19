@@ -124,3 +124,17 @@ it("reports only observed provider states and keeps monitoring ready during an o
   llmHealthController.reportSuccess(name);
   expect(llmHealthController.summary().counts).toMatchObject({ AVAILABLE: 1, UNAVAILABLE: 0 });
 });
+
+it("separates notification destination administration from delivery audit access", () => {
+  for (const method of ["GET", "HEAD", "POST", "PATCH", "DELETE"]) {
+    for (const path of ["/api/notifications/channels", "/api/notifications/channels/fixture"]) {
+      expect(permissionForApiRoute(path, method)).toBe("admin");
+    }
+  }
+  const access = permissionForApiRoute("/api/notifications/deliveries", "GET");
+  expect(access).toBe("audit");
+  if (access === "public") throw Error("Unexpected public access");
+  expect(roleHasPermission("Auditor", access)).toBe(true);
+  expect(roleHasPermission("Operator", access)).toBe(false);
+  expect(roleHasPermission("ReadOnly", access)).toBe(false);
+});
