@@ -1,5 +1,17 @@
 # Stewardess implementation status
 
+## Initial release scope · December 18, 2026
+
+The [pinned review deployment](../../compose.review.yml) targets Linux AMD64. The [latest application build](https://github.com/Djclark079/stewardess/actions/runs/50450763059) passed signature, inventory and build verification. Subsequent changes cover verification tooling, tests and documentation. See [original issues A–H](#original-problem-reports) for the current results.
+
+| Priority | Review evidence | Limits for this release |
+| --- | --- | --- |
+| P0 | Bootstrap, authorization, backup and recovery tests use disposable data. The [package summary](../operator-guide.md#package-review) reports fix states separately from match counts. | Production package review, evidence handling review and representative recovery remain open. No persistent backup destination is configured for the test project. |
+| P1 | [Abrupt container exit](https://github.com/Djclark079/stewardess/actions/runs/50454346796) led to replacement leadership 1.386 seconds after lease expiry in one run. Browser tests cover retries with the same delivery ID. | The lease itself lasts at least 90 seconds. Interrupted external changes can still require manual review. |
+| P2 | [Linux checks](https://github.com/Djclark079/stewardess/actions/runs/50454549874) cover proxy streaming, simulated viewer reconnect, worker startup, encrypted recovery, upgrade and rollback. | The project is isolated. These results do not certify a production reverse proxy or live remote desktop. |
+| P3 | The weekly replay and mixed outage tests below measure routing, persistence and notification behavior. | Physical device certification is deferred. No claims about live network coverage or real incident accuracy. |
+| P4 | Only a global Owner can annotate IPv6 and overlay addresses. Tests check that changes write completed audit records without scheduling work. Delegated roles can read inventory and summaries only. | Active IPv6 and overlay management, delegated administration and independent tenant hosting are deferred. Custom JavaScript is limited to isolated scoring. |
+
 ## December 18, 2026 · Initial release boundaries and recovery checks
 
 Delegated access stays read-only for this release. Both site roles were denied grant management, address administration and revocation replay even when the request included an Owner cookie. The [offline recovery review](../operator-guide.md#restored-site-access) now counts recovered access and unfinished work across both databases. The broader check runs separately from the image.
@@ -172,21 +184,25 @@ The six initial audit documents describe the upstream baseline. This page tracks
 | Issue | Implemented | Remaining evidence or limitations |
 | --- | --- | --- |
 | A · Docker heap | Build-only `BUILD_HEAP_MB` defaults to 4096. The two pinned Fontsource packages supply Roboto and IBM Plex Mono locally so compilation no longer needs Google Fonts. Docker installs its own Linux dependencies. | The heap limit excludes native and other process memory. No minimum host size or peak memory guarantee. |
-| B/C · Provider configuration | Optional keys on compatible local providers, separate draft model lookup, endpoint-specific secret references with legacy fallback, disconnect guard, serialized saves and attempted key rollback on state failure. | Single-process coordination. A crash between vault and SQLite writes still needs reconciliation. Real gateway acceptance pending. |
-| D · Unsupported parameters | SQLite-backed API style and temperature controls for compatible providers. Custom auto mode omits temperature even for unknown aliases. | No complete reasoning-model capability registry. Validate each gateway's streaming and tools. |
-| E · HTTP chat | Secure random fallback for browsers missing randomUUID, insecure-context warning, draft retention on failed submission. Chat history waits for authentication and offers retry on failure. The chat context resets when the signed-in identity changes. | Verify in real browsers through an HTTPS proxy and test interrupted streams. HTTP still lacks transport confidentiality. |
-| F · Docker discovery | Runtime discovery defaults off. Manual requests are gated and new scanner scheduling is suppressed when disabled. | Bridge reachability remains unresolved. No per-network authorization, preview, cancellation guarantee or routed-network validation. No live discovery performed. |
-| G · Vault recreation | New Linux vaults rely on a persistent independent wrapping key. Missing data and wrong keys fail closed. Added [offline recovery and rotation](../operator-guide.md#offline-backup-and-restore) and removed automatic database replacement on corruption. | Preserve original identities for legacy vaults. No automatic legacy migration or scheduled backup service. |
-| H · Diagnostics | Public passive health and protected readiness with a request ID, SQLite, vault, queue and last activity indicators. | A successful check does not prove worker freshness or provider availability. Full correlation and configurable log controls remain open. |
+| B/C · Provider configuration | Compatible providers support optional keys, draft model lookup, endpoint-specific secret references and serialized saves. | A crash between vault and SQLite writes can require reconciliation. Live gateway acceptance remains open. |
+| D · Unsupported parameters | [Provider profiles](../operator-guide.md#openai-compatible-provider-profiles) specify API style, temperature, reasoning effort, token field and supported features. | Test the selected profile against the intended gateway. |
+| E · HTTP chat | Chromium checks cover HTTP and proxied HTTPS, draft retention, interrupted streams and retry identity. | HTTP lacks transport confidentiality. Unconfirmed retry identity is held in memory and lost on reload. |
+| F · Docker discovery | Discovery defaults off. SQLite stores scope and interface rules. The runtime API previews attached private IPv4 coverage. | A preview cannot establish bridge reachability. Physical and routed validation remain open. |
+| G · Vault recreation | Persistent wrapping keys, locked startup, encrypted scheduled backup and operator recovery have disposable test coverage. | Preserve matching keys and state. Review the [recovery procedure](../operator-guide.md#offline-backup-and-restore) before migration. Persistent backups remain disabled in the isolated project. |
+| H · Diagnostics | Protected readiness reports a request ID, database and vault status, worker leadership, queue conditions, activity, provider summary and backup verification. Worker log level is configurable. | Readiness does not contact providers or validate external device reachability. End-to-end correlation across every job is incomplete. |
 
-## Security and reliability
+## Historical validation notes
+
+The sections below describe earlier revisions. Use the release scope and issue table above for current results.
+
+### Security and reliability
 
 - First Owner enrollment needs local proof. Anonymous protected routes are closed. Token URLs were removed from state streaming. Credential and remote terminal routes require elevated roles. Use device settings for secrets. The chat credential tool only exposes metadata.
 - Approval changes include a pending-state transaction, authenticated attribution, scope checks for device and operation, and a policy recheck. Reissue older manual requests that lack scope evidence. External side effects still need crash reconciliation and a full review across all execution paths.
 - SSH command paths now require trusted host keys. Stored browser credentials require a trusted target. Review evidence exports, model inputs, alternate transports and device trust provisioning before adding real credentials.
 - Dependency work updated Next.js, Vitest, the lockfile and Node types for Node 22. The original ESLint Next preset and React Hooks plugin remain after a trial upgrade reported 69 additional errors. Rules were not disabled. Revisit the preset upgrade separately.
 
-## Validation
+### Validation
 
 - Node 22.24 in an isolated Mac checkout with local native SQLite binding. TypeScript, ESLint and 120 tests across 40 files passed. The npm audit snapshot reported zero known vulnerabilities including development dependencies. No OS image scan or independent security review was performed.
 - Synthetic fixtures exercise enrollment, policy, provider requests, browser ID fallback, disabled discovery, readiness and redaction. Offline tests cover database and evidence restoration, key rotation, wrong keys, existing destinations and damaged ciphertext.
