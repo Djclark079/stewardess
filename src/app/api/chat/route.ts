@@ -1,3 +1,4 @@
+import { autoContinueIfTruncated, CHAT_MAX_STEPS } from "@/lib/chat/continuation";
 import { maskSecrets, redactPreview } from "@/lib/llm/prompt-firewall";
 import { randomUUID } from "node:crypto";
 import { generateObject, generateText, stepCountIs, streamText } from "ai";
@@ -55,9 +56,6 @@ import { generateAndStoreDeviceWidget } from "@/lib/widgets/generator";
 
 const CHAT_MAX_OUTPUT_TOKENS = 8_000;
 const ONBOARDING_MAX_OUTPUT_TOKENS = 12_000;
-const CHAT_MAX_STEPS = 16;
-const CHAT_MAX_AUTO_CONTINUATIONS = 3;
-const CHAT_AUTO_CONTINUE_FINISH_REASONS = new Set(["length", "tool-calls", "max-steps"]);
 const BROWSER_PREVIEW_MAX_CHARS = 16_000;
 const REMOTE_DESKTOP_PREVIEW_MAX_CHARS = 16_000;
 const CHAT_MAX_ACTIVE_TOOLS = 12;
@@ -775,18 +773,6 @@ function summarizeRemoteDesktopOutputPreview(output: Record<string, unknown>, sc
   return previewValue(minimal, 8_000);
 }
 
-function normalizeFinishReason(value: unknown): string | undefined {
-  if (typeof value === "string" && value.trim().length > 0) {
-    return value.trim().toLowerCase();
-  }
-  return undefined;
-}
-
-function shouldAutoContinueForFinishReason(value: unknown): boolean {
-  const reason = normalizeFinishReason(value);
-  return reason ? CHAT_AUTO_CONTINUE_FINISH_REASONS.has(reason) : false;
-}
-
 function summarizeToolExecution(output: unknown, toolName?: string, scope?: ArtifactScope): {
   status: ChatToolEvent["status"];
   summary: string;
@@ -1349,55 +1335,6 @@ function persistDirectAssistantResponse(args: {
     createdAt: new Date().toISOString(),
     ...(args.metadata ? { metadata: args.metadata } : {}),
   });
-}
-
-async function autoContinueIfTruncated(args: {
-  model: Awaited<ReturnType<typeof buildLanguageModel>>;
-  systemPrompt: string;
-  messages: Array<{ role: "user" | "assistant"; content: string }>;
-  tools: Awaited<ReturnType<typeof buildAdapterSkillTools>>;
-  maxOutputTokens: number;
-  initialText: string;
-  initialFinishReason: unknown;
-  abortSignal?: AbortSignal;
-}): Promise<{ text: string; truncated: boolean }> {
-  let text = args.initialText;
-  let finishReason = args.initialFinishReason;
-  const repairToolCall = createToolCallRepair({ model: args.model });
-
-  for (let i = 0; i < CHAT_MAX_AUTO_CONTINUATIONS; i++) {
-    if (!shouldAutoContinueForFinishReason(finishReason)) {
-      return { text, truncated: false };
-    }
-
-    const continuation = await generateText({
-      model: args.model,
-      system: args.systemPrompt,
-      messages: [
-        ...args.messages,
-        { role: "assistant", content: text },
-        {
-          role: "user",
-          content: "Continue exactly where you left off. Do not repeat prior content. Return only the continuation.",
-        },
-      ],
-      tools: args.tools,
-      stopWhen: stepCountIs(CHAT_MAX_STEPS),
-      temperature: 0.2,
-      maxOutputTokens: args.maxOutputTokens,
-      abortSignal: args.abortSignal,
-      experimental_repairToolCall: repairToolCall,
-    });
-
-    const chunk = continuation.text.trim();
-    if (chunk.length === 0) {
-      return { text, truncated: true };
-    }
-    text += `\n${chunk}`;
-    finishReason = await Promise.resolve((continuation as { finishReason?: unknown }).finishReason);
-  }
-
-  return { text, truncated: shouldAutoContinueForFinishReason(finishReason) };
 }
 
 export async function POST(request: NextRequest) {
@@ -2044,6 +1981,7 @@ export async function POST(request: NextRequest) {
             messages,
             tools,
             maxOutputTokens,
+            response: event.response,
             initialText: finalText,
             initialFinishReason: event.finishReason,
             abortSignal: streamAbortController.signal,
@@ -2191,6 +2129,7 @@ export async function POST(request: NextRequest) {
       messages,
       tools,
       maxOutputTokens,
+      response: result.response,
       initialText: result.text,
       initialFinishReason: nonStreamFinishReason,
       abortSignal: request.signal,
