@@ -336,15 +336,31 @@ async function smoke() {
       await page.getByRole("dialog").waitFor({ state: "hidden" });
       const row = page.locator("li").filter({ hasText: "legacy-fixture" });
       await row.getByText(/approval deadline/).waitFor();
-      await row.getByRole("button", { name: "Edit", exact: true }).click();
-      await page.locator("#cred-transport").selectOption("disabled");
-      await page.getByRole("button", { name: "Save Changes", exact: true }).click();
-      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      await row.getByRole("button", { name: "Revoke approval" }).click();
+      await row.getByText("Transport disabled").waitFor();
       const legacy = await page.evaluate(async () => (await (await fetch("/api/devices/fixture-ssh/credentials")).json()).credentials.find(c => c.protocol === "telnet"));
       assert.equal(legacy.scopeJson.transportMode, "disabled");
       assert.equal(legacy.scopeJson.legacyUntil, undefined);
       console.log("Passed legacy warning, approval and revocation without device traffic");
     }
+
+    await page.goto(base + "/gateway");
+    await page.locator("#discord-channel").fill("123456789012345678");
+    const bot = crypto.randomUUID();
+    await page.locator("#discord-token").fill(bot);
+    const saved = page.waitForResponse(r => r.url() === base + "/api/gateway/bindings" && r.request().method() === "POST");
+    await page.getByRole("button", { name: "Save Discord destination" }).click();
+    const created = await saved;
+    assert.equal(created.status(), 201);
+    const result = await created.json();
+    assert.equal(result.binding.kind, "discord");
+    assert.equal(JSON.stringify(result).includes(bot), false);
+    await page.getByText("Discord · outbound", { exact: true }).waitFor();
+    assert.equal(await page.locator("#discord-token").inputValue(), "");
+    await page.getByRole("button", { name: "Disable", exact: true }).click();
+    await page.getByRole("button", { name: "Enable", exact: true }).waitFor();
+    assert.equal(await page.evaluate(async id => (await fetch("/api/gateway/bindings/" + id, { method: "DELETE" })).status, result.binding.id), 200);
+    console.log("Passed isolated Discord setup, secret masking, disable and removal");
 
     const token = crypto.randomUUID();
     await page.goto(base + "/settings");

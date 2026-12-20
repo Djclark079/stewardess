@@ -1,5 +1,6 @@
 export const runtime = "nodejs";
 
+import { discordTarget, discordToken } from "@/lib/gateway/discord";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
@@ -12,7 +13,8 @@ import { vault } from "@/lib/security/vault";
 import { stateStore } from "@/lib/state/store";
 
 const BindingCreateSchema = z.object({
-  name: z.string().min(2),
+  kind: z.enum(["telegram", "discord"]).default("telegram"),
+  name: z.string().min(2).max(120),
   enabled: z.boolean().optional().default(true),
   target: z.string().optional().default(""),
   botToken: z.string().optional(),
@@ -25,7 +27,7 @@ const BindingCreateSchema = z.object({
 function redactBinding(binding: GatewayBindingRecord) {
   const configJson = {
     ...binding.configJson,
-    transportMode: binding.configJson.transportMode === "webhook"
+    transportMode: binding.kind === "discord" ? "outbound" : binding.configJson.transportMode === "webhook"
       ? "webhook"
       : binding.configJson.webhookUrl
         ? "webhook"
@@ -69,6 +71,11 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
 
+  const discord = parsed.data.kind === "discord";
+  if (discord && (!discordTarget(parsed.data.target) || !discordToken(parsed.data.botToken)
+    || parsed.data.webhookSecret || parsed.data.webhookUrl || parsed.data.transportMode || parsed.data.defaultThreadTitle)) {
+    return NextResponse.json({ error: "Discord requires a channel ID and bot token only." }, { status: 400 });
+  }
   const transportMode = parsed.data.transportMode ?? (parsed.data.webhookUrl ? "webhook" : "polling");
   if (transportMode === "webhook" && !parsed.data.webhookUrl) {
     return NextResponse.json({ error: "Webhook mode requires a webhook URL" }, { status: 400 });
@@ -76,7 +83,7 @@ export async function POST(request: NextRequest) {
 
   const now = new Date().toISOString();
   const id = randomUUID();
-  const vaultSecretRef = parsed.data.botToken ? `gateway.telegram.${id}.token` : undefined;
+  const vaultSecretRef = parsed.data.botToken ? `gateway.${parsed.data.kind}.${id}.token` : undefined;
 
   if (parsed.data.botToken && vaultSecretRef) {
     await vault.setSecret(vaultSecretRef, parsed.data.botToken);
@@ -84,14 +91,14 @@ export async function POST(request: NextRequest) {
 
   const binding: GatewayBindingRecord = {
     id,
-    kind: "telegram",
+    kind: parsed.data.kind,
     name: parsed.data.name,
     enabled: parsed.data.enabled,
     target: parsed.data.target,
     vaultSecretRef,
     webhookSecret: parsed.data.webhookSecret,
     defaultThreadTitle: parsed.data.defaultThreadTitle,
-    configJson: {
+    configJson: discord ? { transportMode: "outbound" } : {
       transportMode,
       webhookUrl: parsed.data.webhookUrl,
       pollingUpdateOffset: 0,
@@ -100,11 +107,17 @@ export async function POST(request: NextRequest) {
     updatedAt: now,
   };
 
-  autonomyStore.upsertGatewayBinding(binding);
+  try {
+    if (!isAuthorized(request)) throw Error();
+    autonomyStore.upsertGatewayBinding(binding);
+  } catch {
+    if (vaultSecretRef) await vault.deleteSecret(vaultSecretRef).catch(() => undefined);
+    return NextResponse.json({ error: "Could not save gateway binding." }, { status: 409 });
+  }
 
   let webhookSyncError: string | undefined;
   try {
-    await syncTelegramWebhook(binding.id);
+    if (!discord) await syncTelegramWebhook(binding.id);
   } catch (error) {
     webhookSyncError = error instanceof Error ? error.message : String(error);
   }

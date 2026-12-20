@@ -80,3 +80,20 @@ it("retains just the committed credential and attributes the change without secr
   expect(audit).toContain("user:operator");
   expect(audit).not.toMatch(/sentinel|hidden/);
 });
+
+it("saves only a vault reference for Discord and locks the destination", async () => {
+  const create = (target: string, secret?: string) => POST(request("POST", {
+    name: "Alert", kind: "discord", target, secret, eventKinds: ["incident.opened"],
+  }));
+  const token = "synthetic.discord.bot-secret";
+  expect((await create("123456789012345678")).status).toBe(400);
+  expect((await create("invalid", token)).status).toBe(400);
+  const res = await create("123456789012345678", token);
+  expect(res.status).toBe(201);
+  const { channel } = await res.json();
+  id = channel.id;
+  expect(current().kind).toBe("discord");
+  expect(keys.get(current().vaultSecretRef!)).toBe(token);
+  expect(JSON.stringify([channel, current()])).not.toContain(token);
+  expect((await update({ target: "223456789012345678" })).status).toBe(409);
+});

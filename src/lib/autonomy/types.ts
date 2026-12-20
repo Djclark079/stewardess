@@ -358,7 +358,7 @@ export interface InvestigationStepRecord {
   createdAt: string;
 }
 
-export type GatewayBindingKind = "telegram";
+export type GatewayBindingKind = "telegram" | "discord";
 
 export interface GatewayBindingRecord {
   id: string;

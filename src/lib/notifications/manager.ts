@@ -1,3 +1,4 @@
+import { sendDiscord } from "@/lib/gateway/discord";
 import { withJobTrace } from "@/lib/runtime/job-trace";
 import { z } from "zod";
 import { createHash, randomUUID } from "node:crypto";
@@ -98,6 +99,7 @@ const telegramOptions = z.object({
 }).strict();
 
 export function channelOptions(kind: NotificationChannel["kind"], config: unknown) {
+  if (kind === "discord") return z.strictObject({}).safeParse(config).data;
   return (kind === "webhook" ? webhookOptions : telegramOptions).safeParse(config).data;
 }
 
@@ -186,6 +188,10 @@ async function deliverWebhook(channel: NotificationChannel, event: NotificationE
 async function deliverNotification(channel: NotificationChannel, event: NotificationEventInput, dispatch: Dispatch): Promise<void> {
   if (!channelOptions(channel.kind, channel.configJson)) {
     throw new DeliveryFailure("Replace unsupported notification settings before delivery");
+  }
+  if (channel.kind === "discord") {
+    await sendDiscord(channel.target, channel.vaultSecretRef, notificationText(event), dispatch.check, dispatch.delivery.id);
+    return;
   }
   if (channel.kind === "telegram") {
     await deliverTelegram(channel, event, dispatch);

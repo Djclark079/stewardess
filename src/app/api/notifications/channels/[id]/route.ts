@@ -1,3 +1,4 @@
+import { discordTarget, discordToken } from "@/lib/gateway/discord";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { channelActor, denied, saveChannel } from "@/lib/notifications/channel-settings";
@@ -42,6 +43,10 @@ export async function PATCH(
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
   }
 
+  if (existing.kind === "discord" && (!discordTarget(payload.data.target ?? existing.target)
+    || (payload.data.secret !== undefined && !discordToken(payload.data.secret)))) {
+    return NextResponse.json({ error: "Invalid Discord destination or bot token." }, { status: 400 });
+  }
   if (existing.vaultSecretRef && payload.data.target !== undefined && payload.data.target !== existing.target) {
     return NextResponse.json({ error: "Create a new destination or clear the existing secret first." }, { status: 409 });
   }

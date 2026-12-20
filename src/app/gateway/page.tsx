@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Loader2, RefreshCw, Send, Sparkles } from "lucide-react";
 import { fetchClientJson } from "@/lib/autonomy/client";
+import { DiscordSettings } from "@/components/discord-settings";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 
 interface GatewayBinding {
+  kind: "telegram" | "discord";
   id: string;
   name: string;
   enabled: boolean;
@@ -49,6 +51,7 @@ function formatWhen(value?: string): string {
 }
 
 export default function GatewayPage() {
+  const [platform, setPlatform] = useState("discord");
   const [bindings, setBindings] = useState<GatewayBinding[]>([]);
   const [briefings, setBriefings] = useState<BriefingItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -171,7 +174,7 @@ export default function GatewayPage() {
           <div>
             <h1 className="steward-heading-font text-2xl font-semibold tracking-tight">Gateway</h1>
             <p className="text-sm text-muted-foreground">
-              Telegram-first operator presence for briefings, approvals, and mission visibility.
+              Send briefings and approval reminders to Discord or Telegram.
             </p>
           </div>
         </div>
@@ -190,9 +193,16 @@ export default function GatewayPage() {
       <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
         <Card>
           <CardHeader>
-            <CardTitle>Create Telegram Binding</CardTitle>
+            <CardTitle>Connect a destination</CardTitle>
+            <div className="flex gap-2">
+              {["discord", "telegram"].map(kind => <Button key={kind} aria-pressed={platform === kind}
+                variant={platform === kind ? "default" : "outline"} onClick={() => setPlatform(kind)}>
+                {kind === "discord" ? "Discord" : "Telegram"}
+              </Button>)}
+            </div>
           </CardHeader>
           <CardContent className="space-y-4">
+            {platform === "discord" ? <DiscordSettings reload={load} /> : <>
             <div className="grid gap-2">
               <Label htmlFor="gateway-name">Name</Label>
               <Input id="gateway-name" value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} />
@@ -246,6 +256,7 @@ export default function GatewayPage() {
               {working ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Sparkles className="mr-1.5 h-4 w-4" />}
               Create Binding
             </Button>
+            </>}
           </CardContent>
         </Card>
 
@@ -298,23 +309,32 @@ export default function GatewayPage() {
                   </Badge>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
-                  <Badge variant="outline">{binding.configJson.transportMode === "webhook" ? "Webhook" : "Polling"}</Badge>
+                  <Badge variant="outline">{binding.kind === "discord" ? "Discord · outbound" : binding.configJson.transportMode === "webhook" ? "Telegram · webhook" : "Telegram · polling"}</Badge>
                   <Badge variant="outline">{binding.hasSecret ? "Token stored" : "No token"}</Badge>
-                  <Badge variant="outline">{binding.webhookSecretConfigured ? "Webhook secret set" : "No webhook secret"}</Badge>
+                  {binding.kind !== "discord" && <Badge variant="outline">{binding.webhookSecretConfigured ? "Webhook secret set" : "No webhook secret"}</Badge>}
                 </div>
                 <div className="mt-4 space-y-1 text-xs text-muted-foreground">
-                  <p>Webhook URL: {binding.configJson.transportMode === "webhook" ? binding.configJson.webhookUrl || "Not configured" : "Not required in polling mode"}</p>
+                  {binding.kind !== "discord" && <><p>Webhook URL: {binding.configJson.transportMode === "webhook" ? binding.configJson.webhookUrl || "Not configured" : "Not required in polling mode"}</p>
                   <p>Polling sync: {formatWhen(binding.configJson.pollingLastSyncAt)}</p>
-                  <p>Last inbound: {formatWhen(binding.lastInboundAt)}</p>
+                  <p>Last inbound: {formatWhen(binding.lastInboundAt)}</p></>}
                   <p>Last outbound: {formatWhen(binding.lastOutboundAt)}</p>
                 </div>
-                <div className="mt-4 flex gap-2">
+                <div className="mt-4 flex flex-wrap gap-2">
                   <Button variant="outline" disabled={working} onClick={() => void toggleBinding(binding)}>
                     {binding.enabled ? "Disable" : "Enable"}
                   </Button>
-                  <Button disabled={working} onClick={() => void queueBriefing(binding.id)}>
+                  <Button disabled={working || !binding.enabled} onClick={() => void queueBriefing(binding.id)}>
                     Send Briefing
                   </Button>
+                  {binding.kind === "discord" && <Button variant="outline" disabled={working} onClick={async () => {
+                    if (!window.confirm("Delete this Discord binding and its saved token?")) return;
+                    setWorking(true);
+                    try {
+                      await fetchClientJson("/api/gateway/bindings/" + binding.id, { method: "DELETE" });
+                      await load();
+                    } catch { setError("Could not confirm deletion. Refresh and check the binding."); }
+                    finally { setWorking(false); }
+                  }}>Delete</Button>}
                 </div>
               </div>
             ))}

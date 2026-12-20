@@ -351,6 +351,17 @@ Protocol broker credential selection excludes invalid and pending records. A pro
 
 Each viewer bootstrap grants one WebSocket upgrade for up to 30 seconds within the active lease. The reverse proxy must preserve the exact query string and forward upgrades to the same Stewardess process. Disable query logging for both viewer paths. Reconnect requests a fresh bootstrap with the existing viewer grant. After its expiry request a new grant. The handshake check does not itself disconnect established sockets.
 
+### Discord bot delivery
+
+This feature requires a build containing the Discord changes. The pinned preview predates them.
+
+1. Create a dedicated bot in the [Discord Developer Portal](https://discord.com/developers/applications). Install it on your server. Limit it to View Channel and Send Messages in a private operations text channel. Leave privileged intents and administrator permissions off.
+2. Enable Discord Developer Mode and copy the channel ID. Sign in to Stewardess as an administrator over HTTPS, then open **Gateway → Discord**.
+3. Choose **Briefings and pending approval reminders** or **Incident and approval alerts**. Enter the numeric ID and bot token, then save. Repeat for both if needed. Each destination has an independent vault entry. Reports can contain operational details visible to everyone in that channel.
+4. Use **Send Briefing** on the saved binding to request an actual report. Alerts are event-driven. Delivery needs an active worker. Use **Jobs → Pending** for decisions. No inbound Discord commands, public listener or Telegram account are required.
+
+Disable a destination to suspend sends. Delete it and create another to replace a gateway token or change channels. Remove every copy and reset the token in Discord if compromised. Acknowledgement loss can still cause duplicate messages. Long messages are shortened and links and automatic mentions are suppressed.
+
 ### Notification destinations
 
 Configure the final HTTPS webhook URL directly. HTTP and redirects are disabled. Keep secrets out of URL parameters and configuration headers. Use the dedicated vault secret field. Create a separate channel for a new destination or clear the original secret before editing its target. Delivery errors record HTTP status or a generic transport failure. Inspect the receiver separately for further details.

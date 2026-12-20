@@ -171,6 +171,10 @@ Current `GET /api/settings/runtime` responses include a passive `discoveryPrevie
 
 Use a single credential header. Requests carrying both Authorization and X-Steward-Token cannot authenticate to protected routes, even with a session cookie. Both inventory views recheck grant validity and device membership in one SQLite snapshot after audit recording succeeds. A concurrent site reassignment therefore takes effect before a delayed response is populated. Delegates have no access to addresses, credentials, configuration changes or remote operations. Expanding these permissions requires independent isolation review.
 
+## Discord destinations
+
+POST to `/api/gateway/bindings` with `kind` set to `discord`, a name, a numeric channel ID string in `target` and the bot token in `botToken`. Discord bindings are outbound only. PATCH supports name and enabled changes. Recreate a binding to change its destination or credentials. For event alerts use `/api/notifications/channels` with the same kind and target, an `eventKinds` list and the token in `secret`. Leave `configJson` empty. Never place bot tokens in URLs or names.
+
 ## Notification channel settings
 
 For `/api/notifications/channels`, use a direct HTTPS webhook URL without credentials, query or fragment. Paths are stored in SQLite, so use a nonsecret endpoint. Responses show only its origin. Omit target on PATCH to preserve the path. Put credentials in `secret` for vault storage. Webhook `configJson` accepts only `secretHeaderName` (Authorization by default, X-API-Key or X-Auth-Token) and `secretHeaderPrefix` (Bearer followed by a space by default, Basic followed by a space or an empty string). Telegram accepts only a positive integer `messageThreadId` or its decimal string and boolean `disableNotification`.

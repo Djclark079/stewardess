@@ -203,7 +203,7 @@ function investigationStepFromRow(row: Record<string, unknown>): InvestigationSt
 function gatewayBindingFromRow(row: Record<string, unknown>): GatewayBindingRecord {
   return {
     id: String(row.id),
-    kind: "telegram",
+    kind: row.kind === "discord" ? "discord" : "telegram",
     name: String(row.name),
     enabled: parseBool(row.enabled),
     target: String(row.target ?? ""),
@@ -1040,7 +1040,7 @@ class AutonomyStore {
   upsertGatewayBinding(binding: GatewayBindingRecord): GatewayBindingRecord {
     return this.withDbRecovery("AutonomyStore.upsertGatewayBinding", (db) => {
       db.prepare(`
-        INSERT OR REPLACE INTO gateway_bindings (
+        INSERT INTO gateway_bindings (
           id, kind, name, enabled, target, vaultSecretRef, webhookSecret, defaultThreadTitle, configJson,
           lastInboundAt, lastOutboundAt, createdAt, updatedAt
         )
@@ -1048,6 +1048,12 @@ class AutonomyStore {
           @id, @kind, @name, @enabled, @target, @vaultSecretRef, @webhookSecret, @defaultThreadTitle, @configJson,
           @lastInboundAt, @lastOutboundAt, @createdAt, @updatedAt
         )
+        ON CONFLICT(id) DO UPDATE SET
+          name=excluded.name, enabled=excluded.enabled, target=excluded.target,
+          vaultSecretRef=excluded.vaultSecretRef, webhookSecret=excluded.webhookSecret,
+          defaultThreadTitle=excluded.defaultThreadTitle, configJson=excluded.configJson,
+          lastInboundAt=excluded.lastInboundAt, lastOutboundAt=excluded.lastOutboundAt,
+          updatedAt=excluded.updatedAt
       `).run({
         ...binding,
         enabled: binding.enabled ? 1 : 0,

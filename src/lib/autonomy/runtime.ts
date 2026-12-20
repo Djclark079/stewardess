@@ -1025,7 +1025,7 @@ async function runBriefingJob(payload: Record<string, unknown>): Promise<{ summa
       createdAt: requestedAt,
     });
 
-    if (shadowMode || !binding.target) {
+    if (shadowMode || !binding.enabled || !binding.target) {
       continue;
     }
 
@@ -1078,7 +1078,7 @@ async function runGatewayDeliveryJob(payload: Record<string, unknown>): Promise<
   }
 
   try {
-    await sendGatewayMessage(bindingId, text, { threadKey });
+    await sendGatewayMessage(bindingId, text, { threadKey, deliveryId });
     const deliveredAt = nowIso();
     if (briefingId) {
       autonomyStore.markBriefingDelivered(briefingId, deliveredAt);

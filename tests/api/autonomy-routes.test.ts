@@ -204,6 +204,22 @@ describe("autonomy routes", () => {
     );
   });
 
+  it("creates outbound Discord bindings without exposing tokens or setting Telegram webhooks", async () => {
+    const botToken = "synthetic.discord.bot-secret";
+    const create = (target: string) => createBinding(new Request("http://localhost/api/gateway/bindings", {
+      method: "POST", body: JSON.stringify({ kind: "discord", name: "Ops", target, botToken }),
+    }) as never);
+    expect((await create("https://fixture.invalid")).status).toBe(400);
+    expect(mocks.setSecret).not.toHaveBeenCalled();
+    const res = await create("123456789012345678");
+    expect(res.status).toBe(201);
+    const data = await res.json();
+    expect(data.binding).toMatchObject({ kind: "discord", configJson: { transportMode: "outbound" }, hasSecret: true });
+    expect(mocks.setSecret).toHaveBeenCalledWith(expect.stringMatching(/^gateway[.]discord[.]/), botToken);
+    expect(mocks.syncTelegramWebhook).not.toHaveBeenCalled();
+    expect(JSON.stringify([data, mocks.addAction.mock.calls, mocks.upsertGatewayBinding.mock.calls])).not.toContain(botToken);
+  });
+
   it("creates gateway bindings and stores the Telegram token", async () => {
     const response = await createBinding(
       new Request("http://localhost/api/gateway/bindings", {
