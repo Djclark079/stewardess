@@ -22,7 +22,7 @@
 
 Stewardess is a self-hosted IT assistant for small networks. It keeps a local inventory of devices and dependencies, investigates incidents, and helps operators decide what to fix. Ask questions in chat, inspect the evidence, and review proposed changes before they run.
 
-> **Ubuntu 26.04 preview for Linux AMD64.** The [signed image built from `07a620e`](https://github.com/Djclark079/stewardess/actions/runs/50552829965) is for isolated evaluation. Compatibility tests use simulators. Physical device certification, production package review, sensitive evidence handling review, and recovery testing with representative data remain open. See [implementation status and test results](./docs/stewardess/IMPLEMENTATION_STATUS.md).
+> **Ubuntu 26.04 and Node.js 26 LTS preview for Linux AMD64.** The [signed image built from `c4468fc`](https://github.com/Djclark079/stewardess/actions/runs/50564625180) is for isolated evaluation. Compatibility tests use simulators. Physical device certification, production package review, sensitive evidence handling review, and recovery testing with representative data remain open. See [implementation status and test results](./docs/stewardess/IMPLEMENTATION_STATUS.md).
 
 ## Quickstart
 
@@ -117,7 +117,7 @@ The `steward_state` volume mounts at `/app/.steward` and contains the state and 
 
 For a Linux AMD64 source build with the desktop gateway, follow the [Ubuntu Compose instructions](./docs/operator-guide.md#docker-on-ubuntu-x86_64). The source stack and review stack both use port 3010 by default.
 
-For native development, use Node.js 26 LTS. The signed preview above still uses Node.js 22. On Linux, provision the wrapping key at `/run/secrets/steward_vault_key` for the service user. Install hooks may install network tools, Playwright, and remote desktop dependencies. The development startup script frees ports 3010 and 3011, so check for other services first.
+For native development, use Node.js 26 LTS. On Linux, provision the wrapping key at `/run/secrets/steward_vault_key` for the service user. Install hooks may install network tools, Playwright, and remote desktop dependencies. The development startup script frees ports 3010 and 3011, so check for other services first.
 
 ```sh
 npm install

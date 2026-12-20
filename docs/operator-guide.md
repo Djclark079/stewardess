@@ -113,7 +113,7 @@ Local state is stored under `.steward/`:
 
 ## Offline backup and restore
 
-Use the repository tool with Node 26 LTS from the matching source checkout (Node 22.24 for the signed `07a620e` preview) on a trusted host for initialized Linux mounted-key installations. Stop all writers first. The tool cannot detect other processes writing to the source. Mount the complete state directory read-only. Both databases, the matching vault files, and regular files including WAL and evidence must be present. Symlinks are rejected. Keep the wrapping key and an independent random backup key outside both trees. Restrict access to the parent directory and keys.
+Use the repository tool with Node 26 LTS from the matching source checkout on a trusted host for initialized Linux mounted-key installations. Stop all writers first. The tool cannot detect other processes writing to the source. Mount the complete state directory read-only. Both databases, the matching vault files, and regular files including WAL and evidence must be present. Symlinks are rejected. Keep the wrapping key and an independent random backup key outside both trees. Restrict access to the parent directory and keys.
 
 Example with the stopped volume mounted at `/mnt/state`, the original key at `/etc/steward/vault-key` and a private working directory outside the volume. Run with sufficient access to read both. Generate the backup key once and escrow it separately.
 
@@ -141,6 +141,10 @@ Exit 2 means unrevoked grants or pending revocation records remain. This include
 Exit 1 means the check could not verify the copy. Exit 0 covers only those two counts. Review global accounts, sessions, service tokens, device credentials and queued work separately. The script runs from the repository and requires no vault key.
 
 For a broader review, run `node scripts/check-restored-grants.mjs rehearsal/state --full` before starting the recovered copy. Both databases must come from the same stopped recovery copy. The report prints counts only. Exit 2 means at least one item needs review. A healthy restored installation with an enabled Owner normally returns 2. Preserve a verified Owner login.
+
+Use a real directory for the stopped copy. Both checks reject symbolic or hard links and special files in place of the databases they inspect or their SQLite journal, WAL and shared memory files. The full check runs SQLite integrity checks on both databases before printing any counts. Allow time for a full read of each database. Exit 1 requires investigation even if a previous backup passed verification.
+
+The full report counts files under `artifacts/` as `artifactFiles`, including browser observations and legacy screenshots. It checks file metadata without opening file contents or printing names. A missing or empty directory counts as zero. Links, special files or unreadable directories stop the review with exit 1. Keep the copy offline and investigate before proceeding.
 
 The full report also counts transcripts, unattributed chats, images without a deadline, expired or malformed deadlines, images needing ownership review and shared observations. Review these even if the recovered vault unlocks. A count indicates data to review, not necessarily a fault. Keep the recovery copy offline until you confirm access, retention, historical backup custody and interrupted work. Do not paste raw evidence into issues or logs. Expiry in the active database cannot erase older snapshots or embedded content.
 
@@ -227,7 +231,7 @@ Open the review card in device chat or go to Jobs > Pending. Check the target an
 
 ### Chat screenshot retention
 
-Runtime settings control how long new chat screenshots remain available. The default is 30 days. Set zero to stop saving new images. Changing this setting leaves existing deadlines unchanged. Images saved before the feature have no deadline and remain until their chat is deleted. Legacy filesystem artifacts require separate review.
+Runtime settings control how long new chat screenshots remain available. The default is 30 days. Set zero to stop saving new images. Changing this setting leaves existing deadlines unchanged. Images saved before the feature have no deadline and remain until their chat is deleted. Review legacy filesystem artifacts separately using the full recovery report on an isolated copy.
 
 Expired screenshots become inaccessible immediately. The coordinator and subsequent image saves remove expired rows in batches. Logical deletion does not erase database pages, WAL files or previous backups. Protect and retire those copies separately.
 
