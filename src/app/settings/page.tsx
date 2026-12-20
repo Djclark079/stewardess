@@ -1581,10 +1581,10 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
       setFeedback({
         type: "ok",
         message: result.started
-          ? "Scanner cycle started. Live updates are streaming."
+          ? `Scanner cycle queued. Request ${result.requestId}`
           : parts
             ? `Scanner cycle complete: ${parts}`
-            : "Scanner cycle trigger accepted.",
+            : "Scanner cycle already queued.",
       });
     } catch (err) {
       setFeedback({

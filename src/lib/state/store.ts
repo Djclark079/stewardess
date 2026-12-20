@@ -1,3 +1,4 @@
+import { tracePayload, tracedAction, traceOutcome } from "@/lib/runtime/job-trace";
 import { validScope } from "@/lib/discovery/authorization";
 import { auditContext, maskSecrets } from "@/lib/llm/prompt-firewall";
 import { randomUUID } from "node:crypto";
@@ -1936,7 +1937,7 @@ class StateStore {
   }
 
   async addAction(log: Omit<ActionLog, "id" | "at">): Promise<void> {
-    this.writeAction({ ...log, id: randomUUID(), at: new Date().toISOString() });
+    this.writeAction({ ...log, context: tracedAction(log.context), id: randomUUID(), at: new Date().toISOString() });
   }
 
   recordInventoryChange(actor: string, siteId: string, deviceId: string, addressId: string, remove: boolean) {
@@ -3251,7 +3252,7 @@ class StateStore {
       `).run({
         id: `job:${randomUUID()}`,
         kind,
-        payload: JSON.stringify(payload),
+        payload: JSON.stringify(tracePayload(payload)),
         idempotencyKey,
         runAfter: runAfter ?? now,
         createdAt: now,
@@ -3370,12 +3371,12 @@ class StateStore {
           idempotencyKey = CASE WHEN ? THEN NULL ELSE idempotencyKey END
       WHERE id = ? AND status = 'processing' AND attempts = ?
     `).run(new Date().toISOString(), options?.clearIdempotencyKey ? 1 : 0, claim.id, claim.attempts).changes === 1);
-    if (completed) this.maybePruneCompletedDurableJobs();
+    if (completed) { traceOutcome("completed", () => this.getRuntimeSettings().workerLogLevel); this.maybePruneCompletedDurableJobs(); }
     return completed;
   }
 
   failDurableJob(claim: { id: string; attempts: number }, errorMessage: string, retryAfterMs = 60_000): boolean {
-    return this.withAuditDbRecovery("StateStore.failDurableJob", (auditDb) => {
+    const retried = this.withAuditDbRecovery("StateStore.failDurableJob", (auditDb) => {
       const now = Date.now();
       return auditDb.prepare(`
         UPDATE durable_jobs
@@ -3389,6 +3390,8 @@ class StateStore {
         claim.attempts,
       ).changes === 1;
     });
+    if (retried) traceOutcome("retry", () => this.getRuntimeSettings().workerLogLevel);
+    return retried;
   }
 
   hasDurableJobsInFlight(kinds: string[]): boolean {

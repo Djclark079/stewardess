@@ -1,3 +1,4 @@
+import { withJobTrace } from "@/lib/runtime/job-trace";
 import { isLocalDevice } from "@/lib/state/site";
 import { WorkerDrain } from "@/lib/agent/drain";
 import { randomUUID } from "node:crypto";
@@ -2071,16 +2072,17 @@ const monitorJobKindForContract = (contract: ServiceContract): string => {
 const enqueueScannerJob = (
   trigger: "manual" | "interval",
   settings: RuntimeSettings,
-): void => {
-  if (!settings.discoveryEnabled) return;
+  requestId?: string,
+): boolean => {
+  if (!settings.discoveryEnabled) return false;
   const nowMs = Date.now();
   const bucket = trigger === "manual"
     ? schedulerSlotKey(MANUAL_SCANNER_DEDUPE_WINDOW_MS, nowMs)
     : schedulerSlotKey(settings.scannerIntervalMs, nowMs);
-  stateStore.enqueueDurableJob(
+  return stateStore.enqueueDurableJob(
     SCANNER_DISCOVERY_JOB_KIND,
     {
-      trigger,
+      trigger, requestId,
       requestedAt: new Date(nowMs).toISOString(),
     },
     `${SCANNER_DISCOVERY_JOB_KIND}:${trigger}:${bucket}`,
@@ -2498,23 +2500,25 @@ const processScannerJobs = async (limit = 1): Promise<void> => {
 
     for (const job of jobs) {
       if (!stateStore.ownsDurableJob(job)) continue;
-      try {
-        if (scannerJobProcessed) {
+      await withJobTrace(job, async () => {
+        try {
+          if (scannerJobProcessed) {
+            stateStore.completeDurableJob(job);
+            return;
+          }
+          scannerJobProcessed = true;
+          const trigger = job.payload.trigger === "manual" ? "manual" : "interval";
+          await runScannerCycle(trigger);
           stateStore.completeDurableJob(job);
-          continue;
+        } catch (error) {
+          const message = failureCategory(error);
+          stateStore.failDurableJob(
+            job,
+            message,
+            Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts)),
+          );
         }
-        scannerJobProcessed = true;
-        const trigger = job.payload.trigger === "manual" ? "manual" : "interval";
-        await runScannerCycle(trigger);
-        stateStore.completeDurableJob(job);
-      } catch (error) {
-        const message = failureCategory(error);
-        stateStore.failDurableJob(
-          job,
-          message,
-          Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts)),
-        );
-      }
+      });
     }
   } finally {
     scannerWorkerRunning = false;
@@ -2555,29 +2559,31 @@ const processDiscoveryEnrichmentJobs = async (limit = 4): Promise<void> => {
       if (!job) {
         break;
       }
-      try {
-        const phase = isDiscoveryEnrichmentPhase(job.payload.phase) ? job.payload.phase : "hostname";
-        const payload = {
-          phase,
-          deviceIds: Array.isArray(job.payload.deviceIds)
-            ? job.payload.deviceIds.filter((value): value is string => typeof value === "string")
-            : [],
-          scanMode: job.payload.scanMode === "deep" ? "deep" : "incremental",
-          requestedAt: typeof job.payload.requestedAt === "string" ? job.payload.requestedAt : new Date().toISOString(),
-          dueTargetCount: Number(job.payload.dueTargetCount ?? 0),
-          deferredTargetCount: Number(job.payload.deferredTargetCount ?? 0),
-          schedulerSource: job.payload.schedulerSource === "scanner-cycle" ? "scanner-cycle" : "control-plane",
-        } satisfies DiscoveryEnrichmentJobPayload;
-        await executeDiscoveryEnrichmentJob(payload, runtimeSettings);
-        stateStore.completeDurableJob(job);
-      } catch (error) {
-        const message = failureCategory(error);
-        stateStore.failDurableJob(
-          job,
-          message,
-          Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts)),
-        );
-      }
+      await withJobTrace(job, async () => {
+        try {
+          const phase = isDiscoveryEnrichmentPhase(job.payload.phase) ? job.payload.phase : "hostname";
+          const payload = {
+            phase,
+            deviceIds: Array.isArray(job.payload.deviceIds)
+              ? job.payload.deviceIds.filter((value): value is string => typeof value === "string")
+              : [],
+            scanMode: job.payload.scanMode === "deep" ? "deep" : "incremental",
+            requestedAt: typeof job.payload.requestedAt === "string" ? job.payload.requestedAt : new Date().toISOString(),
+            dueTargetCount: Number(job.payload.dueTargetCount ?? 0),
+            deferredTargetCount: Number(job.payload.deferredTargetCount ?? 0),
+            schedulerSource: job.payload.schedulerSource === "scanner-cycle" ? "scanner-cycle" : "control-plane",
+          } satisfies DiscoveryEnrichmentJobPayload;
+          await executeDiscoveryEnrichmentJob(payload, runtimeSettings);
+          stateStore.completeDurableJob(job);
+        } catch (error) {
+          const message = failureCategory(error);
+          stateStore.failDurableJob(
+            job,
+            message,
+            Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts)),
+          );
+        }
+      });
       processed += 1;
       if (processed < limit) {
         await yieldToEventLoop();
@@ -2601,30 +2607,32 @@ const processRuntimeJobs = async (limit = 4): Promise<void> => {
       const [job] = stateStore.claimDurableJobs(1, { kinds: Array.from(RUNTIME_JOB_KINDS) });
       if (!job) break;
       if (!stateStore.ownsDurableJob(job)) continue;
-      try {
-        if (job.kind === MONITOR_EXECUTE_JOB_KIND) {
-          await runMonitorJob(job.payload, runtimeSettings);
-        } else if (job.kind === AGENT_WAKE_JOB_KIND) {
-          if (agentWakeProcessed) {
-            stateStore.completeDurableJob(job);
-            continue;
+      await withJobTrace(job, async () => {
+        try {
+          if (job.kind === MONITOR_EXECUTE_JOB_KIND) {
+            await runMonitorJob(job.payload, runtimeSettings);
+          } else if (job.kind === AGENT_WAKE_JOB_KIND) {
+            if (agentWakeProcessed) {
+              stateStore.completeDurableJob(job);
+              return;
+            }
+            agentWakeProcessed = true;
+            await runAgentWakeJob(job.payload, runtimeSettings);
+          } else if (job.kind === AGENT_ASSURANCE_JOB_KIND) {
+            await runAgentAssuranceJob(job.payload, runtimeSettings);
+          } else if (job.kind === PLAYBOOK_EXECUTE_JOB_KIND) {
+            await executeQueuedPlaybookRun(job.payload, () => holdsLeadership() && stateStore.ownsDurableJob(job));
           }
-          agentWakeProcessed = true;
-          await runAgentWakeJob(job.payload, runtimeSettings);
-        } else if (job.kind === AGENT_ASSURANCE_JOB_KIND) {
-          await runAgentAssuranceJob(job.payload, runtimeSettings);
-        } else if (job.kind === PLAYBOOK_EXECUTE_JOB_KIND) {
-          await executeQueuedPlaybookRun(job.payload, () => holdsLeadership() && stateStore.ownsDurableJob(job));
+          stateStore.completeDurableJob(job);
+        } catch (error) {
+          const message = failureCategory(error);
+          stateStore.failDurableJob(
+            job,
+            message,
+            Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts)),
+          );
         }
-        stateStore.completeDurableJob(job);
-      } catch (error) {
-        const message = failureCategory(error);
-        stateStore.failDurableJob(
-          job,
-          message,
-          Math.min(15 * 60_000, 15_000 * Math.max(1, job.attempts)),
-        );
-      }
+      });
       if (index < limit - 1) {
         await yieldToEventLoop();
       }
@@ -3046,10 +3054,11 @@ export const runStewardCycle = async (
   trigger: "manual" | "interval" = "manual",
 ): Promise<StewardCycleSummary> => runScannerCycle(trigger);
 
-export const requestScannerCycle = (trigger: "manual" | "interval" = "manual"): void => {
+export const requestScannerCycle = (trigger: "manual" | "interval" = "manual", requestId?: string): boolean => {
   const settings = stateStore.getRuntimeSettings();
-  enqueueScannerJob(trigger, settings);
+  const queued = enqueueScannerJob(trigger, settings, requestId);
   launchBackgroundLane("scanner", () => processScannerJobs());
+  return queued;
 };
 
 export const requestRuntimeJobProcessing = (): void => {

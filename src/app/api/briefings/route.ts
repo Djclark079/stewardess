@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 export const runtime = "nodejs";
 
 import { NextResponse } from "next/server";
@@ -25,6 +26,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const requestId = randomUUID();
   if (!isAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -35,7 +37,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
 
-  enqueueBriefingCompilationJob({
+  const queued = enqueueBriefingCompilationJob({
+    requestId,
     missionId: parsed.data.missionId,
     subagentId: parsed.data.subagentId,
     bindingId: parsed.data.bindingId,
@@ -45,9 +48,9 @@ export async function POST(request: NextRequest) {
   await stateStore.addAction({
     actor: "user",
     kind: "gateway",
-    message: "Queued briefing compilation",
-    context: parsed.data,
+    message: queued ? "Queued briefing compilation" : "Briefing already queued",
+    context: { ...parsed.data, requestId, queued },
   });
 
-  return NextResponse.json({ queued: true }, { status: 202 });
+  return NextResponse.json({ queued, requestId }, { status: 202, headers: { "X-Request-Id": requestId } });
 }

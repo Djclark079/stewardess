@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 export const runtime = "nodejs";
 
 import { NextResponse } from "next/server";
@@ -11,6 +12,7 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const requestId = randomUUID();
   if (!isAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -21,15 +23,15 @@ export async function POST(
     return NextResponse.json({ error: "Mission not found" }, { status: 404 });
   }
 
-  enqueueMissionJob(id);
+  const queued = enqueueMissionJob(id, undefined, requestId);
   await stateStore.addAction({
     actor: "user",
     kind: "mission",
-    message: `Queued mission run for ${mission.title}`,
+    message: queued ? "Queued mission run" : "Mission already queued",
     context: {
-      missionId: mission.id,
+      missionId: mission.id, requestId, queued,
     },
   });
 
-  return NextResponse.json({ queued: true, missionId: id }, { status: 202 });
+  return NextResponse.json({ queued, requestId, missionId: id }, { status: 202, headers: { "X-Request-Id": requestId } });
 }

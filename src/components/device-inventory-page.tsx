@@ -410,7 +410,7 @@ export function DeviceInventoryPage({ scope }: { scope: DeviceInventoryScope }) 
           .join(", ");
         setRunFeedback(parts ? `Cycle complete: ${parts}` : "Cycle completed.");
       } else {
-        setRunFeedback(result.started ? "Cycle started. Live updates are streaming." : "Cycle trigger accepted.");
+        setRunFeedback(result.started ? `Cycle queued. Request ${result.requestId}` : "Cycle already queued.");
       }
     } catch (runError) {
       setRunFeedback(runError instanceof Error ? runError.message : "Run cycle failed.");

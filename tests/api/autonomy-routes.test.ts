@@ -177,7 +177,10 @@ describe("autonomy routes", () => {
     );
 
     expect(runResponse.status).toBe(202);
-    expect(mocks.enqueueMissionJob).toHaveBeenCalledWith("mission-1");
+    const requestId = runResponse.headers.get("X-Request-Id");
+    expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect((await runResponse.json()).requestId).toBe(requestId);
+    expect(mocks.enqueueMissionJob).toHaveBeenCalledWith("mission-1", undefined, requestId);
 
     const briefingResponse = await queueBriefing(
       new Request("http://localhost/api/briefings", {
@@ -190,8 +193,11 @@ describe("autonomy routes", () => {
     );
 
     expect(briefingResponse.status).toBe(202);
+    const briefingId = briefingResponse.headers.get("X-Request-Id");
+    expect(briefingId).not.toBe(requestId);
     expect(mocks.enqueueBriefingCompilationJob).toHaveBeenCalledWith(
       expect.objectContaining({
+        requestId: briefingId,
         missionId: "mission-1",
         reason: "manual",
       }),

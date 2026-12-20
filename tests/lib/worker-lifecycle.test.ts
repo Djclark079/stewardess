@@ -202,3 +202,29 @@ it("requires a fresh capture opt-in on upgrade while preserving historical setti
   stateStore.setRuntimeSettings(settings);
   expect(stateStore.getRuntimeSettings().enablePacketIntel).toBe(false);
 });
+
+it("propagates request IDs through child jobs and audit records without mixing concurrent claims", async () => {
+  const { withJobTrace, tracedAction, traceOutcome } = await import("@/lib/runtime/job-trace");
+  const log = vi.spyOn(console, "info").mockImplementation(() => {});
+  const refs = [crypto.randomUUID(), crypto.randomUUID()];
+  for (const requestId of refs) {
+    stateStore.enqueueDurableJob("parent", { requestId, other: "private" }, requestId);
+  }
+  const parents = stateStore.claimDurableJobs(2, { kinds: ["parent"] });
+  await Promise.all(parents.map(job => withJobTrace(job, async () => {
+    await Promise.resolve();
+    stateStore.enqueueDurableJob("child", {}, job.id);
+    await stateStore.addAction({ actor: "steward", kind: "discover", message: "trace fixture", context: {} });
+    traceOutcome("completed", () => "info");
+  })));
+  expect(tracedAction({})).toEqual({});
+  const children = stateStore.claimDurableJobs(2, { kinds: ["child"] });
+  expect(children.map(j => j.payload.requestId).sort()).toEqual([...refs].sort());
+  for (const parent of parents) {
+    const row = getAuditDb().prepare("SELECT context FROM audit_events WHERE message = ? AND json_extract(context, '$.jobId') = ?")
+      .get("trace fixture", parent.id) as { context: string };
+    expect(JSON.parse(row.context)).toMatchObject({ requestId: parent.payload.requestId, attempt: 1 });
+  }
+  expect(log.mock.calls).toHaveLength(2);
+  expect(JSON.stringify(log.mock.calls)).not.toContain("private");
+});
