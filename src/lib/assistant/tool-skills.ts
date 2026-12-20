@@ -1,5 +1,5 @@
 import type { ChatAccess } from "@/lib/state/types";
-import { applyPromptFirewall } from "@/lib/llm/prompt-firewall";
+import { applyPromptFirewall, modelToolOutput } from "@/lib/llm/prompt-firewall";
 import { randomUUID } from "node:crypto";
 import { dynamicTool, jsonSchema } from "ai";
 import { adapterRegistry } from "@/lib/adapters/registry";
@@ -7420,6 +7420,7 @@ export async function buildAdapterSkillTools(
     });
   }
 
+  for (const tool of Object.values(tools)) tool.toModelOutput = modelToolOutput;
   return tools;
 }
 

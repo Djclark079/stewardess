@@ -2,11 +2,12 @@ import { expect, it, vi } from "vitest";
 import { generateText, streamText, tool, type ModelMessage } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { z } from "zod";
+import { modelToolOutput } from "@/lib/llm/prompt-firewall";
 import { autoContinueIfTruncated } from "@/lib/chat/continuation";
 
 it.each([true, false])("replays the SDK tool transcript without repeating the lookup (stream=%s)", async stream => {
-  const lookup = vi.fn(async () => ({ value: "fixture-evidence-428" }));
-  const tools = { lookup: tool({ inputSchema: z.object({}), execute: lookup }) };
+  const lookup = vi.fn(async () => ({ value: "fixture-evidence-428", nested: { credentialValue: "private-marker", screenshotBase64: "private-marker" } }));
+  const tools = { lookup: tool({ inputSchema: z.object({}), execute: lookup, toModelOutput: modelToolOutput }) };
   const messages: ModelMessage[] = [{ role: "user", content: "Report" }];
   const call = { type: "tool-call", toolCallId: "fixture-call", toolName: "lookup", input: "{}" } as const;
   const usage = {
@@ -43,6 +44,7 @@ it.each([true, false])("replays the SDK tool transcript without repeating the lo
   expect(answer).toEqual({ text: "Done", truncated: false });
   expect(lookup).toHaveBeenCalledTimes(1);
   const prompt = model.doGenerateCalls[0].prompt;
+  expect(JSON.stringify(prompt)).not.toContain("private-marker");
   expect(prompt.map(message => message.role)).toEqual(["system", "user", "assistant", "tool", "user"]);
   expect(prompt[2].content).toMatchObject([{ type: "tool-call", toolCallId: call.toolCallId }]);
   expect(prompt[3].content).toMatchObject([{ type: "tool-result", toolCallId: call.toolCallId,

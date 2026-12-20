@@ -1,3 +1,4 @@
+import { containsChatCredential, credentialNotice, maskSecrets } from "@/lib/llm/prompt-firewall";
 import { autoContinueIfTruncated, CHAT_MAX_STEPS } from "@/lib/chat/continuation";
 import { clampText, extractWidgetMutation, isRecord, previewValue, summarizeToolExecution } from "@/lib/chat/tool-summary";
 import { randomUUID } from "node:crypto";
@@ -642,6 +643,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
   }
 
+  if (containsChatCredential(payload.data.input)) {
+    return NextResponse.json({ error: credentialNotice }, { status: 400 });
+  }
   const access = chatAccess(request);
   if (!access || access.principal !== artifactPrincipal(auth)) {
     return NextResponse.json({ error: "Authorization changed" }, { status: 403 });
@@ -699,7 +703,9 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const persistedHistory = sessionId ? stateStore.getChatMessages(sessionId) : [];
+    const persistedHistory = sessionId
+      ? stateStore.getChatMessages(sessionId).map(message => ({ ...message, content: maskSecrets(message.content) }))
+      : [];
     const historyExcludingCurrent = sessionId && !payload.data.suppressUserMessage
       ? persistedHistory.slice(0, -1)
       : persistedHistory;
@@ -1155,7 +1161,7 @@ export async function POST(request: NextRequest) {
             const current = currentToolEvent(chunk.id);
             const label = current?.label
               ?? (typeof chunk.title === "string" && chunk.title.trim().length > 0
-                ? chunk.title.trim()
+                ? previewValue(chunk.title, 200) ?? humanizeToolName(chunk.toolName)
                 : humanizeToolName(chunk.toolName));
             const event = upsertToolEvent(toolEvents, toolEventIndex, {
               id: chunk.id,
@@ -1171,30 +1177,16 @@ export async function POST(request: NextRequest) {
             return;
           }
 
-          if (chunk.type === "tool-input-delta") {
-            const current = currentToolEvent(chunk.id);
-            const inputPreview = clampText(`${current?.inputPreview ?? ""}${chunk.delta}`, 700);
-            const event = upsertToolEvent(toolEvents, toolEventIndex, {
-              id: chunk.id,
-              toolName: current?.toolName ?? "tool",
-              label: current?.label ?? "Tool",
-              kind: current?.kind ?? "tool",
-              status: current?.status ?? "running",
-              startedAt: current?.startedAt ?? new Date().toISOString(),
-              anchorOffset: current?.anchorOffset ?? assistantText.length,
-              inputPreview,
-              summary: current?.summary ?? "Preparing tool input...",
-            });
-            emitToolEvent(event);
-            return;
-          }
+          // Fragments have no reliable field boundaries. Keep the running event
+          // until the complete argument object can be redacted, even on cancellation.
+          if (chunk.type === "tool-input-delta") return;
 
           if (chunk.type === "tool-call") {
             const inputPreview = previewValue(chunk.input, 700);
             const current = currentToolEvent(chunk.toolCallId);
             const label = current?.label
               ?? (typeof chunk.title === "string" && chunk.title.trim().length > 0
-                ? chunk.title.trim()
+                ? previewValue(chunk.title, 200) ?? humanizeToolName(chunk.toolName)
                 : humanizeToolName(chunk.toolName));
             const event = upsertToolEvent(toolEvents, toolEventIndex, {
               id: chunk.toolCallId,
@@ -1226,7 +1218,7 @@ export async function POST(request: NextRequest) {
             const current = currentToolEvent(chunk.toolCallId);
             const label = current?.label
               ?? (typeof chunk.title === "string" && chunk.title.trim().length > 0
-                ? chunk.title.trim()
+                ? previewValue(chunk.title, 200) ?? humanizeToolName(chunk.toolName)
                 : humanizeToolName(chunk.toolName));
             const event = upsertToolEvent(toolEvents, toolEventIndex, {
               id: chunk.toolCallId,
@@ -1237,7 +1229,7 @@ export async function POST(request: NextRequest) {
               startedAt: current?.startedAt ?? new Date().toISOString(),
               finishedAt: new Date().toISOString(),
               anchorOffset: current?.anchorOffset ?? assistantText.length,
-              inputPreview: current?.inputPreview ?? inputPreview,
+              inputPreview: inputPreview ?? current?.inputPreview,
               summary: execution.summary,
               outputPreview: execution.outputPreview,
               error: execution.status === "failed" ? execution.summary : undefined,

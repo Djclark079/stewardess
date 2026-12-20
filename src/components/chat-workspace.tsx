@@ -1,5 +1,6 @@
 "use client";
 
+import { containsChatCredential, credentialNotice } from "@/lib/llm/prompt-firewall";
 import Image from "next/image";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
@@ -1821,9 +1822,10 @@ export function ChatWorkspace({
     sending,
   ]);
 
+  const containsCredential = useMemo(() => containsChatCredential(input), [input]);
   const handleSend = useCallback(async () => {
     const trimmed = input.trim();
-    if (!trimmed || submitting.current) return;
+    if (!trimmed || containsCredential || submitting.current) return;
     submitting.current = true;
     setDeliveryFailed(false);
     let delivered = false;
@@ -1836,7 +1838,7 @@ export function ChatWorkspace({
       submitting.current = false;
       setDeliveryFailed(!delivered);
     }
-  }, [input, sendMessage]);
+  }, [containsCredential, input, sendMessage]);
 
   useEffect(() => {
     if (!activeSessionId || !activeSession || !isOnboardingChatSession(activeSession)) return;
@@ -2360,7 +2362,8 @@ export function ChatWorkspace({
           {insecure && <p role="status" className="mb-2 text-xs text-amber-600">
             This connection is insecure. Use HTTPS or an SSH tunnel before sending private information.
           </p>}
-          {deliveryFailed && <p role="alert" className="mb-2 text-xs text-destructive">
+          {containsCredential && <p role="alert" className="mb-2 text-xs text-destructive">{credentialNotice}</p>}
+          {!containsCredential && deliveryFailed && <p role="alert" className="mb-2 text-xs text-destructive">
             Delivery could not be confirmed. Check the conversation before retrying.
           </p>}
           <div className="flex items-end gap-2">
@@ -2378,7 +2381,7 @@ export function ChatWorkspace({
               type="button"
               variant={sending ? "outline" : "default"}
               onClick={sending ? () => stopStreaming(activeSessionId) : () => void handleSend()}
-              disabled={!sending && (!input.trim() || enabledProviders.length === 0 || Boolean(chatBlockReason))}
+              disabled={!sending && (containsCredential || !input.trim() || enabledProviders.length === 0 || Boolean(chatBlockReason))}
               size="icon"
               className={cn("h-[44px] w-[44px] shrink-0", compact && "h-[40px] w-[40px]")}
               aria-label={sending ? "Interrupt response" : "Send message"}

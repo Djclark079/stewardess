@@ -185,7 +185,14 @@ async function smoke() {
     await page.getByText("Configuration saved.").waitFor();
     await page.goto(base + "/chat");
     assert.equal(await page.title(), "Stewardess");
-    await page.getByPlaceholder("Ask Stewardess anything about your environment...").fill("Please say hello");
+    const composer = page.getByPlaceholder("Ask Stewardess anything about your environment...");
+    await composer.fill("password=private-marker");
+    await page.getByText(/Remove credentials before sending/).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Send message" }).isDisabled(), true);
+    await composer.press("Enter");
+    assert.equal(await composer.inputValue(), "password=private-marker");
+    assert.equal(sawStream, false);
+    await composer.fill("Please say hello");
     await page.getByRole("button", { name: "Send message" }).click();
     await page.getByText("Synthetic reply confirmed", { exact: true }).first().waitFor();
     assert.ok(sawStream && !rejectedParameter);
@@ -193,7 +200,6 @@ async function smoke() {
     console.log("Passed enrollment, secure cookie policy, state stream and chat", secure ? "HTTPS" : "HTTP");
 
     // The old assistant response must not acknowledge a later failed turn.
-    const composer = page.getByPlaceholder("Ask Stewardess anything about your environment...");
     await composer.fill("Hold this synthetic reply");
     await page.getByRole("button", { name: "Send message" }).click();
     await page.getByText("Partial fixture", { exact: true }).first().waitFor();

@@ -47,3 +47,15 @@ it("bounds and redacts failure summaries and previews", () => {
   expect(result.summary.length).toBeLessThanOrEqual(1200);
   expect(JSON.stringify(result)).not.toContain("private-marker");
 });
+
+it.each([
+  ["steward_browser_browse", { ok: true, title: "token=private-marker", stepResults: [{ result: "password=private-marker" }] }],
+  ["steward_remote_desktop", { ok: true, stepResults: [{ text: "private_key=private-marker" }] }],
+  ["other", { summary: "credentialValue=private-marker", output: { signedUrl: "private-marker" } }],
+  ["other", "Authorization: Bearer private-marker"],
+] as const)("redacts successful %s evidence before event delivery", (name, output) => {
+  const result = summarizeToolExecution(output, name);
+  expect(result.status).toBe("completed");
+  expect(JSON.stringify(result)).not.toContain("private-marker");
+  expect(JSON.stringify(result)).toContain("[REDACTED]");
+});
