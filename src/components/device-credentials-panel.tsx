@@ -1,5 +1,6 @@
 "use client";
 
+import { useSshEnrollment } from "@/components/ssh-enrollment";
 import { useCallback, useEffect, useState } from "react";
 import { Loader2, RefreshCw } from "lucide-react";
 import { withClientApiToken } from "@/lib/auth/client-token";
@@ -75,9 +76,16 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
     void refresh();
   }, [refresh]);
 
+  const ssh = useSshEnrollment(credentialType, username, deviceId, editingCredentialId, () => {
+    setAddDialogOpen(false);
+    setPassword("");
+    void refresh();
+  });
+
   const openCreateDialog = () => {
     setEditingCredentialId(null);
     setCredentialType(CREDENTIAL_TYPE_OPTIONS[0]);
+    ssh.reset();
     setUsername("");
     setPassword("");
     setHttpAuthMode("basic");
@@ -90,6 +98,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
   const openEditDialog = (credential: AdoptionSnapshot["credentials"][number]) => {
     setEditingCredentialId(credential.id);
     setCredentialType(credential.protocol || CREDENTIAL_TYPE_OPTIONS[0]);
+    ssh.reset(credential.scopeJson);
     setUsername(credential.accountLabel ?? "");
     setPassword("");
     if (credential.protocol === "http-api") {
@@ -108,6 +117,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
   };
 
   const buildScopeJson = () => {
+    if (ssh.scope) return ssh.scope;
     if (credentialType !== "http-api") {
       return undefined;
     }
@@ -120,7 +130,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
   };
 
   const submitCredential = async () => {
-    if (!credentialType) return;
+    if (!credentialType || ssh.invalid) return;
     if (!editingCredentialId && !password.trim()) return;
     if (credentialType === "http-api" && httpAuthMode === "basic" && !username.trim()) return;
     setSaving(true);
@@ -133,7 +143,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               protocol: credentialType,
-              secret: password,
+              secret: password || undefined,
               accountLabel: username.trim() || undefined,
               scopeJson: buildScopeJson(),
             }),
@@ -259,7 +269,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
       </CardContent>
 
       <Dialog open={addDialogOpen} onOpenChange={setAddDialogOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editingCredentialId ? "Edit Credential" : "Add Credential"}</DialogTitle>
             <DialogDescription>
@@ -292,6 +302,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
               </>
             ) : null}
 
+            {ssh.fields}
             <Label htmlFor="cred-username">
               {credentialType === "http-api" && httpAuthMode !== "basic" ? "Account Label" : "Username"}
             </Label>
@@ -348,13 +359,14 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
             />
           </div>
 
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
             <Button variant="outline" onClick={() => setAddDialogOpen(false)} disabled={saving}>Cancel</Button>
             <Button
               onClick={() => void submitCredential()}
               disabled={
                 saving
-                || (!editingCredentialId && !password.trim())
+                || ssh.invalid || (!editingCredentialId && !password.trim())
                 || (credentialType === "http-api" && httpAuthMode === "basic" && !username.trim())
               }
             >

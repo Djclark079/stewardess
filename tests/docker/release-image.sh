@@ -6,6 +6,7 @@ docker run --rm --network none --read-only --tmpfs /home/nextjs:rw,nosuid,nodev,
 const fs = require("node:fs");
 const assert = require("node:assert/strict");
 assert.equal(process.arch, "x64");
+assert.equal(typeof require("ssh2").Client, "function");
 assert.equal(process.versions.node.split(".")[0], "26");
 assert.ok(process.release.lts);
 assert.match(fs.readFileSync("/etc/os-release", "utf8"), /^VERSION_CODENAME=resolute$/m);

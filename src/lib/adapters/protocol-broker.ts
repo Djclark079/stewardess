@@ -1,3 +1,4 @@
+import { matchesSshScope, runPinnedSsh, sshScope } from "@/lib/security/ssh";
 import { maskSecrets, redactPreview } from "@/lib/llm/prompt-firewall";
 import { isLocalDevice } from "@/lib/state/site";
 import net from "node:net";
@@ -112,17 +113,6 @@ function formatCommandOutput(result: { ok: boolean; stdout: string; stderr: stri
   });
 }
 
-interface TrustedSshHostKeyRecord {
-  host: string;
-  port: number;
-  keyId: string;
-  trustedAt: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function secretIsMissing(secret: string | undefined | null): secret is undefined | null {
   return secret === undefined || secret === null;
 }
@@ -181,45 +171,6 @@ function getCredentialForBroker(
     deviceId, protocols, adapterId, allowProvidedCredentials,
   );
   return { credential: candidates[0], availableStatuses };
-}
-
-function readTrustedSshHostKeys(device: Device): TrustedSshHostKeyRecord[] {
-  const raw = device.metadata.trustedSshHostKeys;
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-
-  return raw.flatMap((entry) => {
-    if (!isRecord(entry)) {
-      return [];
-    }
-    const host = typeof entry.host === "string" ? entry.host.trim().toLowerCase() : "";
-    const port = Number(entry.port);
-    const keyId = typeof entry.keyId === "string" ? entry.keyId.trim() : "";
-    const trustedAt = typeof entry.trustedAt === "string" && entry.trustedAt.trim().length > 0
-      ? entry.trustedAt
-      : new Date(0).toISOString();
-    if (!host || !Number.isInteger(port) || port <= 0 || !keyId) {
-      return [];
-    }
-    return [{ host, port, keyId, trustedAt }];
-  });
-}
-
-function findTrustedSshHostKey(device: Device, host: string, port: number): string | undefined {
-  const hostCandidates = new Set(
-    [
-      host,
-      device.ip,
-      device.hostname,
-      ...(device.secondaryIps ?? []),
-    ]
-      .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
-      .map((value) => value.trim().toLowerCase()),
-  );
-  return readTrustedSshHostKeys(device)
-    .find((entry) => entry.port === port && hostCandidates.has(entry.host))
-    ?.keyId;
 }
 
 function winrmFailureCacheKey(input: {
@@ -633,41 +584,12 @@ function shouldUseWindowsSshFallback(device: Device): boolean {
   return process.platform === "darwin" && deviceHasObservedSsh(device);
 }
 
-function selectCredentialForWindowsSshFallback(
-  deviceId: string,
-  allowProvidedCredentials: boolean | undefined,
-): {
-  credential?: DeviceCredential;
-  availableStatuses: string[];
-  sourceProtocol?: "ssh" | "winrm";
-} {
-  const sshSelection = getCredentialForBroker(deviceId, ["ssh"], allowProvidedCredentials, "ssh");
-  if (sshSelection.credential) {
-    return {
-      credential: sshSelection.credential,
-      availableStatuses: sshSelection.availableStatuses,
-      sourceProtocol: "ssh",
-    };
-  }
-
-  const winrmSelection = getCredentialForBroker(deviceId, ["winrm"], allowProvidedCredentials, "winrm");
-  if (winrmSelection.credential) {
-    return {
-      credential: winrmSelection.credential,
-      availableStatuses: [
-        ...sshSelection.availableStatuses,
-        ...winrmSelection.availableStatuses,
-      ],
-      sourceProtocol: "winrm",
-    };
-  }
-
-  return {
-    availableStatuses: [
-      ...sshSelection.availableStatuses,
-      ...winrmSelection.availableStatuses,
-    ],
-  };
+function sshEnrollmentRequired() {
+  return brokerResult({
+    status: "failed", phase: "not-started", proof: "none",
+    summary: "SSH host enrollment required",
+    output: "Verify the host fingerprint, site, device address and port in Credentials.",
+  });
 }
 
 async function runSshCommandWithCredential(input: {
@@ -684,49 +606,17 @@ async function runSshCommandWithCredential(input: {
   validationMethod: string;
   validationDetails: Record<string, unknown>;
 }): Promise<BrokerExecutionResult> {
-  const remoteArgs = typeof input.remoteCommand === "string" && input.remoteCommand.trim().length > 0
-    ? [input.remoteCommand]
-    : input.argv;
-  const port = input.port ?? 22;
-  const executeSsh = (trustedHostKey?: string) => (
-    process.platform === "win32"
-      ? runCommand(
-        "plink",
-        [
-          "-batch",
-          "-ssh",
-          ...(trustedHostKey ? ["-hostkey", trustedHostKey] : []),
-          "-l",
-          input.accountLabel,
-          ...(port !== 22 ? ["-P", String(port)] : []),
-          input.host,
-          "-pw",
-          input.secret,
-          ...remoteArgs,
-        ],
-        input.operation.timeoutMs,
-      )
-      : runCommand(
-        "sshpass",
-        [
-          "-p",
-          input.secret,
-          "ssh",
-          "-l",
-          input.accountLabel,
-          ...(port !== 22 ? ["-p", String(port)] : []),
-          "-o",
-          "StrictHostKeyChecking=yes",
-          input.host,
-          ...remoteArgs,
-        ],
-        input.operation.timeoutMs,
-      )
-  );
-
-  const trustedHostKey = findTrustedSshHostKey(input.device, input.host, port);
-  const trustedHostKeySource = trustedHostKey ? "stored" : undefined;
-  const rawResult = await executeSsh(trustedHostKey);
+  if (!matchesSshScope(input.device, input.credential, input.host, input.port)) return sshEnrollmentRequired();
+  const { sshHostKey: trustedHostKey, sshPort: port } = sshScope(input.device, input.credential.scopeJson);
+  const trust = { sshHostKey: trustedHostKey, sshHostKeySource: "stored" };
+  const command = input.remoteCommand ?? input.argv.map(arg => "'" + shellEscapeSingleQuoted(arg) + "'").join(" ");
+  const rawResult = await runPinnedSsh({ ...input, command, timeoutMs: input.operation.timeoutMs });
+  if (rawResult.code === -1) {
+    return brokerResult({
+      status: "failed", phase: rawResult.started ? "executed" : "not-started", proof: "none",
+      summary: rawResult.stderr, output: rawResult.stderr,
+    });
+  }
   const result = formatCommandOutput(rawResult);
 
   if (result.ok) {
@@ -734,17 +624,13 @@ async function runSshCommandWithCredential(input: {
       deviceId: input.device.id,
       credentialId: input.credential.id,
       actor: input.context.actor,
+      expectedCredential: input.credential,
       method: input.validationMethod,
       details: {
         ...input.validationDetails,
         host: input.host,
         port,
-        ...(trustedHostKey
-          ? {
-            sshHostKey: trustedHostKey,
-            sshHostKeySource: trustedHostKeySource,
-          }
-          : {}),
+        ...trust,
       },
     });
   }
@@ -755,12 +641,7 @@ async function runSshCommandWithCredential(input: {
       ...result.details,
       host: input.host,
       port,
-      ...(trustedHostKey
-        ? {
-          sshHostKey: trustedHostKey,
-          sshHostKeySource: trustedHostKeySource,
-        }
-        : {}),
+      ...trust,
     },
   };
 }
@@ -1142,6 +1023,10 @@ async function executeSshBroker(
   const attemptedCredentials: string[] = [];
 
   for (const credential of candidates) {
+    if (!matchesSshScope(device, credential, device.ip, broker.port)) {
+      lastFailure = sshEnrollmentRequired();
+      continue;
+    }
     attemptedCredentials.push(credential.id);
 
     const secret = await vault.getSecret(credential.vaultSecretRef);
@@ -1182,8 +1067,6 @@ async function executeSshBroker(
 
     logCredentialAccess(context, operation, device, "ssh", "granted", {
       accountLabel,
-      argv: remoteArgv,
-      remoteCommand,
       credentialStatus: credential.status,
     }, credential.id);
 
@@ -1351,12 +1234,11 @@ async function executeWinrmBroker(
 
   if (shouldUseWindowsSshFallback(device)) {
     const sshPort = preferredSshPort(device);
-    const { credential, availableStatuses, sourceProtocol } = selectCredentialForWindowsSshFallback(
-      device.id,
-      context.allowProvidedCredentials,
+    const sourceProtocol = "ssh";
+    const { credential, availableStatuses } = getCredentialForBroker(
+      device.id, ["ssh"], context.allowProvidedCredentials, "ssh",
     );
-
-    if (!credential || !sourceProtocol) {
+    if (!credential) {
       logCredentialAccess(
         context,
         operation,
@@ -1374,7 +1256,7 @@ async function executeWinrmBroker(
         phase: "not-started",
         proof: "none",
         summary: "Windows remoting over SSH requires stored credentials",
-        output: "This macOS Steward host prefers PowerShell over SSH for Windows targets that expose SSH. Store an SSH credential, or reuse the same username/password via the existing Windows credential.",
+        output: "This macOS Steward host prefers PowerShell over SSH for Windows targets that expose SSH. Enroll a verified SSH credential.",
         details: {
           fallbackFromProtocol: "winrm",
           availableStatuses,
@@ -1382,6 +1264,10 @@ async function executeWinrmBroker(
       });
     }
 
+    const targetHost = typeof broker.host === "string" && broker.host.trim().length > 0
+      ? broker.host.trim()
+      : device.ip;
+    if (!matchesSshScope(device, credential, targetHost, sshPort)) return sshEnrollmentRequired();
     const secret = await vault.getSecret(credential.vaultSecretRef);
     if (secretIsMissing(secret)) {
       logCredentialAccess(context, operation, device, "ssh", "missing_secret", {
@@ -1424,14 +1310,10 @@ async function executeWinrmBroker(
       });
     }
 
-    const targetHost = typeof broker.host === "string" && broker.host.trim().length > 0
-      ? broker.host.trim()
-      : device.ip;
     const remoteArgv = buildWindowsPowerShellSshArgv(interpolateOperationValue(broker.command, targetHost, params));
 
     logCredentialAccess(context, operation, device, "ssh", "granted", {
       accountLabel,
-      argv: remoteArgv.slice(0, 5),
       credentialStatus: credential.status,
       sourceCredentialProtocol: sourceProtocol,
       fallbackFromProtocol: "winrm",
@@ -1447,9 +1329,10 @@ async function executeWinrmBroker(
       accountLabel,
       secret,
       host: targetHost,
-      argv: remoteArgv,
+      argv: [],
+      remoteCommand: remoteArgv.join(" "),
       port: sshPort,
-      validationMethod: sourceProtocol === "ssh" ? "ssh.command" : "ssh.command.via_winrm_credential",
+      validationMethod: "ssh.command",
       validationDetails: {
         adapterId: operation.adapterId,
         operationId: operation.id,
@@ -1860,6 +1743,10 @@ async function executePowerShellSshBroker(
     });
   }
 
+  const targetHost = typeof broker.host === "string" && broker.host.trim().length > 0
+    ? broker.host.trim()
+    : device.ip;
+  if (!matchesSshScope(device, credential, targetHost, broker.port)) return sshEnrollmentRequired();
   const secret = await vault.getSecret(credential.vaultSecretRef);
   if (secretIsMissing(secret)) {
     return brokerResult({
@@ -1884,9 +1771,6 @@ async function executePowerShellSshBroker(
     });
   }
 
-  const targetHost = typeof broker.host === "string" && broker.host.trim().length > 0
-    ? broker.host.trim()
-    : device.ip;
   const sshResult = await runSshCommandWithCredential({
     operation,
     device,
@@ -1895,7 +1779,8 @@ async function executePowerShellSshBroker(
     accountLabel,
     secret,
     host: targetHost,
-    argv: buildWindowsPowerShellSshArgv(interpolateOperationValue(broker.command, targetHost, params)),
+    argv: [],
+    remoteCommand: buildWindowsPowerShellSshArgv(interpolateOperationValue(broker.command, targetHost, params)).join(" "),
     port: broker.port,
     validationMethod: "powershell-ssh.command",
     validationDetails: {

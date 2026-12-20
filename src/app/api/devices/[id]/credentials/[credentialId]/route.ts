@@ -1,8 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { isAuthorized } from "@/lib/auth/guard";
+import { getAuthContext, isAuthorized } from "@/lib/auth/guard";
 import {
   deleteDeviceCredential,
+  reviewSshHostKey,
   redactDeviceCredential,
   updateDeviceCredential,
   validateDeviceCredential,
@@ -78,5 +79,30 @@ export async function DELETE(
       { error: error instanceof Error ? error.message : "Failed to delete credential" },
       { status: 400 },
     );
+  }
+}
+
+const hostKeyReview = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("check-ssh-key") }),
+  z.strictObject({
+    action: z.literal("approve-ssh-key"), previous: z.string().length(50),
+    replacement: z.string().length(50), updatedAt: z.string().min(1),
+  }),
+]);
+
+export async function POST(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string; credentialId: string }> },
+) {
+  const auth = getAuthContext(request);
+  if (!auth.authorized) return NextResponse.json({ error: "Unauthorized" }, { status: auth.status });
+  const { id, credentialId } = await params;
+  const payload = hostKeyReview.safeParse(await request.json().catch(() => null));
+  if (!payload.success) return NextResponse.json({ error: "Invalid host key review" }, { status: 400 });
+  try {
+    const result = await reviewSshHostKey(id, credentialId, payload.data.action === "approve-ssh-key" ? payload.data : undefined, auth.user?.id ?? auth.serviceId);
+    return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : "SSH review failed" }, { status: 409 });
   }
 }

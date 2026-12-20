@@ -1,5 +1,6 @@
 "use client";
 
+import { useSshEnrollment } from "@/components/ssh-enrollment";
 import { useCallback, useEffect, useState } from "react";
 import { Loader2, Puzzle, RefreshCw, Shield, Waypoints } from "lucide-react";
 import { withClientApiToken } from "@/lib/auth/client-token";
@@ -227,9 +228,16 @@ export function DeviceAccessPanel({
     }
   };
 
+  const ssh = useSshEnrollment(credentialType, username, deviceId, editingCredentialId, () => {
+    setAddDialogOpen(false);
+    setPassword("");
+    void refresh();
+  });
+
   const openCreateDialog = () => {
     setEditingCredentialId(null);
     setCredentialType(CREDENTIAL_TYPE_OPTIONS[0]);
+    ssh.reset();
     setUsername("");
     setPassword("");
     setAddDialogOpen(true);
@@ -238,13 +246,14 @@ export function DeviceAccessPanel({
   const openEditDialog = (credential: AdoptionSnapshot["credentials"][number]) => {
     setEditingCredentialId(credential.id);
     setCredentialType(credential.protocol || CREDENTIAL_TYPE_OPTIONS[0]);
+    ssh.reset(credential.scopeJson);
     setUsername(credential.accountLabel ?? "");
     setPassword("");
     setAddDialogOpen(true);
   };
 
   const submitCredential = async () => {
-    if (!credentialType) return;
+    if (!credentialType || ssh.invalid) return;
     if (!editingCredentialId && !password.trim()) return;
     setSaving(true);
     try {
@@ -256,7 +265,8 @@ export function DeviceAccessPanel({
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               protocol: credentialType,
-              secret: password,
+              scopeJson: ssh.scope,
+              secret: password || undefined,
               accountLabel: username.trim() || undefined,
             }),
           }),
@@ -271,6 +281,7 @@ export function DeviceAccessPanel({
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             protocol: credentialType,
+            scopeJson: ssh.scope,
             secret: password,
             accountLabel: username.trim() || undefined,
           }),
@@ -780,7 +791,7 @@ export function DeviceAccessPanel({
       </Dialog>
 
       <Dialog open={addDialogOpen} onOpenChange={setAddDialogOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editingCredentialId ? "Edit Credential" : "Add Credential"}</DialogTitle>
             <DialogDescription>
@@ -799,6 +810,7 @@ export function DeviceAccessPanel({
               </SelectContent>
             </Select>
 
+            {ssh.fields}
             <Label htmlFor="cred-username">Username</Label>
             <Input id="cred-username" value={username} onChange={(event) => setUsername(event.target.value)} placeholder="admin" />
 
@@ -812,9 +824,10 @@ export function DeviceAccessPanel({
             />
           </div>
 
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
             <Button variant="outline" onClick={() => setAddDialogOpen(false)} disabled={saving}>Cancel</Button>
-            <Button onClick={() => void submitCredential()} disabled={saving || (!editingCredentialId && !password.trim())}>
+            <Button onClick={() => void submitCredential()} disabled={saving || ssh.invalid || (!editingCredentialId && !password.trim())}>
               {saving ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
               {editingCredentialId ? "Save Changes" : "Save Credential"}
             </Button>
