@@ -1,5 +1,30 @@
 # Stewardess implementation status
 
+## Reliability and Discord candidate
+
+The application at `dbc09f2` is a local Linux AMD64 candidate. The [signed preview](../../compose.review.yml) remains at `52372a3`. The following additions require a newer build.
+
+| Area | Changes | Boundary |
+| --- | --- | --- |
+| Provider setup and chat | A save stages an encrypted key and commits its reference with the settings. An unchanged pending turn can reuse its delivery ID after reload in the same account and tab for up to 24 hours. | Browser storage can be unavailable. Test the intended provider profile before use. |
+| Interrupted work | Service recovery can finish after a lost verification when execution receipts and an authorized readback agree. SQLite tests check that reconciliation persists without repeating the mutation. | Missing proof or ambiguous device state requires operator review. |
+| Diagnostics | Request IDs link queued work to attempts, worker logs and audit events. | External services can have independent request IDs. |
+| Discovery and devices | Administrators can preview interface coverage without sending traffic and revoke a saved legacy transport approval on a device. Discovery rechecks authority during work. | A preview cannot prove reachability. In-flight operations may take time to stop. |
+| [Discord](../operator-guide.md#discord-bot-delivery) | Configure briefings and reminders separately from incident and approval alerts. Tokens stay in the vault. Delivery tests use simulated responses. | Outbound only. No real messages sent. Decisions stay in Stewardess. |
+
+Type checking, lint and 399 tests across 77 files passed. Release workflow fixtures and the repository protection checks passed. Local SQLite replays used 200 simulated devices with restarts, failed delivery and clock changes. The routing and persistence round includes all 200 devices. These accelerated results measure application behavior on the development host, excluding physical network and provider latency.
+
+| Simulated duration | Observations | Expected alerts verified | Round p95 | Slowest round |
+| --- | ---: | ---: | ---: | ---: |
+| Two days | 576,000 | 400 | 41.6 ms | 287.6 ms |
+| Seven days | 2,016,000 | 1,400 | 47.8 ms | 1,622.5 ms |
+
+The isolated Ubuntu 26.04 build used 418 approved inputs. Native module, clean state, capture, isolated profile and locked vault checks passed. Chromium exercised simulated provider failures, Discord setup, secret masking, disable and removal over HTTP and proxied HTTPS. HTTPS also covered viewer reconnect, SSH host replacement and legacy approval revocation. The replacement worker took over 3.236 seconds after lease expiry in this run.
+
+Upgrade, rollback to restored state and token migration across restart passed from both `c4468fc` and `52372a3`. Scheduled encrypted backup and offline recovery passed with disposable data and keys. Persistent backups remain disabled in the test project.
+
+**Release recommendation** — Proceed to preview review. The local [package gate](RELEASE_RISK.md) passed for preview without exceptions. Stable approval remains outstanding. The production npm audit reported no advisories, but 104 bundled components lack independently verified versions. Review upstream build references separately from confirmed runtime versions. Repeat the checks on the exact publication artifact, verify its signature and attestations, and complete the sensitive evidence and representative recovery reviews before stable release.
+
 ## P0 review build
 
 The [signed preview](../../compose.review.yml) includes these changes. The [release run for `52372a3`](https://github.com/Djclark079/stewardess/actions/runs/50580752800) verified the Linux AMD64 image, signature, SPDX inventory and build record. The subsequent CI changes do not change the deployed image.
