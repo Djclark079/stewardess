@@ -5,13 +5,21 @@ import tempfile
 from pathlib import Path
 
 workflow = Path(".github/workflows/ci.yml").read_text()
-validate, publish = workflow.split("\n  publish-image:")
+before_publish, publish = workflow.split("\n  publish-image:")
+validate, replay = before_publish.split("\n  fleet-replay:")
+assert "needs: [validate, fleet-replay]" in publish
+assert "needs:" not in replay and "vitest.fleet.mts" in replay
+assert "vitest.fleet.mts" not in validate and "parallel-smoke.sh" in validate
+for job in (validate, publish):
+    assert job.count("anchore/scan-action@") == job.count("cache-db: true") == 1
+    assert job.index("anchore/sbom-action@") < job.index("anchore/scan-action@") < job.index("check-release-risk.sh")
+assert "no-cache-filters:" in validate and "scope=stewardess-amd64" in validate
 assert "branches:\n      - main\n  pull_request:" in validate
 assert workflow.count("docker/build-push-action@") == 1
 assert "npm run build" not in workflow and "docker build" not in publish
 assert validate.index("token-migration.sh") < validate.index("ci-image.sh export")
 assert "artifact-ids: ${{ needs.validate.outputs.artifact_id }}" in publish
-for section in (validate.split("id: handoff")[1], publish):
+for section in (validate.split("id: handoff")[1], replay, publish):
     for gate in ("github.event_name == 'push'", "github.ref == 'refs/heads/main'",
                  "github.repository == 'Djclark079/stewardess'", "[public-amd64] "):
         assert gate in section
@@ -69,3 +77,33 @@ esac
     values["checksum"] = ""
     check(before_load=True)
 print("Verified CI triggers, image identity and fail-closed handoff")
+
+# The foreground fixtures must overlap the worker, and both lanes must finish.
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    fixtures = root / "tests/docker"
+    fixtures.mkdir(parents=True)
+    for name in ("capture", "profile", "worker", "browser", "backup"):
+        (fixtures / f"{name}-smoke.sh").write_text("""#!/bin/sh
+set -eu
+test "$1" = test:amd64
+name=$(basename "$0" -smoke.sh)
+if [ "$name" = browser ]; then name=$2; fi
+if [ "$name" = worker ]; then
+  touch started
+  while [ ! -f backup ]; do sleep 0.05; done
+elif [ "$name" = capture ]; then
+  while [ ! -f started ]; do sleep 0.05; done
+fi
+touch "$name"
+test "$name" != "$fail"
+""")
+    cases = ("worker", "profile", "capture", "http", "https", "backup")
+    for failure in ("", *cases):
+        for flag in (*cases, "started"):
+            (root / flag).unlink(missing_ok=True)
+        result = subprocess.run(["sh", Path("tests/docker/parallel-smoke.sh").resolve(), "test:amd64"],
+                                cwd=root, env=dict(os.environ, fail=failure), capture_output=True, timeout=8)
+        assert result.returncode == int(bool(failure)), result
+        assert all((root / flag).exists() for flag in cases)
+print("Verified smoke test overlap, completion and failure propagation")

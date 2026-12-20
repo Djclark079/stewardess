@@ -14,7 +14,12 @@ def require(valid):
 
 
 def check():
-    owner = api("")["owner"]["id"]
+    repository = api("")
+    owner = repository["owner"]["id"]
+    require(repository.get("allow_squash_merge") is True
+            and repository.get("squash_merge_commit_title") == "PR_TITLE"
+            and repository.get("squash_merge_commit_message") == "BLANK"
+            and repository.get("delete_branch_on_merge") is True)
     for name in ("preview", "stable"):
         path = "environments/" + name
         env = api(path)
