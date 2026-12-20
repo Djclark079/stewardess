@@ -205,7 +205,7 @@ After an abrupt exit, a replacement worker waits for the previous leadership lea
 
 After enrollment, review pending work and discovery settings before enabling **Start background workers on server restart** in Settings. Restart one instance. An active Owner and initialized, unlockable vault are required for automatic startup. Check the `worker_startup` log entry and authenticated readiness. The default is on demand. Turning off startup does not halt running work or prevent manual operations. Discovery has a separate switch.
 
-Allow the process time to stop. An in-flight lease may remain until expiry. If an interrupted playbook is quarantined, compare device state to the recorded intent and check the audit trail and rollback status. Do not assume the action failed. Only authorize a fresh run after confirming it is safe. Automatic reconciliation of external changes remains incomplete.
+Allow the process time to stop. An in-flight lease may remain until expiry. If an interrupted playbook is quarantined, compare device state to the recorded intent and check the audit trail and rollback status. Do not assume the action failed. Only authorize a fresh run after confirming it is safe. A service recovery interrupted during verification can complete after a fresh, authorized running-state check if every execution step has a successful saved receipt. Missing mutation receipts or ambiguous outcomes require review. Recovery never repeats a mutation automatically.
 
 ## Service token rotation
 
@@ -246,6 +246,8 @@ Development and candidate builds report aggregate package risk. A release requir
 ### OpenAI-compatible provider profiles
 
 In Settings, select the API and reasoning effort supported by your provider. For a Chat Completions alias, choose the token field the server expects. Responses uses `max_output_tokens`. The profile preserves the requested limit. Automatic temperature is omitted for custom endpoints and for explicit reasoning effort. A forced temperature still depends on what the provider SDK emits.
+
+Manual API key saves stage a version in the vault before committing the reference with the profile. Disconnect removes all stored versions for that provider, including any left behind by an interrupted save.
 
 Checkboxes specify which kinds of requests the endpoint accepts. Uncheck unsupported features to stop incompatible requests locally. Chat requires streaming and often tools. Disabling structured output can prevent planning and classification. A successful model list only verifies model discovery. Run a synthetic chat before using a new profile. Settings apply to the compatible provider, including its other aliases.
 
@@ -349,6 +351,17 @@ Protocol broker credential selection excludes invalid and pending records. A pro
 
 Each viewer bootstrap grants one WebSocket upgrade for up to 30 seconds within the active lease. The reverse proxy must preserve the exact query string and forward upgrades to the same Stewardess process. Disable query logging for both viewer paths. Reconnect requests a fresh bootstrap with the existing viewer grant. After its expiry request a new grant. The handshake check does not itself disconnect established sockets.
 
+### Discord bot delivery
+
+This feature requires a build containing the Discord changes. The pinned preview predates them.
+
+1. Create a dedicated bot in the [Discord Developer Portal](https://discord.com/developers/applications). Install it on your server. Limit it to View Channel and Send Messages in a private operations text channel. Leave privileged intents and administrator permissions off.
+2. Enable Discord Developer Mode and copy the channel ID. Sign in to Stewardess as an administrator over HTTPS, then open **Gateway → Discord**.
+3. Choose **Briefings and pending approval reminders** or **Incident and approval alerts**. Enter the numeric ID and bot token, then save. Repeat for both if needed. Each destination has an independent vault entry. Reports can contain operational details visible to everyone in that channel.
+4. Use **Send Briefing** on the saved binding to request an actual report. Alerts are event-driven. Delivery needs an active worker. Use **Jobs → Pending** for decisions. No inbound Discord commands, public listener or Telegram account are required.
+
+Disable a destination to suspend sends. Delete it and create another to replace a gateway token or change channels. Remove every copy and reset the token in Discord if compromised. Acknowledgement loss can still cause duplicate messages. Long messages are shortened and links and automatic mentions are suppressed.
+
 ### Notification destinations
 
 Configure the final HTTPS webhook URL directly. HTTP and redirects are disabled. Keep secrets out of URL parameters and configuration headers. Use the dedicated vault secret field. Create a separate channel for a new destination or clear the original secret before editing its target. Delivery errors record HTTP status or a generic transport failure. Inspect the receiver separately for further details.
@@ -362,3 +375,11 @@ The single AMD64 image includes tshark. Packet capture starts disabled even if a
 The worker uses the same AMD64 image, shares the app network namespace and a restricted Unix socket, and has no app volume or vault key. Only this optional worker receives NET_RAW and NET_ADMIN for dumpcap. These permissions can affect the shared network namespace. It has a read-only root, 384 MiB memory limit, half a CPU and a 32-process limit. Do not use host networking or mount the Docker socket. Without the worker the new container returns no capture results. Native development still uses the local tool and lacks this container isolation.
 
 Both scheduled and assistant requests require packet intelligence enabled and full grants for attached private IPv4 interfaces. The first configured attached interface is passed explicitly. An interface can carry other traffic. Only grant an entire interface you are authorized to observe. Review that interface before enabling capture. A detected scope change aborts the request and discards its result.
+
+### Previewing discovery changes and revoking device access
+
+Use **Preview coverage without scanning** in Settings before saving interface and IPv4 rules. The preview compares draft settings against the interfaces visible inside the current container. It sends no traffic and grants no authority. A bridge or rootless deployment can see a different network from the host. Use an authorized placement on the intended network. A partial grant keeps collectors that require all attached networks disabled.
+
+Disable discovery and save to stop accepting results from the current cycle. Saving settings immediately rechecks active guards in the same process. Other processes recheck periodically. Some in-flight transports can finish before their timeout.
+
+In device credentials, **Revoke approval** disables the selected legacy MQTT, WinRM or Telnet transport for future use without deleting its password. A changed credential must be reviewed again. Close established sessions separately. Edit the credential and validate its settings before using it again.

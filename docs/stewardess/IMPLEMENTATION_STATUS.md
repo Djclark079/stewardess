@@ -1,8 +1,33 @@
 # Stewardess implementation status
 
+## Reliability and Discord candidate
+
+The application at `dbc09f2` is a local Linux AMD64 candidate. The [signed preview](../../compose.review.yml) remains at `52372a3`. The following additions require a newer build.
+
+| Area | Changes | Boundary |
+| --- | --- | --- |
+| Provider setup and chat | A save stages an encrypted key and commits its reference with the settings. An unchanged pending turn can reuse its delivery ID after reload in the same account and tab for up to 24 hours. | Browser storage can be unavailable. Test the intended provider profile before use. |
+| Interrupted work | Service recovery can finish after a lost verification when execution receipts and an authorized readback agree. SQLite tests check that reconciliation persists without repeating the mutation. | Missing proof or ambiguous device state requires operator review. |
+| Diagnostics | Request IDs link queued work to attempts, worker logs and audit events. | External services can have independent request IDs. |
+| Discovery and devices | Administrators can preview interface coverage without sending traffic and revoke a saved legacy transport approval on a device. Discovery rechecks authority during work. | A preview cannot prove reachability. In-flight operations may take time to stop. |
+| [Discord](../operator-guide.md#discord-bot-delivery) | Configure briefings and reminders separately from incident and approval alerts. Tokens stay in the vault. Delivery tests use simulated responses. | Outbound only. No real messages sent. Decisions stay in Stewardess. |
+
+Type checking, lint and 399 tests across 77 files passed. Release workflow fixtures and the repository protection checks passed. Local SQLite replays used 200 simulated devices with restarts, failed delivery and clock changes. The routing and persistence round includes all 200 devices. These accelerated results measure application behavior on the development host, excluding physical network and provider latency.
+
+| Simulated duration | Observations | Expected alerts verified | Round p95 | Slowest round |
+| --- | ---: | ---: | ---: | ---: |
+| Two days | 576,000 | 400 | 41.6 ms | 287.6 ms |
+| Seven days | 2,016,000 | 1,400 | 47.8 ms | 1,622.5 ms |
+
+The isolated Ubuntu 26.04 build used 418 approved inputs. Native module, clean state, capture, isolated profile and locked vault checks passed. Chromium exercised simulated provider failures, Discord setup, secret masking, disable and removal over HTTP and proxied HTTPS. HTTPS also covered viewer reconnect, SSH host replacement and legacy approval revocation. The replacement worker took over 3.236 seconds after lease expiry in this run.
+
+Upgrade, rollback to restored state and token migration across restart passed from both `c4468fc` and `52372a3`. Scheduled encrypted backup and offline recovery passed with disposable data and keys. Persistent backups remain disabled in the test project.
+
+**Release recommendation** — Proceed to preview review. The local [package gate](RELEASE_RISK.md) passed for preview without exceptions. Stable approval remains outstanding. The production npm audit reported no advisories, but 104 bundled components lack independently verified versions. Review upstream build references separately from confirmed runtime versions. Repeat the checks on the exact publication artifact, verify its signature and attestations, and complete the sensitive evidence and representative recovery reviews before stable release.
+
 ## P0 review build
 
-The changes through `cd43a2a` are for isolated Linux AMD64 review. The [signed preview](../../compose.review.yml) remains on `c4468fc`. Its image does not contain these changes.
+The [signed preview](../../compose.review.yml) includes these changes. The [release run for `52372a3`](https://github.com/Djclark079/stewardess/actions/runs/50580752800) verified the Linux AMD64 image, signature, SPDX inventory and build record. The subsequent CI changes do not change the deployed image.
 
 | Area | Changes and regression evidence |
 | --- | --- |
@@ -27,7 +52,7 @@ The 200-device replay passed two simulated days on disk and seven on memory-back
 
 ## Signed Ubuntu 26.04 AMD64 preview with Node 26 LTS
 
-[Compose](../../compose.review.yml) pins the [signed preview from `c4468fc`](https://github.com/Djclark079/stewardess/actions/runs/50564625180). The deployed image runs Node 26.15.1 and TShark 4.6.11 on Ubuntu 26.04.1 LTS. Independent verification covered the signature, SPDX inventory and build record. After the isolated upgrade, the app and relay matched the signed image, the health endpoint returned HTTP 200 and both SQLite databases passed integrity checks. Stable approval remains open.
+The previous deployment used the [signed preview from `c4468fc`](https://github.com/Djclark079/stewardess/actions/runs/50564625180). The deployed image runs Node 26.15.1 and TShark 4.6.11 on Ubuntu 26.04.1 LTS. Independent verification covered the signature, SPDX inventory and build record. After the isolated upgrade, the app and relay matched the signed image, the health endpoint returned HTTP 200 and both SQLite databases passed integrity checks. Stable approval remains open.
 
 ## Ubuntu 26.04 AMD64 candidate · December 19, 2026
 
@@ -247,9 +272,9 @@ The six initial audit documents describe the upstream baseline. This page tracks
 | Issue | Implemented | Remaining evidence or limitations |
 | --- | --- | --- |
 | A · Docker heap | Build-only `BUILD_HEAP_MB` defaults to 4096. The two pinned Fontsource packages supply Roboto and IBM Plex Mono locally so compilation no longer needs Google Fonts. Docker installs its own Linux dependencies. | The heap limit excludes native and other process memory. No minimum host size or peak memory guarantee. |
-| B/C · Provider configuration | Compatible providers support optional keys, draft model lookup, endpoint-specific secret references and serialized saves. | A crash between vault and SQLite writes can require reconciliation. Live gateway acceptance remains open. |
+| B/C · Provider configuration | Compatible providers support optional keys, draft model lookup, endpoint-specific secret references and serialized saves. | Manual API keys use immutable vault versions committed with the provider profile. A crash can leave an unreferenced encrypted version until disconnect. Live gateway acceptance remains open. |
 | D · Unsupported parameters | [Provider profiles](../operator-guide.md#openai-compatible-provider-profiles) specify API style, temperature, reasoning effort, token field and supported features. | Test the selected profile against the intended gateway. |
-| E · HTTP chat | Chromium checks cover HTTP and proxied HTTPS, draft retention, interrupted streams and retry identity. | HTTP lacks transport confidentiality. Unconfirmed retry identity is held in memory and lost on reload. |
+| E · HTTP chat | Chromium checks cover HTTP and proxied HTTPS, draft retention, interrupted streams and retry identity. | HTTP lacks transport confidentiality. An unchanged retry can reuse its ID for a day in the same tab and account. Blocked session storage limits recovery to memory. |
 | F · Docker discovery | Discovery defaults off. SQLite stores scope and interface rules. The runtime API previews attached private IPv4 coverage. | A preview cannot establish bridge reachability. Physical and routed validation remain open. |
 | G · Vault recreation | Persistent wrapping keys, locked startup, encrypted scheduled backup and operator recovery have disposable test coverage. | Preserve matching keys and state. Review the [recovery procedure](../operator-guide.md#offline-backup-and-restore) before migration. Persistent backups remain disabled in the isolated project. |
 | H · Diagnostics | Protected readiness reports a request ID, database and vault status, worker leadership, queue conditions, activity, provider summary and backup verification. Worker log level is configurable. | Readiness does not contact providers or validate external device reachability. End-to-end correlation across every job is incomplete. |

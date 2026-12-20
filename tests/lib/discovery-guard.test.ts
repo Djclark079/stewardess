@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { DiscoveryGuard } from "@/lib/agent/discovery-guard";
+import { DiscoveryGuard, recheckDiscoveryGuards } from "@/lib/agent/discovery-guard";
 import { collectPacketIntelSnapshot } from "@/lib/discovery/packet-intel";
 import { runCommand, runShell } from "@/lib/utils/shell";
 
@@ -40,4 +40,14 @@ it("closing twice cancels a cycle before starting any transport", async () => {
   await expect(collectPacketIntelSnapshot({ signal: guard.signal, readSettings })).rejects.toMatchObject({ name: "AbortError" });
   expect(runShell).not.toHaveBeenCalled();
   expect(runCommand).not.toHaveBeenCalled();
+});
+
+it("rechecks a changed scope immediately and never revives the cancelled cycle", () => {
+  let valid = true;
+  const guard = new DiscoveryGuard(() => { if (!valid) throw Error("revoked"); });
+  valid = false;
+  recheckDiscoveryGuards();
+  valid = true;
+  expect(guard.signal.aborted).toBe(true);
+  expect(() => guard.check()).toThrow();
 });

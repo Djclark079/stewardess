@@ -1,3 +1,4 @@
+import { stateStore } from "@/lib/state/store";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { getAuthContext, isAuthorized } from "@/lib/auth/guard";
@@ -82,8 +83,9 @@ export async function DELETE(
   }
 }
 
-const hostKeyReview = z.discriminatedUnion("action", [
+const credentialReview = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("check-ssh-key") }),
+  z.strictObject({ action: z.literal("revoke-legacy"), updatedAt: z.string().min(1) }),
   z.strictObject({
     action: z.literal("approve-ssh-key"), previous: z.string().length(50),
     replacement: z.string().length(50), updatedAt: z.string().min(1),
@@ -97,8 +99,18 @@ export async function POST(
   const auth = getAuthContext(request);
   if (!auth.authorized) return NextResponse.json({ error: "Unauthorized" }, { status: auth.status });
   const { id, credentialId } = await params;
-  const payload = hostKeyReview.safeParse(await request.json().catch(() => null));
-  if (!payload.success) return NextResponse.json({ error: "Invalid host key review" }, { status: 400 });
+  const payload = credentialReview.safeParse(await request.json().catch(() => null));
+  if (!payload.success) return NextResponse.json({ error: "Invalid credential review" }, { status: 400 });
+  if (payload.data.action === "revoke-legacy") {
+    const current = getAuthContext(request);
+    if (!current.authorized) return NextResponse.json({ error: "Unauthorized" }, { status: current.status });
+    if (!stateStore.revokeLegacyTransport(id, credentialId, payload.data.updatedAt)) {
+      return NextResponse.json({ error: "Credential changed or approval missing. Refresh and retry." }, { status: 409 });
+    }
+    await stateStore.addAction({ actor: "user", kind: "config", message: "Revoked legacy transport approval",
+      context: { deviceId: id, credentialId, reviewerId: current.user?.id ?? current.serviceId } });
+    return NextResponse.json({ revoked: true });
+  }
   try {
     const result = await reviewSshHostKey(id, credentialId, payload.data.action === "approve-ssh-key" ? payload.data : undefined, auth.user?.id ?? auth.serviceId);
     return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });

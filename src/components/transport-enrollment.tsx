@@ -1,16 +1,36 @@
 "use client";
 
+import { withClientApiToken } from "@/lib/auth/client-token";
 import { useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { defaultPort, managedTransport, type TransportMode } from "@/lib/credentials/transport";
 
-export function TransportWarning({ scope }: { scope: Record<string, unknown> }) {
+export function TransportWarning({ scope, deviceId, id, updatedAt, refresh }: {
+  scope: Record<string, unknown>; deviceId: string; id: string; updatedAt: string; refresh: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  if (scope.transportMode === "disabled") return <p>Transport disabled</p>;
   if (typeof scope.legacyUntil !== "string") return null;
-  return <p className="text-amber-700 dark:text-amber-400">
+  async function revoke() {
+    setBusy(true);
+    setError(false);
+    try {
+      const response = await fetch(`/api/devices/${deviceId}/credentials/${id}`, withClientApiToken({
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "revoke-legacy", updatedAt }),
+      }));
+      if (!response.ok) throw Error();
+      await refresh();
+    } catch { setError(true); } finally { setBusy(false); }
+  }
+  return <div className="text-amber-700 dark:text-amber-400">
     Insecure {scope.transportMode === "plaintext" ? "non-TLS" : "unverified TLS"} on port {String(scope.transportPort)} ·
-     approval deadline {new Date(scope.legacyUntil).toLocaleString()}
-  </p>;
+    approval deadline {new Date(scope.legacyUntil).toLocaleString()}
+    <button type="button" className="ml-2 underline" disabled={busy} onClick={() => void revoke()}>Revoke approval</button>
+    {error && <p role="alert">Could not confirm revocation. Refresh credentials before retrying.</p>}
+  </div>;
 }
 
 export function useTransportEnrollment(protocol: string) {

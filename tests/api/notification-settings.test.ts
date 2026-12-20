@@ -2,6 +2,7 @@ import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { getDb, getAuditDb } from "@/lib/state/db";
 import { stateStore } from "@/lib/state/store";
+import { enqueueNotificationEvent, processNotificationJobs } from "@/lib/notifications/manager";
 import { POST } from "@/app/api/notifications/channels/route";
 import { PATCH, DELETE } from "@/app/api/notifications/channels/[id]/route";
 
@@ -12,6 +13,7 @@ vi.mock("@/lib/auth/guard", () => ({
   getAuthContext: () => ({ authorized, role: "Admin", user: { id: "operator" } }),
 }));
 vi.mock("@/lib/security/vault", () => ({ vault: {
+  getSecret: async (key: string) => keys.get(key),
   setSecret: async (key: string, value: string) => { keys.set(key, value); whileWriting(); },
   deleteSecret: async (key: string) => { keys.delete(key); },
 } }));
@@ -79,4 +81,45 @@ it("retains just the committed credential and attributes the change without secr
   const audit = JSON.stringify(getAuditDb().prepare("SELECT message, context FROM audit_events").all());
   expect(audit).toContain("user:operator");
   expect(audit).not.toMatch(/sentinel|hidden/);
+});
+
+it("saves only a vault reference for Discord and locks the destination", async () => {
+  const create = (target: string, secret?: string) => POST(request("POST", {
+    name: "Alert", kind: "discord", target, secret, eventKinds: ["incident.opened"],
+  }));
+  const token = "synthetic.discord.bot-secret";
+  expect((await create("123456789012345678")).status).toBe(400);
+  expect((await create("invalid", token)).status).toBe(400);
+  const res = await create("123456789012345678", token);
+  expect(res.status).toBe(201);
+  const { channel } = await res.json();
+  id = channel.id;
+  expect(current().kind).toBe("discord");
+  expect(keys.get(current().vaultSecretRef!)).toBe(token);
+  expect(JSON.stringify([channel, current()])).not.toContain(token);
+  expect((await update({ target: "223456789012345678" })).status).toBe(409);
+});
+
+it("routes a queued Discord alert through the saved destination and respects disable", async () => {
+  await update({ enabled: false });
+  const target = "123456789012345678";
+  const token = "synthetic.discord.bot-secret";
+  const response = await POST(request("POST", {
+    name: "Ops", kind: "discord", target, secret: token, eventKinds: ["incident.opened"],
+  }));
+  id = (await response.json()).channel.id;
+  const send = vi.fn<(url: string, options: RequestInit) => Promise<Response>>(async () => new Response("{}"));
+  vi.stubGlobal("fetch", send);
+  try {
+    const event = { kind: "incident.opened" as const, title: "Outage", body: "@everyone", eventRef: "1", dedupeKey: "1" };
+    expect(await enqueueNotificationEvent(event)).toBe(1);
+    expect((await processNotificationJobs()).delivered).toBe(1);
+    const [url, options] = send.mock.calls[0];
+    expect(url).toBe("https://discord.com/api/v10/channels/" + target + "/messages");
+    expect(new Headers(options.headers).get("authorization")).toBe("Bot " + token);
+    expect(JSON.parse(String(options.body)).allowed_mentions).toEqual({ parse: [] });
+    expect((await update({ enabled: false })).status).toBe(200);
+    expect(await enqueueNotificationEvent({ ...event, eventRef: "2", dedupeKey: "2" })).toBe(0);
+    expect(send).toHaveBeenCalledOnce();
+  } finally { vi.unstubAllGlobals(); }
 });

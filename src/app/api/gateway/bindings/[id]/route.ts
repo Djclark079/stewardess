@@ -24,7 +24,7 @@ const BindingPatchSchema = z.object({
 function redactBinding(binding: GatewayBindingRecord) {
   const configJson = {
     ...binding.configJson,
-    transportMode: binding.configJson.transportMode === "webhook"
+    transportMode: binding.kind === "discord" ? "outbound" : binding.configJson.transportMode === "webhook"
       ? "webhook"
       : binding.configJson.webhookUrl
         ? "webhook"
@@ -82,6 +82,18 @@ export async function PATCH(
   const parsed = BindingPatchSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+  }
+
+  if (binding.kind === "discord") {
+    if (Object.keys(parsed.data).some(key => key !== "enabled" && key !== "name")) {
+      return NextResponse.json({ error: "Create a new binding to replace the Discord destination or token." }, { status: 409 });
+    }
+    const updated = autonomyStore.upsertGatewayBinding({ ...binding,
+      enabled: parsed.data.enabled ?? binding.enabled, name: parsed.data.name ?? binding.name,
+      updatedAt: new Date().toISOString() });
+    await stateStore.addAction({ actor: "user", kind: "gateway", message: "Updated Discord binding",
+      context: { bindingId: id, enabled: updated.enabled } });
+    return NextResponse.json({ binding: redactBinding(updated) });
   }
 
   const currentTransportMode = binding.configJson.transportMode === "webhook"

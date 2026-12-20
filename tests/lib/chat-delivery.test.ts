@@ -47,3 +47,28 @@ it("retains a delivery ID only for an unchanged uncertain turn in the same sessi
   pending.clear();
   expect(pending.begin("b", "draft", create)).toBe("5");
 });
+
+it("recovers only matching same-tab submissions after reload without saving text", () => {
+  const entries = new Map<string, string>();
+  vi.stubGlobal("sessionStorage", {
+    getItem: (key: string) => entries.get(key),
+    setItem: (key: string, value: string) => entries.set(key, value),
+    removeItem: (key: string) => entries.delete(key),
+    get length() { return entries.size; },
+    key: (i: number) => [...entries.keys()][i],
+  });
+  try {
+    const enter = (user = "owner", text = "sensitive draft") =>
+      new PendingTurns(user).begin("session", text, () => crypto.randomUUID());
+    const first = enter();
+    expect(JSON.stringify([...entries])).not.toContain("sensitive draft");
+    expect(enter()).toBe(first);
+    expect(enter("other")).not.toBe(first);
+    const edited = enter("owner", "new");
+    expect(edited).not.toBe(first);
+    new PendingTurns("owner").forget("session", edited);
+    expect(enter("owner", "new")).not.toBe(edited);
+    new PendingTurns("owner").clear();
+    expect(entries.size).toBe(0);
+  } finally { vi.unstubAllGlobals(); }
+});

@@ -47,7 +47,7 @@ async function disconnect(request: NextRequest) {
   try {
     stateStore.updateProviderConfigs(configs => {
       const config = configs.find(c => c.provider === provider);
-      if (config) config.enabled = false;
+      if (config) { config.enabled = false; delete config.apiKeyVersion; }
       return configs;
     });
   } catch {

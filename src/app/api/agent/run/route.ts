@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { getLocalIpv4Interfaces } from "@/lib/discovery/local";
 import { discoveryAuthorization } from "@/lib/discovery/authorization";
 import { NextResponse, type NextRequest } from "next/server";
@@ -8,6 +9,7 @@ import { ensureStewardLoop, isStewardCycleRunning, requestScannerCycle } from "@
 export const runtime = "nodejs";
 
 export async function POST(request: NextRequest) {
+  const requestId = randomUUID();
   if (!isAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -25,7 +27,8 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  requestScannerCycle("manual");
+  const queued = requestScannerCycle("manual", requestId);
 
-  return NextResponse.json({ ok: true, started: true });
+  await stateStore.addAction({ actor: "user", kind: "discover", message: queued ? "Scanner cycle queued" : "Scanner cycle already queued", context: { requestId } });
+  return NextResponse.json({ ok: true, started: queued, requestId }, { headers: { "X-Request-Id": requestId } });
 }

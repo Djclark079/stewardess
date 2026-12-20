@@ -62,7 +62,7 @@ vi.mock("@/lib/state/store", () => ({
   },
 }));
 
-import { handleTelegramWebhook, syncTelegramWebhook } from "@/lib/autonomy/gateway";
+import { sendGatewayMessage, handleTelegramWebhook, syncTelegramWebhook } from "@/lib/autonomy/gateway";
 
 describe("telegram gateway", () => {
   beforeEach(() => {
@@ -181,5 +181,46 @@ describe("telegram gateway", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(String(mocks.getSecret.mock.calls.length)).toBe("1");
     expect((fetch as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toContain("/deleteWebhook");
+  });
+});
+
+describe("outbound Discord gateway", () => {
+  const target = "123456789012345678";
+  const token = "synthetic.discord.bot-secret";
+  const binding = { enabled: true, id: "discord", kind: "discord", vaultSecretRef: "ref", target };
+  beforeEach(() => {
+    mocks.getGatewayBindingById.mockReturnValue(binding);
+    mocks.getSecret.mockResolvedValue(token);
+  });
+
+  it("binds the destination, bounds content, suppresses mentions and keeps a stable retry nonce", async () => {
+    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}"));
+    for (let i = 0; i < 2; i++) {
+      await sendGatewayMessage("discord", "@everyone " + token + " https://private.invalid " + "a".repeat(2200), { deliveryId: "same" });
+    }
+    const [url, init] = send.mock.calls[0];
+    expect(url).toBe("https://discord.com/api/v10/channels/" + target + "/messages");
+    expect(init).toMatchObject({ method: "POST", redirect: "error", headers: { Authorization: "Bot " + token } });
+    const body = JSON.parse(String(init?.body));
+    expect(body).toMatchObject({ allowed_mentions: { parse: [] }, enforce_nonce: true });
+    expect(body.nonce).toHaveLength(24);
+    expect(body.content.length).toBeLessThanOrEqual(2000);
+    expect(body.content).not.toContain(token);
+    expect(body.content).not.toContain("private.invalid");
+    expect(init?.body).toEqual(send.mock.calls[1][1]?.body);
+  });
+
+  it("rejects rerouting, disabled destinations and revocation during vault reads", async () => {
+    const send = vi.spyOn(globalThis, "fetch").mockRejectedValue(Error("unexpected"));
+    await expect(sendGatewayMessage("discord", "report", { threadKey: "other" })).rejects.toThrow("changed");
+    mocks.getGatewayBindingById.mockReturnValueOnce(binding).mockReturnValue({ ...binding, enabled: false });
+    await expect(sendGatewayMessage("discord", "report")).rejects.toThrow("authorization");
+    await expect(sendGatewayMessage("discord", "report")).rejects.toThrow("disabled");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("keeps error bodies and credentials out of retry diagnostics", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(token, { status: 429 }));
+    await expect(sendGatewayMessage("discord", "report")).rejects.toThrow(/^Discord delivery failed \(HTTP 429\)$/);
   });
 });

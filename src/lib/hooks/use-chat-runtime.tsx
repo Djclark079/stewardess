@@ -222,7 +222,7 @@ function isTerminalAssistantMessage(
   return options?.allowInterrupted ? true : !isInterruptedMessage(message);
 }
 
-export function ChatRuntimeProvider({ children, authenticated }: { children: ReactNode; authenticated: boolean }) {
+export function ChatRuntimeProvider({ children, authenticated, identity }: { children: ReactNode; authenticated: boolean; identity?: string }) {
   const [sessionsError, setSessionsError] = useState(false);
   const [sessions, setSessions] = useState<ChatSessionRecord[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
@@ -237,7 +237,7 @@ export function ChatRuntimeProvider({ children, authenticated }: { children: Rea
   const freshSessionIdsRef = useRef<Set<string>>(new Set());
   const refreshSessionsRequestIdRef = useRef(0);
   const pendingSessionLoadsRef = useRef<Map<string, Promise<ChatMessageRecord[]>>>(new Map());
-  const pendingTurns = useRef(new PendingTurns());
+  const pendingTurns = useRef(new PendingTurns(identity));
   const activeStreamAbortRef = useRef<AbortController | null>(null);
   const activeStreamSessionIdRef = useRef<string | null>(null);
   const manuallyStoppedSessionIdsRef = useRef<Set<string>>(new Set());

@@ -1,3 +1,4 @@
+import { sendDiscord } from "@/lib/gateway/discord";
 import { randomUUID } from "node:crypto";
 import { buildGlobalBriefing, buildOperatorStatusText } from "@/lib/autonomy/briefings";
 import { autonomyStore } from "@/lib/autonomy/store";
@@ -246,11 +247,25 @@ export async function sendGatewayMessage(
   text: string,
   options?: {
     threadKey?: string;
+    deliveryId?: string;
   },
 ): Promise<void> {
   const binding = autonomyStore.getGatewayBindingById(bindingId);
   if (!binding) {
     throw new Error("Gateway binding not found");
+  }
+  if (!binding.enabled) throw Error("Gateway disabled");
+  if (binding.kind === "discord") {
+    if (options?.threadKey && options.threadKey !== binding.target) throw Error("Discord target changed");
+    await sendDiscord(binding.target, binding.vaultSecretRef, text, () => {
+      const current = autonomyStore.getGatewayBindingById(bindingId);
+      if (!current?.enabled || current.kind !== "discord" || current.target !== binding.target
+        || current.vaultSecretRef !== binding.vaultSecretRef) throw Error("Discord authorization changed");
+    }, options?.deliveryId);
+    autonomyStore.touchGatewayBindingActivity(binding.id, "outbound");
+    await stateStore.addAction({ actor: "steward", kind: "gateway", message: "Delivered Discord gateway message",
+      context: { bindingId: binding.id } });
+    return;
   }
   if (binding.kind !== "telegram") {
     throw new Error(`Unsupported gateway binding kind: ${binding.kind}`);

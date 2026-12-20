@@ -20,7 +20,7 @@ import {
   refreshStoredAnthropicAccessToken,
 } from "@/lib/llm/anthropic-oauth";
 import { applyRequestProfile } from "@/lib/llm/request-profile";
-import { savedProviderKey } from "@/lib/llm/provider-key";
+import { currentProviderKey, savedProviderKey } from "@/lib/llm/provider-key";
 import { getProviderConfig } from "@/lib/llm/config";
 import {
   modelSupportsTemperature,
@@ -203,7 +203,7 @@ const resolveCredential = async (provider: LLMProvider): Promise<string | undefi
   if (!config) return undefined;
 
   // 1. API key stored in vault (manual entry or created via OAuth)
-  const apiKeySecret = await savedProviderKey(provider, config?.baseUrl);
+  const apiKeySecret = await savedProviderKey(provider, config?.baseUrl, config?.apiKeyVersion);
   if (apiKeySecret) return apiKeySecret;
 
   // 2. OAuth access token from vault
@@ -253,7 +253,7 @@ const buildOpenAICompatible = async (
 ): Promise<LanguageModelV3> => {
   const config = await getProviderConfig(provider);
   const meta = getProviderMeta(provider);
-  const token = await savedProviderKey(provider, config?.baseUrl)
+  const token = await savedProviderKey(provider, config?.baseUrl, config?.apiKeyVersion)
     ?? (config?.oauthTokenSecret ? await vault.getSecret(config.oauthTokenSecret) : undefined);
 
   const client = createOpenAI({
@@ -764,7 +764,7 @@ export const buildLanguageModel = async (
   switch (provider) {
     case "openai": {
       // Priority 1: Real API key (from manual entry or token-exchange during OAuth)
-      const apiKey = await vault.getSecret("llm.api.openai.key");
+      const apiKey = await currentProviderKey("openai");
       if (apiKey) {
         const client = createOpenAI({ apiKey });
         // Use Responses API for API keys (same as oneshot: sdk.responses(modelID))
@@ -787,7 +787,7 @@ export const buildLanguageModel = async (
     }
     case "anthropic": {
       const anthropicModel = normalizeProviderModel("anthropic", model) ?? model;
-      const apiKey = await vault.getSecret("llm.api.anthropic.key");
+      const apiKey = await currentProviderKey("anthropic");
       if (apiKey) {
         const client = createAnthropic({ apiKey });
         return withModelCapabilityGuards("anthropic", anthropicModel, client(anthropicModel));
@@ -871,7 +871,7 @@ export const hasProviderCredential = async (provider: LLMProvider): Promise<bool
 
   // For OpenAI, also check for OAuth token (ChatGPT backend path)
   if (provider === "openai") {
-    const apiKey = await vault.getSecret("llm.api.openai.key");
+    const apiKey = await currentProviderKey("openai");
     if (apiKey) return true;
     const config = await getProviderConfig(provider);
     const oauthTokenSecret =
@@ -883,7 +883,7 @@ export const hasProviderCredential = async (provider: LLMProvider): Promise<bool
 
   // For Anthropic, also check for OAuth token (Pro/Max flow)
   if (provider === "anthropic") {
-    const apiKey = await vault.getSecret("llm.api.anthropic.key");
+    const apiKey = await currentProviderKey("anthropic");
     if (apiKey) return true;
     const oauthToken = await vault.getSecret("llm.oauth.anthropic.access_token");
     if (oauthToken) return true;

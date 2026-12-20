@@ -4,9 +4,20 @@ See [implementation status and validation](IMPLEMENTATION_STATUS.md) for work af
 
 The initial release targets Linux AMD64. P4.3 uses one shared control plane in one trust domain. ReadOnly and Auditor site grants permit only inventory and summary reads. Owners retain grant management, address annotations and revocation replay. Delegated writes, remote execution, site credential access and independent tenant hosting are deferred. See the [site API](../api.md#delegated-site-inventory).
 
-The [P0 review](IMPLEMENTATION_STATUS.md#p0-review-build) tracks the current Linux AMD64 candidate separately from the deployed signed preview. P0.5 includes [SSH enrollment and replacement](../operator-guide.md#ssh-enrollment-and-vm-replacement) and [time-limited legacy transport exceptions](../operator-guide.md#legacy-device-connections). The earlier Debian decisions do not automatically carry over to Ubuntu. Before publication, evaluate the exact candidate under the [release policy](RELEASE_RISK.md). Stable release still requires bundle review, evidence handling review and representative recovery.
+The [P0 review](IMPLEMENTATION_STATUS.md#p0-review-build) is included in the [signed Linux AMD64 preview](../../compose.review.yml) at `52372a3`. P0.5 includes [SSH enrollment and replacement](../operator-guide.md#ssh-enrollment-and-vm-replacement) and [time-limited legacy transport exceptions](../operator-guide.md#legacy-device-connections). The earlier Debian decisions do not automatically carry over to Ubuntu. Before publication, evaluate the exact candidate under the [release policy](RELEASE_RISK.md). Stable release still requires bundle review, evidence handling review and representative recovery.
 
 Priorities run from P0 release gates to P4 expansion. Complexity is relative. **S** is a focused change, **M** spans related modules, and **L** spans subsystems or includes a persisted-data migration. Dependencies are work items below. See [engineering](ENGINEERING_AUDIT.md) for issues A–H.
+
+### Reliability review
+
+The [candidate assessment](IMPLEMENTATION_STATUS.md#reliability-and-discord-candidate) covers changes since the signed P0 preview. The tables below describe the wider acceptance criteria.
+
+| Area | Implemented for review | Remaining validation or scope |
+| --- | --- | --- |
+| P1 | Versioned provider key saves, tab-scoped retries and readback after interrupted service recovery | Live provider combinations and recovery for other mutation families. Ambiguous runs stay quarantined. |
+| P2 | Request IDs follow queued work into worker logs and audit events. Compose pins the signed P0 preview. | Verify the next signed digest and test the intended operator proxy and upgrade path. |
+| P3 | Discovery coverage preview, cancellation checks, device-level legacy approval revocation and [Discord delivery](../operator-guide.md#discord-bot-delivery) | Physical device certification remains deferred. Live Discord delivery needs an operator-selected private channel. |
+| Release | Rehearse migration and rollback, review package evidence and test release gates | Review the exact publication candidate privately. Stable release also requires sensitive evidence review and representative recovery. |
 
 ## P0 — Security and data integrity
 

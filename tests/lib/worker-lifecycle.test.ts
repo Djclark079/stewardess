@@ -202,3 +202,45 @@ it("requires a fresh capture opt-in on upgrade while preserving historical setti
   stateStore.setRuntimeSettings(settings);
   expect(stateStore.getRuntimeSettings().enablePacketIntel).toBe(false);
 });
+
+it("propagates request IDs through child jobs and audit records without mixing concurrent claims", async () => {
+  const { withJobTrace, tracedAction, traceOutcome } = await import("@/lib/runtime/job-trace");
+  const log = vi.spyOn(console, "info").mockImplementation(() => {});
+  const refs = [crypto.randomUUID(), crypto.randomUUID()];
+  for (const requestId of refs) {
+    stateStore.enqueueDurableJob("parent", { requestId, other: "private" }, requestId);
+  }
+  const parents = stateStore.claimDurableJobs(2, { kinds: ["parent"] });
+  await Promise.all(parents.map(job => withJobTrace(job, async () => {
+    await Promise.resolve();
+    stateStore.enqueueDurableJob("child", {}, job.id);
+    await stateStore.addAction({ actor: "steward", kind: "discover", message: "trace fixture", context: {} });
+    traceOutcome("completed", () => "info");
+  })));
+  expect(tracedAction({})).toEqual({});
+  const children = stateStore.claimDurableJobs(2, { kinds: ["child"] });
+  expect(children.map(j => j.payload.requestId).sort()).toEqual([...refs].sort());
+  for (const parent of parents) {
+    const row = getAuditDb().prepare("SELECT context FROM audit_events WHERE message = ? AND json_extract(context, '$.jobId') = ?")
+      .get("trace fixture", parent.id) as { context: string };
+    expect(JSON.parse(row.context)).toMatchObject({ requestId: parent.payload.requestId, attempt: 1 });
+  }
+  expect(log.mock.calls).toHaveLength(2);
+  expect(JSON.stringify(log.mock.calls)).not.toContain("private");
+});
+
+it("revokes only the selected legacy credential version without moving its vault reference", () => {
+  const at = "2026-01-01T00:00:00Z";
+  getDb().exec("INSERT OR IGNORE INTO devices(id,name,ip,type,status,autonomyTier,firstSeenAt,lastSeenAt,lastChangedAt) VALUES ('lab','test','192.0.2.2','server','online',1,'a','b','c')");
+  stateStore.upsertDeviceCredential({ id: "exception", deviceId: "lab", protocol: "mqtt", status: "validated",
+    vaultSecretRef: "fixture", scopeJson: { transportMode: "plaintext", legacyUntil: "2099-01-01" },
+    createdAt: at, updatedAt: at });
+  expect(stateStore.revokeLegacyTransport("other", "exception", at)).toBe(false);
+  expect(stateStore.revokeLegacyTransport("lab", "exception", "stale")).toBe(false);
+  expect(stateStore.revokeLegacyTransport("lab", "exception", at)).toBe(true);
+  const updated = stateStore.getDeviceCredentialById("exception")!;
+  expect(updated.scopeJson).toEqual({ transportMode: "disabled" });
+  expect(updated.status).toBe("invalid");
+  expect(updated.vaultSecretRef).toBe("fixture");
+  expect(stateStore.revokeLegacyTransport("lab", "exception", updated.updatedAt)).toBe(false);
+});

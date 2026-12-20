@@ -1,5 +1,5 @@
 import { getLocalIpv4Interfaces } from "@/lib/discovery/local";
-import { discoveryAuthorization, validScope } from "@/lib/discovery/authorization";
+import { coveragePreview, validScope } from "@/lib/discovery/authorization";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { isAuthorized } from "@/lib/auth/guard";
@@ -90,13 +90,8 @@ export async function GET(request: NextRequest) {
 
   const settings = stateStore.getRuntimeSettings(asOf);
   if (asOf) return NextResponse.json({ settings, asOf });
-  const preview = discoveryAuthorization({ ...settings, discoveryEnabled: true }, getLocalIpv4Interfaces());
   return NextResponse.json({
-    settings, asOf: null,
-    discoveryPreview: {
-      usableIfEnabled: preview.usable,
-      allAttachedIfEnabled: preview.allAttached,
-    },
+    settings, asOf: null, discoveryPreview: coveragePreview(settings, getLocalIpv4Interfaces()),
   }, { headers: { "Cache-Control": "no-store" } });
 }
 
@@ -105,6 +100,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  if (request.nextUrl.searchParams.get("preview") === "1") {
+    const draft = schema.pick({ discoveryAllow: true, discoveryExclude: true, discoveryInterfaces: true })
+      .strict().safeParse(await request.json().catch(() => null));
+    if (!draft.success) return NextResponse.json({ error: "Invalid discovery settings" }, { status: 400 });
+    return NextResponse.json(coveragePreview({ ...draft.data, discoveryEnabled: true }, getLocalIpv4Interfaces()),
+      { headers: { "Cache-Control": "no-store" } });
+  }
   const parsed = schema.safeParse(await request.json());
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });

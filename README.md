@@ -22,7 +22,7 @@
 
 Stewardess is a self-hosted IT assistant for small networks. It keeps a local inventory of devices and dependencies, investigates incidents, and helps operators decide what to fix. Ask questions in chat, inspect the evidence, and review proposed changes before they run.
 
-> **Ubuntu 26.04 and Node.js 26 LTS preview for Linux AMD64.** The [signed image built from `c4468fc`](https://github.com/Djclark079/stewardess/actions/runs/50564625180) is for isolated evaluation. Compatibility tests use simulators. Physical device certification, production package review, sensitive evidence handling review, and recovery testing with representative data remain open. See [implementation status and test results](./docs/stewardess/IMPLEMENTATION_STATUS.md). The [SSH enrollment and VM replacement controls](./docs/operator-guide.md#ssh-enrollment-and-vm-replacement) require a newer build than this signed preview.
+> **Ubuntu 26.04 and Node.js 26 LTS preview for Linux AMD64.** The [signed image built from `52372a3`](https://github.com/Djclark079/stewardess/actions/runs/50580752800) is for isolated evaluation. Compatibility tests use simulators. Physical device certification, production package review, sensitive evidence handling review, and recovery testing with representative data remain open. See [implementation status and test results](./docs/stewardess/IMPLEMENTATION_STATUS.md). The [SSH enrollment and VM replacement controls](./docs/operator-guide.md#ssh-enrollment-and-vm-replacement) are included in this preview.
 
 ## Quickstart
 
@@ -63,7 +63,7 @@ docker compose -f compose.review.yml exec steward cat /app/.steward/setup-code
 - **Inventory and topology.** Track device health, services, credentials, and dependencies. Global Owners can add [IPv6 and overlay annotations](./docs/api.md#dual-stack-inventory-annotations) for inventory only.
 - **Incident response.** Use the inbox, investigations, missions, and briefings to track problems over time. Review playbook decisions and check [interrupted work](./docs/operator-guide.md#worker-startup-and-interrupted-playbooks) before retrying.
 - **Chat and widgets.** Ask about live state using a hosted provider or a [local OpenAI-compatible endpoint](./docs/operator-guide.md#openai-compatible-provider-profiles). Chat preserves tool evidence across automatic continuations, rejects target substitutions during argument repair, and requires a confirmed write to report a widget save. Failure messages retain specific details after redaction.
-- **Notifications.** Send updates to Telegram or a [direct HTTPS webhook](./docs/operator-guide.md#notification-destinations). Telegram approval commands direct you to sign in. Make decisions in **Jobs → Pending**.
+- **Notifications.** The review branch adds [Discord bot delivery](./docs/operator-guide.md#discord-bot-delivery) alongside Telegram and a [direct HTTPS webhook](./docs/operator-guide.md#notification-destinations). Telegram approval commands direct you to sign in. Make decisions in **Jobs → Pending**.
 - **Site access.** Delegated ReadOnly and Auditor roles can view site inventory and summaries on a [shared control plane](./docs/api.md#delegated-site-inventory). Sites share one trust domain.
 - **Extensions.** Install signed packs. Custom JavaScript is limited to signed scoring profiles in a separate network-isolated runner. See the [Packs SDK](./docs/packs-sdk.md) for supported extensions.
 

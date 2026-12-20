@@ -1436,6 +1436,24 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
   const [savingToken, setSavingToken] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "ok" | "error"; message: string } | null>(null);
   const [runtimeDraft, setRuntimeDraft] = useState(runtimeSettings);
+  const [coverage, setCoverage] = useState<{ draft: string; text: string }>();
+  const scopeDraft = JSON.stringify({
+    discoveryInterfaces: runtimeDraft.discoveryInterfaces, discoveryAllow: runtimeDraft.discoveryAllow,
+    discoveryExclude: runtimeDraft.discoveryExclude,
+  });
+  async function previewCoverage() {
+    try {
+      const response = await fetch("/api/settings/runtime?preview=1", withClientApiToken({
+        method: "POST", headers: { "Content-Type": "application/json" }, body: scopeDraft,
+      }));
+      if (!response.ok) throw Error();
+      const result = await response.json();
+      setCoverage({ draft: scopeDraft, text: [
+        result.usableIfEnabled ? "An attached network matches." : "No usable coverage.",
+        ...result.reasons, "This checks settings only. Reachability is untested.",
+      ].join(" ") });
+    } catch { setCoverage({ draft: scopeDraft, text: "Could not preview these settings. Check your access and network entries." }); }
+  }
   const [systemDraft, setSystemDraft] = useState(systemSettings);
   const [tokenDeadline, setTokenDeadline] = useState("");
   const [tokenRole, setTokenRole] = useState<typeof authSettings.apiTokenRole>("ReadOnly");
@@ -1581,10 +1599,10 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
       setFeedback({
         type: "ok",
         message: result.started
-          ? "Scanner cycle started. Live updates are streaming."
+          ? `Scanner cycle queued. Request ${result.requestId}`
           : parts
             ? `Scanner cycle complete: ${parts}`
-            : "Scanner cycle trigger accepted.",
+            : "Scanner cycle already queued.",
       });
     } catch (err) {
       setFeedback({
@@ -2200,6 +2218,8 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
                       }} />
                   </label>
                 ))}
+                <Button type="button" variant="outline" onClick={() => void previewCoverage()}>Preview coverage without scanning</Button>
+                {coverage?.draft === scopeDraft && <p role="status" className="text-xs">{coverage.text}</p>}
                 <SettingsToggleRow
                   label="Enable mDNS discovery"
                   checked={runtimeDraft.enableMdnsDiscovery}

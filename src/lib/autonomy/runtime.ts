@@ -1,3 +1,4 @@
+import { withJobTrace } from "@/lib/runtime/job-trace";
 import { randomUUID } from "node:crypto";
 import { buildGlobalBriefing } from "@/lib/autonomy/briefings";
 import { sendGatewayMessage } from "@/lib/autonomy/gateway";
@@ -1024,7 +1025,7 @@ async function runBriefingJob(payload: Record<string, unknown>): Promise<{ summa
       createdAt: requestedAt,
     });
 
-    if (shadowMode || !binding.target) {
+    if (shadowMode || !binding.enabled || !binding.target) {
       continue;
     }
 
@@ -1077,7 +1078,7 @@ async function runGatewayDeliveryJob(payload: Record<string, unknown>): Promise<
   }
 
   try {
-    await sendGatewayMessage(bindingId, text, { threadKey });
+    await sendGatewayMessage(bindingId, text, { threadKey, deliveryId });
     const deliveredAt = nowIso();
     if (briefingId) {
       autonomyStore.markBriefingDelivered(briefingId, deliveredAt);
@@ -1167,15 +1168,15 @@ export function ensureAutonomyBootstrap(): void {
   autonomyStore.ensureBootstrap();
 }
 
-export function enqueueMissionJob(missionId: string, requestedAt = nowIso()): void {
+export function enqueueMissionJob(missionId: string, requestedAt = nowIso(), requestId?: string) {
   const mission = autonomyStore.getMissionById(missionId);
   if (!mission) {
     return;
   }
-  stateStore.enqueueDurableJob(
+  return stateStore.enqueueDurableJob(
     MISSION_JOB_KIND,
     {
-      missionId,
+      missionId, requestId,
       requestedAt,
     },
     dedupeKeyForMissionRun(mission, requestedAt),
@@ -1194,18 +1195,19 @@ export function enqueueInvestigationJob(investigationId: string, requestedAt = n
 }
 
 export function enqueueBriefingCompilationJob(input: {
+  requestId?: string;
   missionId?: string;
   subagentId?: string;
   bindingId?: string;
   shadowMode?: boolean;
   reason?: string;
   requestedAt?: string;
-}): void {
+}) {
   const requestedAt = input.requestedAt ?? nowIso();
-  stateStore.enqueueDurableJob(
+  return stateStore.enqueueDurableJob(
     BRIEFING_JOB_KIND,
     {
-      missionId: input.missionId,
+      missionId: input.missionId, requestId: input.requestId,
       subagentId: input.subagentId,
       bindingId: input.bindingId,
       shadowMode: input.shadowMode ?? false,
@@ -1309,32 +1311,34 @@ export async function processAutonomyJobs(limit = 4, mayClaim = () => true): Pro
     const [job] = stateStore.claimDurableJobs(1, { kinds: Array.from(AUTONOMY_JOB_KINDS) });
     if (!job) break;
     if (!stateStore.ownsDurableJob(job)) continue;
-    try {
-      if (job.kind === MISSION_JOB_KIND) {
-        const missionId = typeof job.payload.missionId === "string" ? job.payload.missionId : "";
-        await runMissionJob(missionId);
-      } else if (job.kind === INVESTIGATION_JOB_KIND) {
-        const investigationId = typeof job.payload.investigationId === "string" ? job.payload.investigationId : "";
-        await runInvestigationJob(investigationId);
-      } else if (job.kind === BRIEFING_JOB_KIND) {
-        await runBriefingJob(job.payload);
-      } else if (job.kind === APPROVAL_FOLLOWUP_JOB_KIND) {
-        await runApprovalFollowupJob(job.payload);
-      } else if (job.kind === CHANNEL_DELIVERY_JOB_KIND) {
-        await runGatewayDeliveryJob(job.payload);
-      }
+    await withJobTrace(job, async () => {
+      try {
+        if (job.kind === MISSION_JOB_KIND) {
+          const missionId = typeof job.payload.missionId === "string" ? job.payload.missionId : "";
+          await runMissionJob(missionId);
+        } else if (job.kind === INVESTIGATION_JOB_KIND) {
+          const investigationId = typeof job.payload.investigationId === "string" ? job.payload.investigationId : "";
+          await runInvestigationJob(investigationId);
+        } else if (job.kind === BRIEFING_JOB_KIND) {
+          await runBriefingJob(job.payload);
+        } else if (job.kind === APPROVAL_FOLLOWUP_JOB_KIND) {
+          await runApprovalFollowupJob(job.payload);
+        } else if (job.kind === CHANNEL_DELIVERY_JOB_KIND) {
+          await runGatewayDeliveryJob(job.payload);
+        }
 
-      stateStore.completeDurableJob(job, {
-        clearIdempotencyKey: job.kind === INVESTIGATION_JOB_KIND,
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      stateStore.failDurableJob(
-        job,
-        message,
-        Math.min(30 * 60_000, 60_000 * Math.max(1, job.attempts)),
-      );
-    }
+        stateStore.completeDurableJob(job, {
+          clearIdempotencyKey: job.kind === INVESTIGATION_JOB_KIND,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        stateStore.failDurableJob(
+          job,
+          message,
+          Math.min(30 * 60_000, 60_000 * Math.max(1, job.attempts)),
+        );
+      }
+    });
     if (index < limit - 1) {
       await yieldToEventLoop();
     }

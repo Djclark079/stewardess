@@ -177,7 +177,10 @@ describe("autonomy routes", () => {
     );
 
     expect(runResponse.status).toBe(202);
-    expect(mocks.enqueueMissionJob).toHaveBeenCalledWith("mission-1");
+    const requestId = runResponse.headers.get("X-Request-Id");
+    expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect((await runResponse.json()).requestId).toBe(requestId);
+    expect(mocks.enqueueMissionJob).toHaveBeenCalledWith("mission-1", undefined, requestId);
 
     const briefingResponse = await queueBriefing(
       new Request("http://localhost/api/briefings", {
@@ -190,12 +193,31 @@ describe("autonomy routes", () => {
     );
 
     expect(briefingResponse.status).toBe(202);
+    const briefingId = briefingResponse.headers.get("X-Request-Id");
+    expect(briefingId).not.toBe(requestId);
     expect(mocks.enqueueBriefingCompilationJob).toHaveBeenCalledWith(
       expect.objectContaining({
+        requestId: briefingId,
         missionId: "mission-1",
         reason: "manual",
       }),
     );
+  });
+
+  it("creates outbound Discord bindings without exposing tokens or setting Telegram webhooks", async () => {
+    const botToken = "synthetic.discord.bot-secret";
+    const create = (target: string) => createBinding(new Request("http://localhost/api/gateway/bindings", {
+      method: "POST", body: JSON.stringify({ kind: "discord", name: "Ops", target, botToken }),
+    }) as never);
+    expect((await create("https://fixture.invalid")).status).toBe(400);
+    expect(mocks.setSecret).not.toHaveBeenCalled();
+    const res = await create("123456789012345678");
+    expect(res.status).toBe(201);
+    const data = await res.json();
+    expect(data.binding).toMatchObject({ kind: "discord", configJson: { transportMode: "outbound" }, hasSecret: true });
+    expect(mocks.setSecret).toHaveBeenCalledWith(expect.stringMatching(/^gateway[.]discord[.]/), botToken);
+    expect(mocks.syncTelegramWebhook).not.toHaveBeenCalled();
+    expect(JSON.stringify([data, mocks.addAction.mock.calls, mocks.upsertGatewayBinding.mock.calls])).not.toContain(botToken);
   });
 
   it("creates gateway bindings and stores the Telegram token", async () => {

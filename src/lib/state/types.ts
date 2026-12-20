@@ -510,7 +510,7 @@ export interface AssuranceRun {
   evaluatedAt: string;
 }
 
-export type NotificationChannelKind = "telegram" | "webhook";
+export type NotificationChannelKind = "telegram" | "webhook" | "discord";
 
 export type NotificationEventKind =
   | "incident.opened"
@@ -1362,6 +1362,7 @@ export type LLMProvider =
   | "custom";
 
 export interface ProviderConfig {
+  apiKeyVersion?: string;
   provider: LLMProvider;
   enabled: boolean;
   model: string;

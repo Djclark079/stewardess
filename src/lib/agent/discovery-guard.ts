@@ -1,3 +1,13 @@
+// Next may load route and worker modules separately in the same process.
+const shared = globalThis as typeof globalThis & { stewardDiscoveryGuards?: Set<DiscoveryGuard> };
+const guards = shared.stewardDiscoveryGuards ??= new Set<DiscoveryGuard>();
+
+export function recheckDiscoveryGuards() {
+  for (const guard of guards) {
+    try { guard.check(); } catch { /* check closes the revoked guard */ }
+  }
+}
+
 // Stop accepting results as soon as the cycle loses its lease, authorization
 // or deadline. Closing the guard is permanent even if authority later returns.
 export class DiscoveryGuard {
@@ -10,6 +20,7 @@ export class DiscoveryGuard {
       try { this.check(); } catch { /* The abort signal conveys revocation. */ }
     }, 1000);
     this.timer.unref?.();
+    guards.add(this);
   }
 
   check = () => {
@@ -23,6 +34,7 @@ export class DiscoveryGuard {
   };
 
   close() {
+    guards.delete(this);
     clearInterval(this.timer);
     this.controller.abort();
   }

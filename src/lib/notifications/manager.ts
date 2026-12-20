@@ -1,3 +1,5 @@
+import { sendDiscord } from "@/lib/gateway/discord";
+import { withJobTrace } from "@/lib/runtime/job-trace";
 import { z } from "zod";
 import { createHash, randomUUID } from "node:crypto";
 import { maskSecrets } from "@/lib/llm/prompt-firewall";
@@ -97,6 +99,7 @@ const telegramOptions = z.object({
 }).strict();
 
 export function channelOptions(kind: NotificationChannel["kind"], config: unknown) {
+  if (kind === "discord") return z.strictObject({}).safeParse(config).data;
   return (kind === "webhook" ? webhookOptions : telegramOptions).safeParse(config).data;
 }
 
@@ -185,6 +188,10 @@ async function deliverWebhook(channel: NotificationChannel, event: NotificationE
 async function deliverNotification(channel: NotificationChannel, event: NotificationEventInput, dispatch: Dispatch): Promise<void> {
   if (!channelOptions(channel.kind, channel.configJson)) {
     throw new DeliveryFailure("Replace unsupported notification settings before delivery");
+  }
+  if (channel.kind === "discord") {
+    await sendDiscord(channel.target, channel.vaultSecretRef, notificationText(event), dispatch.check, dispatch.delivery.id);
+    return;
   }
   if (channel.kind === "telegram") {
     await deliverTelegram(channel, event, dispatch);
@@ -309,84 +316,86 @@ export async function processNotificationJobs(limit = 25, mayClaim = () => true)
     if (!job) break;
     claimed++;
     if (!stateStore.ownsDurableJob(job)) continue;
-    const deliveryId = typeof job.payload.deliveryId === "string" ? job.payload.deliveryId : "";
-    const channelId = typeof job.payload.channelId === "string" ? job.payload.channelId : "";
-    const event = safeEvent(asRecord(job.payload.event) as unknown as NotificationEventInput);
+    await withJobTrace(job, async () => {
+      const deliveryId = typeof job.payload.deliveryId === "string" ? job.payload.deliveryId : "";
+      const channelId = typeof job.payload.channelId === "string" ? job.payload.channelId : "";
+      const event = safeEvent(asRecord(job.payload.event) as unknown as NotificationEventInput);
 
-    let delivery = deliveryId ? stateStore.getNotificationDeliveryById(deliveryId) : null;
-    const channel = channelId ? stateStore.getNotificationChannelById(channelId) : null;
-    if (!delivery && channel && deliveryId && typeof job.payload.deliveryCreatedAt === "string") {
-      stateStore.upsertNotificationDelivery(pendingDelivery(deliveryId, channelId, event, job.payload.deliveryCreatedAt), true);
-      delivery = stateStore.getNotificationDeliveryById(deliveryId);
-    }
-    if (delivery?.status === "delivered") {
-      stateStore.completeDurableJob(job);
-      continue;
-    }
-    const eligible = (current: NotificationChannel | null) => current !== null
-      && channelMatchesEvent(current, event) && destinationBinding(current) === job.payload.destinationBinding;
-    if (!delivery || delivery.channelId !== channelId || !channel || !eligible(channel)) {
-      if (delivery) {
+      let delivery = deliveryId ? stateStore.getNotificationDeliveryById(deliveryId) : null;
+      const channel = channelId ? stateStore.getNotificationChannelById(channelId) : null;
+      if (!delivery && channel && deliveryId && typeof job.payload.deliveryCreatedAt === "string") {
+        stateStore.upsertNotificationDelivery(pendingDelivery(deliveryId, channelId, event, job.payload.deliveryCreatedAt), true);
+        delivery = stateStore.getNotificationDeliveryById(deliveryId);
+      }
+      if (delivery?.status === "delivered") {
+        stateStore.completeDurableJob(job);
+        return;
+      }
+      const eligible = (current: NotificationChannel | null) => current !== null
+        && channelMatchesEvent(current, event) && destinationBinding(current) === job.payload.destinationBinding;
+      if (!delivery || delivery.channelId !== channelId || !channel || !eligible(channel)) {
+        if (delivery) {
+          stateStore.upsertNotificationDelivery({
+            ...delivery,
+            status: "failed",
+            attempts: delivery.attempts + 1,
+            lastError: "Notification destination missing, changed or no longer eligible",
+            updatedAt: nowIso(),
+          });
+        }
+        stateStore.completeDurableJob(job);
+        failed += 1;
+        return;
+      }
+
+      try {
+        await deliverNotification(channel, event, {
+          delivery,
+          check() {
+            // Vault reads yield. Recheck the claim and receiver immediately before fetch.
+            if (!stateStore.ownsDurableJob(job) || !eligible(stateStore.getNotificationChannelById(channelId))) {
+              throw new DeliveryFailure("Notification authorization changed before dispatch");
+            }
+          },
+        });
+      } catch (error) {
+        if (!stateStore.ownsDurableJob(job)) return;
+        const message = error instanceof DeliveryFailure ? error.message : "Notification delivery failed. Check destination and vault access.";
         stateStore.upsertNotificationDelivery({
           ...delivery,
           status: "failed",
           attempts: delivery.attempts + 1,
-          lastError: "Notification destination missing, changed or no longer eligible",
+          lastError: message,
           updatedAt: nowIso(),
         });
+        stateStore.failDurableJob(job, message, Math.min(15 * 60_000, 30_000 * Math.max(1, job.attempts)));
+        failed += 1;
+        return;
       }
-      stateStore.completeDurableJob(job);
-      failed += 1;
-      continue;
-    }
-
-    try {
-      await deliverNotification(channel, event, {
-        delivery,
-        check() {
-          // Vault reads yield. Recheck the claim and receiver immediately before fetch.
-          if (!stateStore.ownsDurableJob(job) || !eligible(stateStore.getNotificationChannelById(channelId))) {
-            throw new DeliveryFailure("Notification authorization changed before dispatch");
-          }
-        },
-      });
-    } catch (error) {
-      if (!stateStore.ownsDurableJob(job)) continue;
-      const message = error instanceof DeliveryFailure ? error.message : "Notification delivery failed. Check destination and vault access.";
+      // A failed queue acknowledgement must never downgrade a recorded delivery.
+      if (!stateStore.ownsDurableJob(job)) return;
       stateStore.upsertNotificationDelivery({
         ...delivery,
-        status: "failed",
+        status: "delivered",
         attempts: delivery.attempts + 1,
-        lastError: message,
+        lastError: undefined,
+        deliveredAt: nowIso(),
         updatedAt: nowIso(),
       });
-      stateStore.failDurableJob(job, message, Math.min(15 * 60_000, 30_000 * Math.max(1, job.attempts)));
-      failed += 1;
-      continue;
-    }
-    // A failed queue acknowledgement must never downgrade a recorded delivery.
-    if (!stateStore.ownsDurableJob(job)) continue;
-    stateStore.upsertNotificationDelivery({
-      ...delivery,
-      status: "delivered",
-      attempts: delivery.attempts + 1,
-      lastError: undefined,
-      deliveredAt: nowIso(),
-      updatedAt: nowIso(),
-    });
-    stateStore.completeDurableJob(job);
-    delivered += 1;
+      stateStore.completeDurableJob(job);
+      delivered += 1;
 
-    void stateStore.addAction({
-      actor: "steward",
-      kind: "notification",
-      message: `Delivered ${event.kind} notification via ${channel.kind}`,
-      context: {
-        channelId: channel.id,
-        deliveryId: delivery.id,
-        eventKind: event.kind,
-        eventRef: event.eventRef,
-      },
+      void stateStore.addAction({
+        actor: "steward",
+        kind: "notification",
+        message: `Delivered ${event.kind} notification via ${channel.kind}`,
+        context: {
+          channelId: channel.id,
+          deliveryId: delivery.id,
+          eventKind: event.kind,
+          eventRef: event.eventRef,
+        },
+      });
     });
   }
 

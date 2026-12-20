@@ -18,7 +18,8 @@ export async function GET(request: NextRequest) {
   const configs = await listProviderConfigs();
   for (const meta of PROVIDER_REGISTRY) {
     if (!meta.requiresApiKey && !meta.supportsOAuth) {
-      results[meta.id] = Boolean(await savedProviderKey(meta.id, configs.find(c => c.provider === meta.id)?.baseUrl));
+      const config = configs.find(c => c.provider === meta.id);
+      results[meta.id] = Boolean(await savedProviderKey(meta.id, config?.baseUrl, config?.apiKeyVersion));
     } else {
       results[meta.id] = await hasProviderCredential(meta.id as LLMProvider);
     }

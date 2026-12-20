@@ -236,7 +236,7 @@ export interface StewardContextValue {
 
   // Mutations
   refresh: () => Promise<void>;
-  runAgentCycle: () => Promise<{ started: boolean; summary?: Record<string, number> }>;
+  runAgentCycle: () => Promise<{ started: boolean; requestId?: string; summary?: Record<string, number> }>;
   addDevice: (name: string, ip: string) => Promise<void>;
   renameDevice: (id: string, name: string) => Promise<void>;
   updateIncidentStatus: (id: string, status: Incident["status"]) => Promise<void>;
@@ -519,12 +519,13 @@ export function StewardProvider({ children }: { children: ReactNode }) {
   const authRequired = useMemo(() => requiresInteractiveAuth(authStatus), [authStatus]);
 
   const runAgentCycle = useCallback(async () => {
-    const result = await fetchJson<{ ok: boolean; started?: boolean; summary?: Record<string, number> }>(
+    const result = await fetchJson<{ ok: boolean; started?: boolean; requestId?: string; summary?: Record<string, number> }>(
       "/api/agent/run",
       { method: "POST" },
     );
     return {
       started: result.started ?? false,
+      requestId: result.requestId,
       summary: result.summary,
     };
   }, []);

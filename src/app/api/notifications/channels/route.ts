@@ -1,3 +1,4 @@
+import { discordTarget, discordToken } from "@/lib/gateway/discord";
 import { randomUUID } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
@@ -17,7 +18,7 @@ const eventKindSchema = z.enum([
 
 const createChannelSchema = z.object({
   name: z.string().trim().min(1).max(120),
-  kind: z.enum(["telegram", "webhook"]),
+  kind: z.enum(["telegram", "webhook", "discord"]),
   enabled: z.boolean().optional(),
   target: z.string().trim().min(1).max(2048),
   eventKinds: z.array(eventKindSchema).min(1).max(12),
@@ -44,6 +45,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
   }
 
+  if (payload.data.kind === "discord" && (!discordTarget(payload.data.target) || !discordToken(payload.data.secret))) {
+    return NextResponse.json({ error: "Provide the Discord channel ID and bot token." }, { status: 400 });
+  }
   if (!channelOptions(payload.data.kind, payload.data.configJson ?? {})) {
     return NextResponse.json({ error: "Unsupported notification settings. Use secret for credentials." }, { status: 400 });
   }

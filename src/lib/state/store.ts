@@ -1,3 +1,5 @@
+import { recheckDiscoveryGuards } from "@/lib/agent/discovery-guard";
+import { tracePayload, tracedAction, traceOutcome } from "@/lib/runtime/job-trace";
 import { validScope } from "@/lib/discovery/authorization";
 import { auditContext, maskSecrets } from "@/lib/llm/prompt-firewall";
 import { randomUUID } from "node:crypto";
@@ -240,6 +242,7 @@ function providerConfigFromRow(row: Record<string, unknown>): ProviderConfig {
   if (row.oauthScopes) config.oauthScopes = JSON.parse(row.oauthScopes as string) as string[];
   if (row.baseUrl) config.baseUrl = row.baseUrl as string;
   if (row.temperatureMode === "omit" || row.temperatureMode === "send" || row.temperatureMode === "auto") config.temperatureMode = row.temperatureMode;
+  if (row.apiKeyVersion) config.apiKeyVersion = String(row.apiKeyVersion);
   if (row.requestProfile) config.requestProfile = requestProfileSchema.parse(JSON.parse(String(row.requestProfile)));
   if (row.apiStyle === "chat" || row.apiStyle === "responses") config.apiStyle = row.apiStyle;
   if (row.extraHeaders) config.extraHeaders = JSON.parse(row.extraHeaders as string) as Record<string, string>;
@@ -1935,7 +1938,7 @@ class StateStore {
   }
 
   async addAction(log: Omit<ActionLog, "id" | "at">): Promise<void> {
-    this.writeAction({ ...log, id: randomUUID(), at: new Date().toISOString() });
+    this.writeAction({ ...log, context: tracedAction(log.context), id: randomUUID(), at: new Date().toISOString() });
   }
 
   recordInventoryChange(actor: string, siteId: string, deviceId: string, addressId: string, remove: boolean) {
@@ -2299,10 +2302,11 @@ class StateStore {
 
   private writeProviderConfig(db: Database.Database, config: ProviderConfig): void {
     db.prepare(`
-      INSERT OR REPLACE INTO provider_configs (provider, enabled, model, oauthTokenSecret, oauthAuthUrl, oauthTokenUrl, oauthScopes, baseUrl, extraHeaders, temperatureMode, apiStyle, requestProfile, updatedAt)
-      VALUES (@provider, @enabled, @model, @oauthTokenSecret, @oauthAuthUrl, @oauthTokenUrl, @oauthScopes, @baseUrl, @extraHeaders, @temperatureMode, @apiStyle, @requestProfile, @updatedAt)
+      INSERT OR REPLACE INTO provider_configs (provider, enabled, model, oauthTokenSecret, oauthAuthUrl, oauthTokenUrl, oauthScopes, baseUrl, extraHeaders, temperatureMode, apiStyle, requestProfile, apiKeyVersion, updatedAt)
+      VALUES (@provider, @enabled, @model, @oauthTokenSecret, @oauthAuthUrl, @oauthTokenUrl, @oauthScopes, @baseUrl, @extraHeaders, @temperatureMode, @apiStyle, @requestProfile, @apiKeyVersion, @updatedAt)
     `).run({
       provider: config.provider, enabled: config.enabled ? 1 : 0, model: config.model,
+      apiKeyVersion: config.apiKeyVersion ?? null,
       oauthTokenSecret: config.oauthTokenSecret ?? null,
       oauthAuthUrl: config.oauthAuthUrl ?? null, oauthTokenUrl: config.oauthTokenUrl ?? null,
       oauthScopes: config.oauthScopes ? JSON.stringify(config.oauthScopes) : null,
@@ -2944,6 +2948,7 @@ class StateStore {
       });
       write();
     });
+    recheckDiscoveryGuards();
   }
 
   setSystemSettings(
@@ -3249,7 +3254,7 @@ class StateStore {
       `).run({
         id: `job:${randomUUID()}`,
         kind,
-        payload: JSON.stringify(payload),
+        payload: JSON.stringify(tracePayload(payload)),
         idempotencyKey,
         runAfter: runAfter ?? now,
         createdAt: now,
@@ -3368,12 +3373,12 @@ class StateStore {
           idempotencyKey = CASE WHEN ? THEN NULL ELSE idempotencyKey END
       WHERE id = ? AND status = 'processing' AND attempts = ?
     `).run(new Date().toISOString(), options?.clearIdempotencyKey ? 1 : 0, claim.id, claim.attempts).changes === 1);
-    if (completed) this.maybePruneCompletedDurableJobs();
+    if (completed) { traceOutcome("completed", () => this.getRuntimeSettings().workerLogLevel); this.maybePruneCompletedDurableJobs(); }
     return completed;
   }
 
   failDurableJob(claim: { id: string; attempts: number }, errorMessage: string, retryAfterMs = 60_000): boolean {
-    return this.withAuditDbRecovery("StateStore.failDurableJob", (auditDb) => {
+    const retried = this.withAuditDbRecovery("StateStore.failDurableJob", (auditDb) => {
       const now = Date.now();
       return auditDb.prepare(`
         UPDATE durable_jobs
@@ -3387,6 +3392,8 @@ class StateStore {
         claim.attempts,
       ).changes === 1;
     });
+    if (retried) traceOutcome("retry", () => this.getRuntimeSettings().workerLogLevel);
+    return retried;
   }
 
   hasDurableJobsInFlight(kinds: string[]): boolean {
@@ -4346,6 +4353,17 @@ class StateStore {
       const row = db.prepare("SELECT * FROM device_credentials WHERE id = ? LIMIT 1").get(id) as Record<string, unknown> | undefined;
       return row ? deviceCredentialFromRow(row) : null;
     });
+  }
+
+  revokeLegacyTransport(deviceId: string, id: string, updatedAt: string): boolean {
+    return this.withDbRecovery("StateStore.revokeLegacyTransport", db => db.prepare(`
+      UPDATE device_credentials
+      SET scopeJson = json_remove(json_set(scopeJson, '$.transportMode', 'disabled'), '$.legacyUntil'),
+          status = 'invalid', lastValidatedAt = NULL, updatedAt = ?
+      WHERE deviceId = ? AND id = ? AND updatedAt = ?
+        AND protocol IN ('mqtt', 'telnet', 'winrm')
+        AND json_extract(scopeJson, '$.transportMode') IN ('plaintext', 'unverified')
+    `).run(new Date().toISOString(), deviceId, id, updatedAt).changes === 1);
   }
 
   upsertDeviceCredential(credential: DeviceCredential): DeviceCredential {
