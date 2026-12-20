@@ -1,3 +1,4 @@
+import { recheckDiscoveryGuards } from "@/lib/agent/discovery-guard";
 import { tracePayload, tracedAction, traceOutcome } from "@/lib/runtime/job-trace";
 import { validScope } from "@/lib/discovery/authorization";
 import { auditContext, maskSecrets } from "@/lib/llm/prompt-firewall";
@@ -2947,6 +2948,7 @@ class StateStore {
       });
       write();
     });
+    recheckDiscoveryGuards();
   }
 
   setSystemSettings(
@@ -4351,6 +4353,17 @@ class StateStore {
       const row = db.prepare("SELECT * FROM device_credentials WHERE id = ? LIMIT 1").get(id) as Record<string, unknown> | undefined;
       return row ? deviceCredentialFromRow(row) : null;
     });
+  }
+
+  revokeLegacyTransport(deviceId: string, id: string, updatedAt: string): boolean {
+    return this.withDbRecovery("StateStore.revokeLegacyTransport", db => db.prepare(`
+      UPDATE device_credentials
+      SET scopeJson = json_remove(json_set(scopeJson, '$.transportMode', 'disabled'), '$.legacyUntil'),
+          status = 'invalid', lastValidatedAt = NULL, updatedAt = ?
+      WHERE deviceId = ? AND id = ? AND updatedAt = ?
+        AND protocol IN ('mqtt', 'telnet', 'winrm')
+        AND json_extract(scopeJson, '$.transportMode') IN ('plaintext', 'unverified')
+    `).run(new Date().toISOString(), deviceId, id, updatedAt).changes === 1);
   }
 
   upsertDeviceCredential(credential: DeviceCredential): DeviceCredential {

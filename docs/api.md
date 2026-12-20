@@ -196,3 +196,7 @@ Channel writes recheck administrator access and compare the saved channel after 
 Successful manual scanner, mission and briefing requests return a server-generated UUID in `X-Request-Id` and `requestId`. Check `started` or `queued` before assuming a new job exists. A duplicate request has its own audit entry and does not replace the original job's reference. Approval requests retain their own request IDs.
 
 Worker audit actions include the request ID, job ID and attempt. Child jobs inherit the request ID and retries retain it. At worker log level `info`, filter structured logs by request ID for queue acknowledgements. A retry emits a warning. A queue acknowledgement records completion of processing, which can include a denied or quarantined operation. Check the operation evidence for the outcome.
+
+An administrator can POST `discoveryAllow`, `discoveryExclude` and `discoveryInterfaces` arrays to `/api/settings/runtime?preview=1` for a read-only assessment of the draft. The response includes `usableIfEnabled`, `allAttachedIfEnabled` and `reasons`.
+
+To withdraw an insecure transport approval, POST `{"action":"revoke-legacy","updatedAt":"<current credential timestamp>"}` to `/api/devices/{id}/credentials/{credentialId}`. A stale or ineligible request returns 409.

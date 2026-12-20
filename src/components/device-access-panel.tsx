@@ -583,7 +583,7 @@ export function DeviceAccessPanel({
                   <div className="min-w-0 flex-1 space-y-1">
                     <p className="font-medium">{credentialProtocolLabel(credential.protocol)}</p>
                     <p className="text-muted-foreground">{credential.accountLabel ?? "no username"}</p>
-                    <TransportWarning scope={credential.scopeJson} />
+                    <TransportWarning scope={credential.scopeJson} deviceId={deviceId} id={credential.id} updatedAt={credential.updatedAt} refresh={refresh} />
                     <p className="text-[10px] text-muted-foreground">
                       Manually entered credential
                     </p>

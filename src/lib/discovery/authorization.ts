@@ -88,3 +88,20 @@ export function authorizedCaptureInterface(settings: DiscoveryAuthority, interfa
   const name = settings.discoveryInterfaces?.find(value => interfaces.some(item => item.name === value));
   return name && name !== "any" && !/^[-0-9]+$/.test(name) ? name : null;
 }
+
+// Evaluate saved or draft grants without dispatching a collector or probing a host.
+export function coveragePreview(scope: Scope, interfaces: LocalIpv4Interface[]) {
+  const enabled = { ...scope, discoveryEnabled: true };
+  const preview = discoveryAuthorization(enabled, interfaces);
+  const reasons: string[] = [];
+  if (!validScope(enabled)) reasons.push("Enter a named interface and canonical IPv4 networks. Check exclusions too.");
+  else {
+    const missing = enabled.discoveryInterfaces!.filter(name => !interfaces.some(item => item.name === name));
+    if (missing.length) reasons.push("Unavailable interfaces: " + missing.join(", "));
+    const unfiltered = discoveryAuthorization({ ...enabled, discoveryExclude: [] }, interfaces);
+    if (!unfiltered.usable) reasons.push("No selected interface overlaps the allowed networks. Check container placement and attached networks.");
+    else if (!preview.usable) reasons.push("Exclusions cover the entire allowed range.");
+    else if (!preview.allAttached) reasons.push("Partial scope. Collectors requiring full coverage will stay off.");
+  }
+  return { usableIfEnabled: preview.usable, allAttachedIfEnabled: preview.allAttached, reasons };
+}

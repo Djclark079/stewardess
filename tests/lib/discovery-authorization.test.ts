@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { discoveryAuthorization, discoveryCheckpoint, validScope } from "@/lib/discovery/authorization";
+import { coveragePreview, discoveryAuthorization, discoveryCheckpoint, validScope } from "@/lib/discovery/authorization";
 
 const fixture = [{ name: "lab", ip: "192.0.2.2", netmask: "255.255.255.0", virtual: false }];
 const policy = { discoveryEnabled: true, discoveryAllow: ["192.0.2.0/24"], discoveryInterfaces: ["lab"] };
@@ -52,4 +52,12 @@ it.each(["bridge", "host", "rootless"])("stops a simulated %s cycle on grant or 
     expect(() => checkpoint(scope, attached)).toThrow("Discovery stopped");
   }
   expect(() => discoveryCheckpoint(scope, attached)(scope, [])).toThrow("Discovery stopped");
+});
+
+it("explains unavailable, detached, excluded and partially covered networks offline", () => {
+  expect(coveragePreview(policy, fixture)).toEqual({ usableIfEnabled: true, allAttachedIfEnabled: true, reasons: [] });
+  expect(coveragePreview(policy, []).reasons.join()).toContain("Unavailable");
+  expect(coveragePreview({ ...policy, discoveryAllow: ["10.0.0.0/24"] }, fixture).reasons.join()).toContain("placement");
+  expect(coveragePreview({ ...policy, discoveryExclude: policy.discoveryAllow }, fixture).reasons.join()).toContain("Exclusions");
+  expect(coveragePreview({ ...policy, discoveryExclude: ["192.0.2.1/32"] }, fixture).reasons.join()).toContain("Partial");
 });

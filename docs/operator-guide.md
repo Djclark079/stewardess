@@ -364,3 +364,11 @@ The single AMD64 image includes tshark. Packet capture starts disabled even if a
 The worker uses the same AMD64 image, shares the app network namespace and a restricted Unix socket, and has no app volume or vault key. Only this optional worker receives NET_RAW and NET_ADMIN for dumpcap. These permissions can affect the shared network namespace. It has a read-only root, 384 MiB memory limit, half a CPU and a 32-process limit. Do not use host networking or mount the Docker socket. Without the worker the new container returns no capture results. Native development still uses the local tool and lacks this container isolation.
 
 Both scheduled and assistant requests require packet intelligence enabled and full grants for attached private IPv4 interfaces. The first configured attached interface is passed explicitly. An interface can carry other traffic. Only grant an entire interface you are authorized to observe. Review that interface before enabling capture. A detected scope change aborts the request and discards its result.
+
+### Previewing discovery changes and revoking device access
+
+Use **Preview coverage without scanning** in Settings before saving interface and IPv4 rules. The preview compares draft settings against the interfaces visible inside the current container. It sends no traffic and grants no authority. A bridge or rootless deployment can see a different network from the host. Use an authorized placement on the intended network. A partial grant keeps collectors that require all attached networks disabled.
+
+Disable discovery and save to stop accepting results from the current cycle. Saving settings immediately rechecks active guards in the same process. Other processes recheck periodically. Some in-flight transports can finish before their timeout.
+
+In device credentials, **Revoke approval** disables the selected legacy MQTT, WinRM or Telnet transport for future use without deleting its password. A changed credential must be reviewed again. Close established sessions separately. Edit the credential and validate its settings before using it again.
