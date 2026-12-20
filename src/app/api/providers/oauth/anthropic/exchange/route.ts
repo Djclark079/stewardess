@@ -116,6 +116,7 @@ export async function POST(request: NextRequest) {
 
     await stateStore.setProviderConfig({
       ...(existingConfig ?? {}),
+      apiKeyVersion: undefined,
       provider: "anthropic",
       enabled: true,
       model: persistedModel,

@@ -73,7 +73,7 @@ function staleResult() {
   return { status: "skipped" as const, summary: "Run changed during dispatch. No further work scheduled." };
 }
 
-async function quarantineInterruptedRun(run: PlaybookRun) {
+async function quarantineInterruptedRun(run: PlaybookRun, ownsClaim: () => boolean) {
   let summary = "Dispatch interrupted. Verify device state before authorizing a new run.";
   const stopped = runWithTimestamp({
     ...run, status: "quarantined", completedAt: new Date().toISOString(),
@@ -84,7 +84,32 @@ async function quarantineInterruptedRun(run: PlaybookRun) {
   let readback: "running" | "unknown" | undefined;
   if (run.family === "service-recovery" && ["executing", "verifying"].includes(run.status)) {
     readback = await observeInterruptedRecovery(run).catch(() => "unknown" as const);
-    if (readback === "running") summary = "Service observed running after interruption. Run remains quarantined.";
+    if (readback === "running") {
+      summary = "Service observed running after interruption. Run remains quarantined.";
+      // A healthy service alone cannot prove an unacknowledged mutation.
+      // Only close a lost verification after durable execution receipts.
+      const recorded = run.status === "verifying" && run.steps.length > 0
+        && run.steps.some(step => step.operation.mode === "mutate")
+        && run.steps.every(step => step.status === "passed" && step.completedAt
+          && run.evidence.auditBundle?.operations.some(op => op.stepId === step.id
+            && op.operationId === step.operation.id && op.ok))
+        && run.verificationSteps.length === 1 && run.verificationSteps[0].status === "pending";
+      if (recorded && ownsClaim()) {
+        const at = new Date().toISOString();
+        const message = "Recovered verification after interruption. Device confirmed service running.";
+        const completed = runWithTimestamp({
+          ...stopped, status: "completed", completedAt: at, failureCount: run.failureCount,
+          verificationSteps: [{ ...run.verificationSteps[0], status: "passed", completedAt: at, output: message }],
+          evidence: { ...stopped.evidence, postSnapshot: { capturedAt: at, service: "running" },
+            logs: [...run.evidence.logs, message] },
+        }, stopped);
+        if (stateStore.transitionPlaybookExecution(stopped, completed)) {
+          await stateStore.addAction({ actor: "steward", kind: "playbook", message,
+            context: { playbookRunId: run.id, deviceId: run.deviceId, readback, requestId: run.evidence.requestId } });
+          return { status: completed.status, summary: message, run: completed };
+        }
+      }
+    }
   }
   await stateStore.addAction({
     actor: "steward", kind: "playbook", message: summary,
@@ -132,7 +157,7 @@ export async function executeQueuedPlaybookRun(payload: Record<string, unknown>,
     if (run.evidence.dispatchStamp !== undefined && payload.stamp !== run.evidence.dispatchStamp) {
       return staleResult();
     }
-    return quarantineInterruptedRun(run);
+    return quarantineInterruptedRun(run, ownsClaim);
   }
   if ((payload.stamp !== undefined && payload.stamp !== executionStamp(run))
       || (run.status === "waiting" && !(Date.parse(run.evidence.waiting?.nextWakeAt ?? "") <= Date.now()))) {
@@ -187,7 +212,7 @@ export async function executeQueuedPlaybookRun(payload: Record<string, unknown>,
     result = runWithTimestamp(await executePlaybook(structuredClone({ ...intent, status: run.status }), device, {}, checkpoint), persisted);
   } catch {
     assertClaim();
-    return quarantineInterruptedRun(persisted);
+    return quarantineInterruptedRun(persisted, ownsClaim);
   }
   assertClaim();
   if (!stateStore.transitionPlaybookExecution(persisted, result)) return staleResult();

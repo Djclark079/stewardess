@@ -1362,6 +1362,7 @@ export type LLMProvider =
   | "custom";
 
 export interface ProviderConfig {
+  apiKeyVersion?: string;
   provider: LLMProvider;
   enabled: boolean;
   model: string;

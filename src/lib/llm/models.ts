@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { savedProviderKey } from "@/lib/llm/provider-key";
+import { currentProviderKey, savedProviderKey } from "@/lib/llm/provider-key";
 import { getProviderConfig } from "@/lib/llm/config";
 import {
   type AnthropicOAuthSession,
@@ -120,7 +120,7 @@ async function resolveProviderToken(
     return tokenOverride;
   }
 
-  const apiKey = await savedProviderKey(provider, config?.baseUrl);
+  const apiKey = await savedProviderKey(provider, config?.baseUrl, config?.apiKeyVersion);
   if (apiKey) return apiKey;
   if (config?.oauthTokenSecret) {
     const oauthToken = await vault.getSecret(config.oauthTokenSecret);
@@ -157,7 +157,7 @@ async function fetchOpenAIModels(options?: {
   const explicitToken = options?.tokenOverride?.trim();
   const apiKey = explicitToken
     ? (looksLikeJwtToken(explicitToken) ? undefined : explicitToken)
-    : await vault.getSecret("llm.api.openai.key");
+    : await currentProviderKey("openai");
 
   if (apiKey) {
     return fetchOpenAICompatibleModels(
@@ -186,7 +186,7 @@ async function resolveOpenAIModelCacheMode(
     return looksLikeJwtToken(explicitToken) ? "oauth" : "api-key";
   }
 
-  const apiKey = await vault.getSecret("llm.api.openai.key");
+  const apiKey = await currentProviderKey("openai");
   if (apiKey) {
     return "api-key";
   }
@@ -205,7 +205,7 @@ async function fetchGoogleModels(options?: {
 }): Promise<string[]> {
   const models: string[] = [];
   let pageToken: string | undefined;
-  const apiKey = options?.apiKeyOverride ?? await vault.getSecret("llm.api.google.key");
+  const apiKey = options?.apiKeyOverride ?? await currentProviderKey("google");
 
   for (let i = 0; i < 5; i++) {
     const url = new URL("https://generativelanguage.googleapis.com/v1beta/models");
@@ -259,7 +259,7 @@ async function fetchAnthropicModels(options?: {
   } else if (options?.apiKeyOverride) {
     apiKey = options.apiKeyOverride;
   } else {
-    apiKey = await vault.getSecret("llm.api.anthropic.key");
+    apiKey = await currentProviderKey("anthropic");
   }
 
   if (!apiKey && !oauthToken) {
@@ -540,7 +540,7 @@ export async function listProviderModelsFromApi(
       break;
     }
     case "google": {
-      const googleApiKey = options?.tokenOverride ?? await vault.getSecret("llm.api.google.key");
+      const googleApiKey = options?.tokenOverride ?? await currentProviderKey("google");
       const googleOAuthToken = googleApiKey ? undefined : token;
       if (!googleApiKey && !googleOAuthToken) {
         throw new Error("Google credentials are required to retrieve models.");

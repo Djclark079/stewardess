@@ -146,6 +146,22 @@ describe("durable dispatch", () => {
     expect(mocks.dispatch).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("requires a successful execution receipt before recovering verification (%s)", async ok => {
+    const run = buildRun({ status: "verifying", family: "service-recovery" });
+    run.steps = [{ id: "restart", operation: { id: "op", mode: "mutate" },
+      status: "passed", completedAt: run.updatedAt }] as PlaybookRun["steps"];
+    run.verificationSteps = [{ status: "pending" }] as PlaybookRun["verificationSteps"];
+    run.evidence.auditBundle!.operations.push({ stepId: "restart", operationId: "op", ok,
+      adapterId: "docker", mode: "mutate", input: {}, output: "", idempotencyKey: "test",
+      startedAt: run.createdAt, completedAt: run.createdAt });
+    mocks.current.mockReturnValue(run);
+    mocks.transition.mockReturnValue(true);
+    mocks.readback.mockResolvedValue("running");
+    const result = await executeQueuedPlaybookRun(job);
+    expect(result.status).toBe(ok ? "completed" : "quarantined");
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+  });
+
   it("quarantines lost acknowledgements without retaining raw transport errors", async () => {
     mocks.dispatch.mockRejectedValue(new Error("private-detail"));
     const result = await executeQueuedPlaybookRun(job);

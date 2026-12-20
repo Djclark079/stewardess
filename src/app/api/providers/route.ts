@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { requestProfileSchema } from "@/lib/llm/request-profile";
 import { z } from "zod";
@@ -39,7 +40,9 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({
     providers: configs.map((config) => ({
       ...config,
-      hasApiKeyInVault: secretKeys.includes(providerKeyRef(config.provider, config.baseUrl)) || secretKeys.includes(`llm.api.${config.provider}.key`),
+      hasApiKeyInVault: config.apiKeyVersion
+        ? secretKeys.includes(providerKeyRef(config.provider, config.baseUrl) + "." + config.apiKeyVersion)
+        : secretKeys.includes(providerKeyRef(config.provider, config.baseUrl)) || secretKeys.includes(`llm.api.${config.provider}.key`),
       hasOAuthTokenInVault: (config.oauthTokenSecret
         ?? defaultProviderConfigMap.get(config.provider)?.oauthTokenSecret)
         ? secretKeys.includes(
@@ -83,11 +86,12 @@ async function saveProvider(request: NextRequest) {
   if (!validEndpoint(provider, data.baseUrl) || ((data.requestProfile || data.temperatureMode || data.apiStyle) && !meta?.openaiCompatible)) {
     return NextResponse.json({ error: "This provider does not accept endpoint overrides." }, { status: 400 });
   }
-  const secret = providerKeyRef(provider, data.baseUrl ?? existingConfig?.baseUrl);
-  const previousKey = await vault.getSecret(secret);
+  // Stage an immutable secret first. SQLite commits its version and settings together.
+  const version = randomUUID();
+  const secret = providerKeyRef(provider, data.baseUrl ?? existingConfig?.baseUrl) + "." + version;
   const previousEndpoint = existingConfig?.baseUrl ?? meta?.defaultBaseUrl;
   if (data.baseUrl && data.baseUrl !== previousEndpoint &&
-      (await savedProviderKey(provider, previousEndpoint) || (existingConfig?.oauthTokenSecret && await vault.getSecret(existingConfig.oauthTokenSecret)))) {
+      (await savedProviderKey(provider, previousEndpoint, existingConfig?.apiKeyVersion) || (existingConfig?.oauthTokenSecret && await vault.getSecret(existingConfig.oauthTokenSecret)))) {
     return NextResponse.json({ error: "Disconnect saved credentials before changing the endpoint." }, { status: 409 });
   }
   const existingModel = existingConfig?.model?.trim() || undefined;
@@ -155,8 +159,12 @@ async function saveProvider(request: NextRequest) {
       const existingIndex = configs.findIndex((c) => c.provider === provider);
       const existing = existingIndex >= 0 ? configs[existingIndex] : undefined;
 
+      if (existing?.apiKeyVersion !== existingConfig?.apiKeyVersion || existing?.baseUrl !== existingConfig?.baseUrl) {
+        throw new Error("Concurrent provider update");
+      }
       const nextConfig = {
         ...(existing ?? { provider, enabled: false, model: "" }),
+        ...(data.apiKey && { apiKeyVersion: version }),
         ...(data.requestProfile && { requestProfile: data.requestProfile }),
         ...(data.apiStyle && { apiStyle: data.apiStyle }),
         ...(data.temperatureMode && { temperatureMode: data.temperatureMode }),
@@ -200,8 +208,7 @@ async function saveProvider(request: NextRequest) {
   } catch {
     if (data.apiKey) {
       try {
-        if (previousKey !== undefined) await vault.setSecret(secret, previousKey);
-        else await vault.deleteSecret(secret);
+        await vault.deleteSecret(secret);
       } catch {
         return NextResponse.json({ error: "Settings unchanged. Credential recovery required. Review the provider before retrying." }, { status: 500 });
       }
@@ -210,6 +217,11 @@ async function saveProvider(request: NextRequest) {
     return NextResponse.json({ error: "Could not save provider settings." }, { status: 500 });
   }
 
+  if (data.apiKey) {
+    const prior = providerKeyRef(provider, existingConfig?.baseUrl);
+    const retired = existingConfig?.apiKeyVersion ? prior + "." + existingConfig.apiKeyVersion : prior;
+    await vault.deleteSecret(retired).catch(() => console.warn("Retired provider key cleanup pending"));
+  }
   invalidateProviderModels(provider);
   await stateStore.addAction({
     actor: "user",

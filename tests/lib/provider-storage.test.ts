@@ -20,7 +20,7 @@ afterAll(() => { getDb().close(); getAuditDb().close(); });
 
 it("preserves compatible provider profiles through schema migration and targeted provider saves", async () => {
   const requestProfile = { ...defaultProfile, reasoning: "low" as const, tools: false };
-  await stateStore.setProviderConfig({ provider: "custom", model: "alias", enabled: true, requestProfile });
+  await stateStore.setProviderConfig({ provider: "custom", model: "alias", enabled: true, apiKeyVersion: "version", requestProfile });
   applyStateSchemaAndMigrations(getDb());
   expect(await getProviderConfig("custom")).toMatchObject({ requestProfile });
   stateStore.updateProviderConfigs(configs => {
@@ -28,7 +28,7 @@ it("preserves compatible provider profiles through schema migration and targeted
     provider.apiStyle = "responses";
     return configs;
   });
-  expect(await getProviderConfig("custom")).toMatchObject({ requestProfile, apiStyle: "responses" });
+  expect(await getProviderConfig("custom")).toMatchObject({ apiKeyVersion: "version", requestProfile, apiStyle: "responses" });
 });
 
 it("preserves unrelated approval history and protocol evidence across routine updates and pruning", () => {

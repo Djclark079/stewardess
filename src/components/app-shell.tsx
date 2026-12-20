@@ -376,7 +376,7 @@ function SessionShell({ children }: { children: React.ReactNode }) {
   const canChat = authenticated && !!authStatus.role && roleHasPermission(authStatus.role, "operate");
   const identity = authenticated ? authStatus.user?.id ?? authStatus.serviceId ?? "token" : "anonymous";
   return (
-    <ChatRuntimeProvider key={identity + ":" + canChat} authenticated={canChat}>
+    <ChatRuntimeProvider key={identity + ":" + canChat} authenticated={canChat} identity={authStatus ? identity : undefined}>
       <ShellInner>
         {pathname === "/chat" && !canChat
           ? authenticated && <p className="p-6 text-sm">Chat requires an Operator, Admin or Owner account.</p>

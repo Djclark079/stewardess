@@ -14,11 +14,19 @@ export function providerKeyRef(provider: LLMProvider, baseUrl?: string): string 
   return `${legacy}.${hash}`;
 }
 
-export async function savedProviderKey(provider: LLMProvider, baseUrl?: string) {
+// Only the committed version is visible. Never fall back to an older key on a missing version.
+export async function savedProviderKey(provider: LLMProvider, baseUrl?: string, version?: string) {
   const ref = providerKeyRef(provider, baseUrl);
+  if (version) return vault.getSecret(ref + "." + version);
   const value = await vault.getSecret(ref);
   const legacy = `llm.api.${provider}.key`;
   return value ?? (ref !== legacy ? await vault.getSecret(legacy) : undefined);
+}
+
+export async function currentProviderKey(provider: LLMProvider) {
+  const { getProviderConfig } = await import("@/lib/llm/config");
+  const config = await getProviderConfig(provider);
+  return savedProviderKey(provider, config?.baseUrl, config?.apiKeyVersion);
 }
 
 const globals = globalThis as typeof globalThis & { providerWrites?: Promise<void> };

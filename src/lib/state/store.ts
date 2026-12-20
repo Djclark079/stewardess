@@ -240,6 +240,7 @@ function providerConfigFromRow(row: Record<string, unknown>): ProviderConfig {
   if (row.oauthScopes) config.oauthScopes = JSON.parse(row.oauthScopes as string) as string[];
   if (row.baseUrl) config.baseUrl = row.baseUrl as string;
   if (row.temperatureMode === "omit" || row.temperatureMode === "send" || row.temperatureMode === "auto") config.temperatureMode = row.temperatureMode;
+  if (row.apiKeyVersion) config.apiKeyVersion = String(row.apiKeyVersion);
   if (row.requestProfile) config.requestProfile = requestProfileSchema.parse(JSON.parse(String(row.requestProfile)));
   if (row.apiStyle === "chat" || row.apiStyle === "responses") config.apiStyle = row.apiStyle;
   if (row.extraHeaders) config.extraHeaders = JSON.parse(row.extraHeaders as string) as Record<string, string>;
@@ -2299,10 +2300,11 @@ class StateStore {
 
   private writeProviderConfig(db: Database.Database, config: ProviderConfig): void {
     db.prepare(`
-      INSERT OR REPLACE INTO provider_configs (provider, enabled, model, oauthTokenSecret, oauthAuthUrl, oauthTokenUrl, oauthScopes, baseUrl, extraHeaders, temperatureMode, apiStyle, requestProfile, updatedAt)
-      VALUES (@provider, @enabled, @model, @oauthTokenSecret, @oauthAuthUrl, @oauthTokenUrl, @oauthScopes, @baseUrl, @extraHeaders, @temperatureMode, @apiStyle, @requestProfile, @updatedAt)
+      INSERT OR REPLACE INTO provider_configs (provider, enabled, model, oauthTokenSecret, oauthAuthUrl, oauthTokenUrl, oauthScopes, baseUrl, extraHeaders, temperatureMode, apiStyle, requestProfile, apiKeyVersion, updatedAt)
+      VALUES (@provider, @enabled, @model, @oauthTokenSecret, @oauthAuthUrl, @oauthTokenUrl, @oauthScopes, @baseUrl, @extraHeaders, @temperatureMode, @apiStyle, @requestProfile, @apiKeyVersion, @updatedAt)
     `).run({
       provider: config.provider, enabled: config.enabled ? 1 : 0, model: config.model,
+      apiKeyVersion: config.apiKeyVersion ?? null,
       oauthTokenSecret: config.oauthTokenSecret ?? null,
       oauthAuthUrl: config.oauthAuthUrl ?? null, oauthTokenUrl: config.oauthTokenUrl ?? null,
       oauthScopes: config.oauthScopes ? JSON.stringify(config.oauthScopes) : null,

@@ -205,7 +205,7 @@ After an abrupt exit, a replacement worker waits for the previous leadership lea
 
 After enrollment, review pending work and discovery settings before enabling **Start background workers on server restart** in Settings. Restart one instance. An active Owner and initialized, unlockable vault are required for automatic startup. Check the `worker_startup` log entry and authenticated readiness. The default is on demand. Turning off startup does not halt running work or prevent manual operations. Discovery has a separate switch.
 
-Allow the process time to stop. An in-flight lease may remain until expiry. If an interrupted playbook is quarantined, compare device state to the recorded intent and check the audit trail and rollback status. Do not assume the action failed. Only authorize a fresh run after confirming it is safe. Automatic reconciliation of external changes remains incomplete.
+Allow the process time to stop. An in-flight lease may remain until expiry. If an interrupted playbook is quarantined, compare device state to the recorded intent and check the audit trail and rollback status. Do not assume the action failed. Only authorize a fresh run after confirming it is safe. A service recovery interrupted during verification can complete after a fresh, authorized running-state check if every execution step has a successful saved receipt. Missing mutation receipts or ambiguous outcomes require review. Recovery never repeats a mutation automatically.
 
 ## Service token rotation
 
@@ -246,6 +246,8 @@ Development and candidate builds report aggregate package risk. A release requir
 ### OpenAI-compatible provider profiles
 
 In Settings, select the API and reasoning effort supported by your provider. For a Chat Completions alias, choose the token field the server expects. Responses uses `max_output_tokens`. The profile preserves the requested limit. Automatic temperature is omitted for custom endpoints and for explicit reasoning effort. A forced temperature still depends on what the provider SDK emits.
+
+Manual API key saves stage a version in the vault before committing the reference with the profile. Disconnect removes all stored versions for that provider, including any left behind by an interrupted save.
 
 Checkboxes specify which kinds of requests the endpoint accepts. Uncheck unsupported features to stop incompatible requests locally. Chat requires streaming and often tools. Disabling structured output can prevent planning and classification. A successful model list only verifies model discovery. Run a synthetic chat before using a new profile. Settings apply to the compatible provider, including its other aliases.
 
