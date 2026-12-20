@@ -100,3 +100,12 @@ it.each(["ssh", "powershell-ssh"])("blocks unpinned or redirected %s before vaul
     expect(mock.read).not.toHaveBeenCalled();
   }
 });
+
+it.each(["winrm", "telnet", "mqtt"])("blocks unapproved legacy %s before reading a password", async protocol => {
+  mock.credentials.mockReturnValue([{ ...credential, protocol, adapterId: protocol, accountLabel: "fixture", scopeJson: {} }]);
+  const result = await executeBrokerOperation({ id: "read", adapterId: protocol,
+    brokerRequest: { protocol, command: "fixture", useSsl: false, scheme: "mqtt" } } as unknown as OperationSpec,
+    { id: "d", ip: "192.0.2.10", services: [], protocols: [], metadata: {} } as unknown as Device, {}, { actor: "user" });
+  expect(result.ok).toBe(false);
+  expect(mock.read).not.toHaveBeenCalled();
+});

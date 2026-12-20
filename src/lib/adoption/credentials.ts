@@ -1,3 +1,4 @@
+import { bindTransport, managedTransport } from "@/lib/credentials/transport";
 import { matchesSshScope, observeSshKey, sshScope, usesSsh } from "@/lib/security/ssh";
 import { desktopScope } from "@/lib/remote-desktop/credential-scope";
 import { isIPv4 } from "node:net";
@@ -111,6 +112,7 @@ function bindHttpOrigin(device: { ip: string; siteId?: string }, scope: Record<s
 }
 
 function scopeIdentityKey(protocol: string, scope?: Record<string, unknown>): string {
+  if (managedTransport(protocol)) return JSON.stringify([scope?.siteId, scope?.origin]);
   if (usesSsh(protocol)) return JSON.stringify([scope?.siteId, scope?.origin, scope?.sshHostKey]);
   if (protocol === "rdp" || protocol === "vnc") return JSON.stringify([scope?.siteId, scope?.origin]);
   if (protocol !== "http-api") {
@@ -165,6 +167,10 @@ export async function storeDeviceCredential(input: StoreDeviceCredentialInput): 
     Object.assign(scopeJson, desktopScope(device, protocol, scopeJson.desktopPort));
   }
   const accountLabel = input.accountLabel?.trim() || undefined;
+  if (managedTransport(protocol)) {
+    if (!isIPv4(device.ip)) throw Error("Transport requires an IPv4 device address");
+    bindTransport(device, protocol, scopeJson, input.scopeJson?.acknowledgeInsecure === true);
+  }
   if (usesSsh(protocol)) {
     if (!accountLabel || !input.secret) throw Error("SSH requires a username and password");
     Object.assign(scopeJson, sshScope(device, scopeJson));
@@ -218,6 +224,7 @@ export async function storeDeviceCredential(input: StoreDeviceCredentialInput): 
       credentialId: credential.id,
       protocol,
       adapterId: credential.adapterId,
+      ...(managedTransport(protocol) ? { mode: scopeJson.transportMode, port: scopeJson.transportPort, legacyUntil: scopeJson.legacyUntil } : {}),
     },
   });
 
@@ -325,7 +332,15 @@ export async function updateDeviceCredential(input: UpdateDeviceCredentialInput)
   const nextAccountLabel = input.accountLabel === undefined
     ? existing.accountLabel
     : input.accountLabel.trim() || undefined;
-  const nextScope = mergeCredentialScope(nextProtocol, existing.scopeJson, input.scopeJson);
+  const nextScope = mergeCredentialScope(nextProtocol, nextProtocol === existing.protocol ? existing.scopeJson : undefined, input.scopeJson);
+  if (managedTransport(nextProtocol)) {
+    if (!isIPv4(device.ip)) throw Error("Transport requires an IPv4 device address");
+    bindTransport(device, nextProtocol, nextScope, input.scopeJson?.acknowledgeInsecure === true);
+    if (!input.secret && (existing.accountLabel !== nextAccountLabel
+      || existing.scopeJson.siteId !== nextScope.siteId || existing.scopeJson.origin !== nextScope.origin)) {
+      throw Error("Re-enter the password to authorize this transport target");
+    }
+  }
   if (usesSsh(nextProtocol)) {
     if (!nextAccountLabel || input.secret === "") throw Error("SSH requires a username and password");
     Object.assign(nextScope, sshScope(device, nextScope));
@@ -339,7 +354,7 @@ export async function updateDeviceCredential(input: UpdateDeviceCredentialInput)
   }
   if (nextProtocol === "http-api") {
     bindHttpOrigin(device, nextScope);
-    if (input.secret === undefined && (existing.protocol !== nextProtocol || existing.scopeJson.origin !== nextScope.origin
+    if (input.secret === undefined && (existing.accountLabel !== nextAccountLabel || existing.protocol !== nextProtocol || existing.scopeJson.origin !== nextScope.origin
       || existing.scopeJson.siteId !== nextScope.siteId)) throw Error("Re-enter the secret to authorize this HTTPS origin");
   }
   if (nextProtocol === "rdp" || nextProtocol === "vnc") {
@@ -356,7 +371,8 @@ export async function updateDeviceCredential(input: UpdateDeviceCredentialInput)
     throw new Error("HTTP Basic credentials require an accountLabel username.");
   }
   // A stale operation on the old target must never read the new target's password.
-  const rotateRef = input.secret !== undefined && (usesSsh(nextProtocol) || usesSsh(existing.protocol));
+  const rotateRef = input.secret !== undefined && (usesSsh(nextProtocol) || usesSsh(existing.protocol)
+    || managedTransport(nextProtocol) || managedTransport(existing.protocol) || nextProtocol === "http-api" || existing.protocol === "http-api");
   const vaultSecretRef = rotateRef ? `device.${device.id}.credential.${randomUUID()}` : existing.vaultSecretRef;
   if (input.secret !== undefined) {
     const unlocked = await vault.ensureUnlocked();
@@ -387,6 +403,7 @@ export async function updateDeviceCredential(input: UpdateDeviceCredentialInput)
       deviceId: device.id,
       credentialId: updated.id,
       protocol: updated.protocol,
+      ...(managedTransport(nextProtocol) ? { mode: nextScope.transportMode, port: nextScope.transportPort, legacyUntil: nextScope.legacyUntil } : {}),
     },
   });
 

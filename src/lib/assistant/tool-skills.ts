@@ -1,3 +1,4 @@
+import { resolveBrowserCredential } from "@/lib/credentials/session-access";
 import type { ChatAccess } from "@/lib/state/types";
 import { applyPromptFirewall, modelToolOutput } from "@/lib/llm/prompt-firewall";
 import { randomUUID } from "node:crypto";
@@ -21,7 +22,6 @@ import {
   describeHttpApiCredentialAuth,
   getHttpApiCredentialAuth,
   httpApiCredentialAuthLabel,
-  type HttpApiCredentialAuthMode,
 } from "@/lib/credentials/http-api";
 import { isWindowsPlatformDevice, normalizeCredentialProtocol, protocolDisplayLabel } from "@/lib/protocols/catalog";
 import {
@@ -1023,51 +1023,6 @@ function inferManageableDeviceCategory(device: Device): DeviceType | null {
   if (/(server|ubuntu|debian|windows server|rhel)/.test(hints)) return "server";
 
   return null;
-}
-
-async function resolveBrowserCredential(device: Device): Promise<{
-  credentialId?: string;
-  username?: string;
-  password?: string;
-  unsupportedAuthMode?: HttpApiCredentialAuthMode;
-}> {
-  const candidates = stateStore.getDeviceCredentials(device.id)
-    .filter((credential) =>
-      credential.protocol.toLowerCase() === "http-api"
-    );
-  if (candidates.length === 0) {
-    return {};
-  }
-  const priority = ["validated", "provided", "pending"] as const;
-  const sorted = [...candidates].sort((a, b) => {
-    const aPriority = priority.indexOf(a.status as (typeof priority)[number]);
-    const bPriority = priority.indexOf(b.status as (typeof priority)[number]);
-    if (aPriority !== bPriority) {
-      return (aPriority === -1 ? 99 : aPriority) - (bPriority === -1 ? 99 : bPriority);
-    }
-    return b.updatedAt.localeCompare(a.updatedAt);
-  });
-  const selected = sorted.find((credential) => getHttpApiCredentialAuth(credential.scopeJson).mode === "basic")
-    ?? sorted[0];
-  if (!selected) {
-    return {};
-  }
-  const auth = getHttpApiCredentialAuth(selected.scopeJson);
-  if (auth.mode !== "basic") {
-    return {
-      credentialId: selected.id,
-      unsupportedAuthMode: auth.mode,
-    };
-  }
-  const secret = await vault.getSecret(selected.vaultSecretRef);
-  if (secret === undefined || secret === null) {
-    return { credentialId: selected.id, username: selected.accountLabel?.trim() };
-  }
-  return {
-    credentialId: selected.id,
-    username: selected.accountLabel?.trim(),
-    password: secret,
-  };
 }
 
 function hasSnmpInputHints(input: Record<string, unknown>): boolean {
@@ -3704,7 +3659,7 @@ export async function buildAdapterSkillTools(
       const useStoredCredentials = args.use_stored_credentials !== false;
       const providedUsername = inputString(args, "username");
       if ("password" in args) return { ok: false, error: "Use the device Credentials form.", retryable: false };
-      const stored = useStoredCredentials ? await resolveBrowserCredential(device) : {};
+      const stored = useStoredCredentials ? await resolveBrowserCredential(device, targetUrl, providedUsername) : {};
       if (providedUsername === undefined && stored.unsupportedAuthMode) {
         return {
           ok: false,
@@ -3829,7 +3784,7 @@ export async function buildAdapterSkillTools(
       const startUrl = /^https?:\/\//i.test(selected.flow.startUrl)
         ? selected.flow.startUrl
         : buildDeviceWebUrl(device, method, selected.flow.startUrl);
-      const stored = await resolveBrowserCredential(device);
+      const stored = await resolveBrowserCredential(device, startUrl);
       const waitForSelector = selected.flow.successAssertions?.find((assertion) => assertion.selector)?.selector;
       const result = await webSessionManager.runBrowserFlow({
         url: startUrl,
@@ -6105,7 +6060,7 @@ export async function buildAdapterSkillTools(
       const providedUsername = inputString(args, "username");
       if ("password" in args) return { ok: false, error: "Use the device Credentials form.", retryable: false };
       const stored = device && useStoredCredentials
-        ? await resolveBrowserCredential(device)
+        ? await resolveBrowserCredential(device, parsedUrl.toString(), providedUsername)
         : {};
       if (providedUsername === undefined && stored.unsupportedAuthMode) {
         return {

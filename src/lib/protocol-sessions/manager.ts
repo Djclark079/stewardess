@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { vault } from "@/lib/security/vault";
+import { mqttSessionCredential, resolveMqttPassword } from "@/lib/credentials/session-access";
 import { stateStore } from "@/lib/state/store";
 import type {
   Device,
@@ -226,18 +226,6 @@ class ProtocolSessionManager {
     });
   }
 
-  private async resolveSessionPassword(config: MqttSessionConfig): Promise<string | undefined> {
-    if (!config.credentialId) {
-      return undefined;
-    }
-    const credential = stateStore.getDeviceCredentialById(config.credentialId);
-    if (!credential) {
-      throw new Error(`Stored MQTT credential ${config.credentialId} is no longer available.`);
-    }
-    const secret = await vault.getSecret(credential.vaultSecretRef);
-    return secret?.trim() ? secret : undefined;
-  }
-
   private async attachMqttHandlers(sessionId: string, live: LiveMqttSession, client: MqttClient): Promise<void> {
     client.on("message", (topic, payload, packet) => {
       const normalized: MqttReceivedMessage = {
@@ -345,7 +333,7 @@ class ProtocolSessionManager {
     live.reconnectBackoffMs = Math.min(delay * 2, runtime.protocolSessionReconnectMaxMs);
   }
 
-  private async ensureMqttConnection(sessionId: string): Promise<void> {
+  private async ensureMqttConnection(sessionId: string, allowProvided = false): Promise<void> {
     const session = stateStore.getProtocolSessionById(sessionId);
     if (!session) {
       throw new Error(`Protocol session ${sessionId} not found.`);
@@ -353,6 +341,12 @@ class ProtocolSessionManager {
     const config = readMqttSessionConfig(session);
     const live = this.getLiveMqtt(sessionId);
     if (live.connected) {
+      try {
+        mqttSessionCredential(session, allowProvided);
+      } catch (error) {
+        await this.disconnectMqttSession(sessionId, "credential or transport changed");
+        throw error;
+      }
       return;
     }
     if (live.connectPromise) {
@@ -363,7 +357,7 @@ class ProtocolSessionManager {
     live.connecting = true;
     live.connectPromise = (async () => {
       const connect = await loadMqttConnect();
-      const password = await this.resolveSessionPassword(config);
+      const password = await resolveMqttPassword(session, allowProvided);
       const options: IClientOptions = {
         clientId: config.clientId,
         clean: config.clean,
@@ -505,6 +499,12 @@ class ProtocolSessionManager {
     const config = toSessionConfig(args.device, args.rendered, args.credentialId);
     const sessionId = args.sessionId ?? buildSessionId(config);
     const existing = stateStore.getProtocolSessionById(sessionId);
+    if (existing && (existing.protocol !== "mqtt" || existing.deviceId !== args.device.id
+      || existing.configJson.insecureSkipVerify !== config.insecureSkipVerify
+      || existing.configJson.url !== config.url || existing.configJson.username !== config.username
+      || existing.configJson.credentialId !== config.credentialId || existing.adapterId !== args.adapterId)) {
+      throw Error("MQTT session identity changed. Open a new session");
+    }
     const subscribeTopics = Array.from(new Set([
       ...((existing?.configJson as Partial<MqttSessionConfig> | undefined)?.subscribeTopics ?? []),
       ...(config.subscribeTopics ?? []),
@@ -862,7 +862,7 @@ class ProtocolSessionManager {
     let subscriptionsGranted: ISubscriptionGrant[] = [];
     let publishedCount = 0;
     try {
-      await this.ensureMqttConnection(session.id);
+      await this.ensureMqttConnection(session.id, true);
       subscriptionsGranted = await this.ensureSubscribed(session.id, args.rendered.subscribeTopics);
       const live = this.getLiveMqtt(session.id);
 

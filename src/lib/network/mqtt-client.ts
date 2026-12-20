@@ -265,7 +265,7 @@ export function renderMqttBrokerRequest(args: {
       ? Math.max(1, subscribeTopics.length)
       : 0,
   );
-  const insecureSkipVerify = args.broker.insecureSkipVerify ?? (scheme === "mqtts" && selfSignedService);
+  const insecureSkipVerify = args.broker.insecureSkipVerify === true;
   const keepaliveSec = clampInt(args.broker.keepaliveSec, 5, 1_200, 30);
   const connectTimeoutMs = clampInt(args.broker.connectTimeoutMs, 250, 120_000, 5_000);
   const responseTimeoutMs = clampInt(args.broker.responseTimeoutMs, 250, 120_000, 2_000);
@@ -300,6 +300,10 @@ export function renderMqttBrokerRequest(args: {
 }
 
 export async function executeRenderedMqttRequest(request: RenderedMqttRequest): Promise<MqttExecutionResult> {
+  if (request.password !== undefined && (request.scheme !== "mqtts" || request.insecureSkipVerify
+    || request.url !== `mqtts://${request.host}:${request.port}`)) {
+    throw Error("Legacy MQTT credentials require a scoped device session");
+  }
   const connect = await loadMqttConnect();
 
   return new Promise<MqttExecutionResult>((resolve) => {

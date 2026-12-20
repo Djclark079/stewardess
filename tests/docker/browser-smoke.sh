@@ -322,6 +322,28 @@ async function smoke() {
         assert.equal(attempts, 0);
         console.log("Passed explicit SSH key replacement without authentication");
       } finally { ssh.close(); }
+      await page.getByRole("button", { name: "Add Credential", exact: true }).click();
+      await page.locator("#cred-type").click();
+      await page.getByRole("option", { name: "Telnet", exact: true }).click();
+      assert.equal(await page.locator("#cred-transport").inputValue(), "disabled");
+      await page.locator("#cred-transport").selectOption("plaintext");
+      await page.locator("#cred-username").fill("legacy-fixture");
+      await page.locator("#cred-password").fill(crypto.randomUUID());
+      const save = page.getByRole("button", { name: "Save Credential", exact: true });
+      assert.equal(await save.isDisabled(), true);
+      await page.getByLabel("Allow this risk for 30 days", { exact: false }).check();
+      await save.click();
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      const row = page.locator("li").filter({ hasText: "legacy-fixture" });
+      await row.getByText(/approval deadline/).waitFor();
+      await row.getByRole("button", { name: "Edit", exact: true }).click();
+      await page.locator("#cred-transport").selectOption("disabled");
+      await page.getByRole("button", { name: "Save Changes", exact: true }).click();
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      const legacy = await page.evaluate(async () => (await (await fetch("/api/devices/fixture-ssh/credentials")).json()).credentials.find(c => c.protocol === "telnet"));
+      assert.equal(legacy.scopeJson.transportMode, "disabled");
+      assert.equal(legacy.scopeJson.legacyUntil, undefined);
+      console.log("Passed legacy warning, approval and revocation without device traffic");
     }
 
     const token = crypto.randomUUID();

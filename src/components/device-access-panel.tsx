@@ -1,5 +1,6 @@
 "use client";
 
+import { TransportWarning, useTransportEnrollment } from "@/components/transport-enrollment";
 import { useSshEnrollment } from "@/components/ssh-enrollment";
 import { useCallback, useEffect, useState } from "react";
 import { Loader2, Puzzle, RefreshCw, Shield, Waypoints } from "lucide-react";
@@ -228,6 +229,7 @@ export function DeviceAccessPanel({
     }
   };
 
+  const transport = useTransportEnrollment(credentialType);
   const ssh = useSshEnrollment(credentialType, username, deviceId, editingCredentialId, () => {
     setAddDialogOpen(false);
     setPassword("");
@@ -237,6 +239,7 @@ export function DeviceAccessPanel({
   const openCreateDialog = () => {
     setEditingCredentialId(null);
     setCredentialType(CREDENTIAL_TYPE_OPTIONS[0]);
+    transport.reset(CREDENTIAL_TYPE_OPTIONS[0]);
     ssh.reset();
     setUsername("");
     setPassword("");
@@ -246,6 +249,7 @@ export function DeviceAccessPanel({
   const openEditDialog = (credential: AdoptionSnapshot["credentials"][number]) => {
     setEditingCredentialId(credential.id);
     setCredentialType(credential.protocol || CREDENTIAL_TYPE_OPTIONS[0]);
+    transport.reset(credential.protocol, credential.scopeJson);
     ssh.reset(credential.scopeJson);
     setUsername(credential.accountLabel ?? "");
     setPassword("");
@@ -253,7 +257,7 @@ export function DeviceAccessPanel({
   };
 
   const submitCredential = async () => {
-    if (!credentialType || ssh.invalid) return;
+    if (!credentialType || ssh.invalid || transport.invalid) return;
     if (!editingCredentialId && !password.trim()) return;
     setSaving(true);
     try {
@@ -265,7 +269,7 @@ export function DeviceAccessPanel({
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               protocol: credentialType,
-              scopeJson: ssh.scope,
+              scopeJson: ssh.scope ?? transport.scope,
               secret: password || undefined,
               accountLabel: username.trim() || undefined,
             }),
@@ -281,7 +285,7 @@ export function DeviceAccessPanel({
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             protocol: credentialType,
-            scopeJson: ssh.scope,
+            scopeJson: ssh.scope ?? transport.scope,
             secret: password,
             accountLabel: username.trim() || undefined,
           }),
@@ -579,6 +583,7 @@ export function DeviceAccessPanel({
                   <div className="min-w-0 flex-1 space-y-1">
                     <p className="font-medium">{credentialProtocolLabel(credential.protocol)}</p>
                     <p className="text-muted-foreground">{credential.accountLabel ?? "no username"}</p>
+                    <TransportWarning scope={credential.scopeJson} />
                     <p className="text-[10px] text-muted-foreground">
                       Manually entered credential
                     </p>
@@ -801,7 +806,7 @@ export function DeviceAccessPanel({
 
           <div className="grid gap-2 py-1">
             <Label htmlFor="cred-type">Credential Type</Label>
-            <Select value={credentialType} onValueChange={setCredentialType}>
+            <Select value={credentialType} onValueChange={value => { setCredentialType(value); transport.reset(value); }}>
               <SelectTrigger id="cred-type"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {CREDENTIAL_TYPE_OPTIONS.map((type) => (
@@ -810,6 +815,7 @@ export function DeviceAccessPanel({
               </SelectContent>
             </Select>
 
+            {transport.fields}
             {ssh.fields}
             <Label htmlFor="cred-username">Username</Label>
             <Input id="cred-username" value={username} onChange={(event) => setUsername(event.target.value)} placeholder="admin" />
@@ -827,7 +833,7 @@ export function DeviceAccessPanel({
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
             <Button variant="outline" onClick={() => setAddDialogOpen(false)} disabled={saving}>Cancel</Button>
-            <Button onClick={() => void submitCredential()} disabled={saving || ssh.invalid || (!editingCredentialId && !password.trim())}>
+            <Button onClick={() => void submitCredential()} disabled={saving || ssh.invalid || transport.invalid || (!editingCredentialId && !password.trim())}>
               {saving ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
               {editingCredentialId ? "Save Changes" : "Save Credential"}
             </Button>

@@ -1,5 +1,6 @@
 "use client";
 
+import { TransportWarning, useTransportEnrollment } from "@/components/transport-enrollment";
 import { useSshEnrollment } from "@/components/ssh-enrollment";
 import { useCallback, useEffect, useState } from "react";
 import { Loader2, RefreshCw } from "lucide-react";
@@ -76,6 +77,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
     void refresh();
   }, [refresh]);
 
+  const transport = useTransportEnrollment(credentialType);
   const ssh = useSshEnrollment(credentialType, username, deviceId, editingCredentialId, () => {
     setAddDialogOpen(false);
     setPassword("");
@@ -85,6 +87,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
   const openCreateDialog = () => {
     setEditingCredentialId(null);
     setCredentialType(CREDENTIAL_TYPE_OPTIONS[0]);
+    transport.reset(CREDENTIAL_TYPE_OPTIONS[0]);
     ssh.reset();
     setUsername("");
     setPassword("");
@@ -98,6 +101,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
   const openEditDialog = (credential: AdoptionSnapshot["credentials"][number]) => {
     setEditingCredentialId(credential.id);
     setCredentialType(credential.protocol || CREDENTIAL_TYPE_OPTIONS[0]);
+    transport.reset(credential.protocol, credential.scopeJson);
     ssh.reset(credential.scopeJson);
     setUsername(credential.accountLabel ?? "");
     setPassword("");
@@ -117,7 +121,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
   };
 
   const buildScopeJson = () => {
-    if (ssh.scope) return ssh.scope;
+    if (ssh.scope || transport.scope) return ssh.scope ?? transport.scope;
     if (credentialType !== "http-api") {
       return undefined;
     }
@@ -130,7 +134,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
   };
 
   const submitCredential = async () => {
-    if (!credentialType || ssh.invalid) return;
+    if (!credentialType || ssh.invalid || transport.invalid) return;
     if (!editingCredentialId && !password.trim()) return;
     if (credentialType === "http-api" && httpAuthMode === "basic" && !username.trim()) return;
     setSaving(true);
@@ -231,6 +235,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
                       ? describeHttpApiCredentialAuth(credential.scopeJson)
                       : credential.accountLabel ?? "no account label"}
                   </p>
+                  <TransportWarning scope={credential.scopeJson} />
                   {credential.protocol === "http-api" && credential.accountLabel ? (
                     <p className="text-[10px] text-muted-foreground">{credential.accountLabel}</p>
                   ) : null}
@@ -279,7 +284,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
 
           <div className="grid gap-2 py-1">
             <Label htmlFor="cred-type">Credential Type</Label>
-            <Select value={credentialType} onValueChange={setCredentialType}>
+            <Select value={credentialType} onValueChange={value => { setCredentialType(value); transport.reset(value); }}>
               <SelectTrigger id="cred-type"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {CREDENTIAL_TYPE_OPTIONS.map((type) => (
@@ -302,6 +307,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
               </>
             ) : null}
 
+            {transport.fields}
             {ssh.fields}
             <Label htmlFor="cred-username">
               {credentialType === "http-api" && httpAuthMode !== "basic" ? "Account Label" : "Username"}
@@ -366,7 +372,7 @@ export function DeviceCredentialsPanel({ deviceId, className }: { deviceId: stri
               onClick={() => void submitCredential()}
               disabled={
                 saving
-                || ssh.invalid || (!editingCredentialId && !password.trim())
+                || ssh.invalid || transport.invalid || (!editingCredentialId && !password.trim())
                 || (credentialType === "http-api" && httpAuthMode === "basic" && !username.trim())
               }
             >
