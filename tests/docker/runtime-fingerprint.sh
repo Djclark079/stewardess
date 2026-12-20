@@ -1,5 +1,5 @@
 #!/bin/sh
-# Compare installed components across the Compose build and clean release build.
+# Compare installed components before and after the CI archive transfer.
 # Exclude framework build IDs, timestamps and image labels.
 set -eu
 docker run --rm --network none --read-only --cap-drop ALL -i --entrypoint node "${1:?image}" <<'JS'

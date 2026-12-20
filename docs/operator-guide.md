@@ -221,6 +221,8 @@ Use the signed digest from a successful publish-image job on main or the documen
 
 On `main`, use a commit subject starting with `[public-amd64] ` for isolated preview or `[stable-amd64] ` for stable. Both require the [release risk policy](stewardess/RELEASE_RISK.md). The workflow validates approved build inputs, tests and scans the exact candidate before registry login, then signs and verifies the digest, SPDX inventory and channel-specific build record. A failed signing job may leave a registry tag. Deploy only a verified digest.
 
+PR updates run validation once. The merged commit gets its own Linux AMD64 build from approved Git blobs. Only release commits transfer the tested image to the protected publishing job. Approve within one day of upload. If the artifact expires, rerun the entire workflow. Before registry login, the publisher verifies the archive checksum, image ID, platform, revision and runtime fingerprint, then repeats the inventory and risk review.
+
 The pinned Ubuntu 26.04 preview requires the `main` workflow identity and the `preview` channel. For a stable release, explicitly request `stable`. The two-argument form is only for legacy images signed on the review branch.
 
 Review the staged diff and run `python3 tests/docker/release-context.py` on the release commit before pushing. Keep personal files, operator settings, credentials, the private assessment and backups outside the checkout. Automated checks catch common mistakes but cannot recognize all private content in valid source code. Never publish a running container snapshot.

@@ -4,9 +4,11 @@ on:
   push:
     branches:
       - main
-      - master
-      - "codex/**"
   pull_request:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -14,6 +16,9 @@ permissions:
 jobs:
   validate:
     outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      checksum: ${{ steps.handoff.outputs.checksum }}
+      image_id: ${{ steps.handoff.outputs.image_id }}
       runtime: ${{ steps.fingerprint.outputs.runtime }}
       bundles: ${{ steps.bundles.outputs.summary }}
     runs-on: ubuntu-latest
@@ -38,6 +43,7 @@ jobs:
           python3 tests/docker/verify-tshark.py
           python3 tests/docker/inventory.py
           python3 tests/docker/github-guards.py
+          python3 tests/docker/ci-image.py
 
       - name: Verify fail-closed registry checks
         run: sh tests/docker/private-package.sh
@@ -73,11 +79,28 @@ jobs:
            startsWith(github.event.head_commit.message, '[stable-amd64] '))
         run: npx --no-install vitest run tests/lib/fleet-replay.test.ts --config vitest.fleet.mts --reporter=verbose --silent=false
 
-      - name: Build
-        run: npm run build
+      - name: Validate Compose and stage approved Git blobs
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker compose -p stewardess-ci config -q
+          python3 scripts/release-context.py "$RUNNER_TEMP/source"
 
-      - name: Build Docker image
-        run: docker compose -p stewardess-ci build steward
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build application and AMD64 runtime once
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: ${{ runner.temp }}/source
+          platforms: linux/amd64
+          provenance: false
+          load: true
+          tags: stewardess:local
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=stewardess-amd64
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,scope=stewardess-amd64,mode=max,ignore-error=true' || '' }}
+          # Refresh Ubuntu runtime packages on main while reusing the pinned TShark compile.
+          no-cache-filters: ${{ github.event_name == 'push' && 'osbase' || '' }}
 
       - name: Inventory the tested image including OS and application packages
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56
@@ -102,23 +125,14 @@ jobs:
       - name: Check clean state and native architecture
         run: sh tests/docker/release-image.sh stewardess:local
 
-      - name: Retain the clean AMD64 package inventory for independent review
-        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/risk-based-release'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: amd64-inventory
-          path: |
-            ${{ runner.temp }}/packages.json
-            ${{ runner.temp }}/runtime.json
-            ${{ runner.temp }}/bundles.json
-          retention-days: 1
-          if-no-files-found: error
-
-      - name: Fingerprint the tested Compose runtime
+      - name: Fingerprint the tested runtime
         id: fingerprint
         run: |
           digest=$(sh tests/docker/runtime-fingerprint.sh stewardess:local)
           echo "runtime=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Exercise capture on an isolated Docker network
+        run: sh tests/docker/capture-smoke.sh stewardess:local
 
       - name: Check isolated profile execution on Linux AMD64
         run: sh tests/docker/profile-smoke.sh stewardess:local
@@ -147,6 +161,29 @@ jobs:
           sh tests/docker/rollback-smoke.sh "$baseline" stewardess:local
           sh tests/docker/token-migration.sh "$baseline" stewardess:local
 
+      - name: Export the tested release image
+        id: handoff
+        if: >-
+          github.event_name == 'push' &&
+          github.repository == 'Djclark079/stewardess' &&
+          github.ref == 'refs/heads/main' &&
+          ((github.event.repository.private == false &&
+            (startsWith(github.event.head_commit.message, '[public-amd64] ') ||
+             startsWith(github.event.head_commit.message, '[stable-amd64] '))) ||
+           (github.event.repository.private == true &&
+            startsWith(github.event.head_commit.message, '[private-amd64] ')))
+        run: bash scripts/ci-image.sh export "$RUNNER_TEMP/image.tar.zst" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Transfer the release image to the protected job
+        id: upload
+        if: steps.handoff.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: amd64-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/image.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   publish-image:
     needs: validate
     if: >-
@@ -173,31 +210,25 @@ jobs:
         with:
           persist-credentials: false
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac
-      - name: Build only approved committed inputs
+      - name: Require a release artifact from validation
+        env:
+          ARTIFACT_ID: ${{ needs.validate.outputs.artifact_id }}
         run: |
-          set -eu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          python3 scripts/release-context.py "$RUNNER_TEMP/source"
-          started=$SECONDS
-          docker build --progress=plain --platform linux/amd64 --provenance=false \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            -t "$IMAGE:sha-$GITHUB_SHA" "$RUNNER_TEMP/source"
-          echo "AMD64 image build took $((SECONDS - started)) seconds" >> "$GITHUB_STEP_SUMMARY"
-      - name: Test the exact release image before registry login
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.validate.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/handoff
+      - name: Verify and tag the exact tested image
+        env:
+          CHECKSUM: ${{ needs.validate.outputs.checksum }}
+          IMAGE_ID: ${{ needs.validate.outputs.image_id }}
+          RUNTIME: ${{ needs.validate.outputs.runtime }}
         run: |
-          set -eu
-          ref="$IMAGE:sha-$GITHUB_SHA"
-          sh tests/docker/release-image.sh "$ref"
-          digest=$(sh tests/docker/runtime-fingerprint.sh "$ref")
-          test -n "$digest" && test "$digest" = "${{ needs.validate.outputs.runtime }}" || {
-            echo "Installed dependencies differ between Compose and release builds" >&2
-            exit 1
-          }
-          sh tests/docker/profile-smoke.sh "$ref"
-          sh tests/docker/browser-smoke.sh "$ref"
-          sh tests/docker/browser-smoke.sh "$ref" https
-          sh tests/docker/worker-smoke.sh "$ref"
-          sh tests/docker/backup-smoke.sh "$ref"
+          bash scripts/ci-image.sh import "$RUNNER_TEMP/handoff/image.tar.zst" "$GITHUB_SHA" \
+            "$CHECKSUM" "$IMAGE_ID" "$RUNTIME" "$IMAGE:sha-$GITHUB_SHA"
       - name: Inventory the tested image including OS and application packages
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56
         with:

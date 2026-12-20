@@ -7,7 +7,7 @@ The release objective is zero unresolved unacceptable risks. Package counts meas
 | Channel | Required evidence |
 | --- | --- |
 | Development | CI builds the Linux AMD64 image, runs regression tests, inventories it and checks a current Grype report and CISA catalog. Report open decisions. Never publish from this job. |
-| Preview | Rebuild from approved inputs and rescan the exact candidate. Require current decisions for critical, high, unknown and known-exploited advisories. Isolate deployment, use synthetic targets and disposable credentials. |
+| Preview | Build once from approved inputs on main and rescan the verified image after approval. Require current decisions for critical, high, unknown and known-exploited advisories. Isolate deployment, use synthetic targets and disposable credentials. |
 | Stable | Require preview checks, no preview-only exceptions and a fresh, explicit release review covering security tests, sensitive evidence, representative recovery and any inventory gaps. Review actual deployment privileges and both capture modes. |
 
 An unresolved authentication bypass, unauthorized secret or cross-site access, unauthorized tool execution, reachable control-plane code execution, failed extension isolation, unacceptable data loss or unmitigated known exploitation blocks release regardless of score. Record application blockers in the private review and withhold approval. A green package check alone cannot establish safe operation. Signatures and attestation checks must succeed before a digest is eligible for deployment.
