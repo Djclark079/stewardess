@@ -357,6 +357,20 @@ async function smoke() {
     assert.equal(result.binding.kind, "discord");
     assert.equal(JSON.stringify(result).includes(bot), false);
     await page.getByText("Discord · outbound", { exact: true }).waitFor();
+    const originalViewport = page.viewportSize();
+    const bindingsPanel = page.getByRole("heading", { name: "Bindings", exact: true }).locator("../..");
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 720 });
+      const contained = await bindingsPanel.evaluate(panel => {
+        const bounds = panel.getBoundingClientRect();
+        return [...panel.querySelectorAll("button")].every(button => {
+          const rect = button.getBoundingClientRect();
+          return rect.bottom <= bounds.bottom && rect.right <= bounds.right && rect.left >= bounds.left;
+        });
+      });
+      assert.ok(contained, "Binding actions overflow their panel at " + width + "px");
+    }
+    await page.setViewportSize(originalViewport);
     assert.equal(await page.locator("#discord-token").inputValue(), "");
     await page.getByRole("button", { name: "Disable", exact: true }).click();
     await page.getByRole("button", { name: "Enable", exact: true }).waitFor();

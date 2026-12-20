@@ -288,7 +288,7 @@ export default function GatewayPage() {
         </Card>
       </div>
 
-      <Card className="min-h-0 flex-1">
+      <Card className="shrink-0">
         <CardHeader>
           <CardTitle>Bindings</CardTitle>
         </CardHeader>
@@ -296,9 +296,9 @@ export default function GatewayPage() {
           {loading
             ? [1, 2].map((item) => <Skeleton key={item} className="h-48" />)
             : bindings.map((binding) => (
-              <div key={binding.id} className="rounded-xl border border-border/70 p-4">
+              <div key={binding.id} className="min-w-0 rounded-xl border border-border/70 p-4 [overflow-wrap:anywhere]">
                 <div className="flex items-start justify-between gap-3">
-                  <div>
+                  <div className="min-w-0">
                     <p className="font-medium">{binding.name}</p>
                     <p className="mt-1 text-xs text-muted-foreground">
                       Target: {binding.target || "Awaiting first inbound thread"}
