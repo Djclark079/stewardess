@@ -185,7 +185,14 @@ async function smoke() {
     await page.getByText("Configuration saved.").waitFor();
     await page.goto(base + "/chat");
     assert.equal(await page.title(), "Stewardess");
-    await page.getByPlaceholder("Ask Stewardess anything about your environment...").fill("Please say hello");
+    const composer = page.getByPlaceholder("Ask Stewardess anything about your environment...");
+    await composer.fill("password=private-marker");
+    await page.getByText(/Remove credentials before sending/).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Send message" }).isDisabled(), true);
+    await composer.press("Enter");
+    assert.equal(await composer.inputValue(), "password=private-marker");
+    assert.equal(sawStream, false);
+    await composer.fill("Please say hello");
     await page.getByRole("button", { name: "Send message" }).click();
     await page.getByText("Synthetic reply confirmed", { exact: true }).first().waitFor();
     assert.ok(sawStream && !rejectedParameter);
@@ -193,7 +200,6 @@ async function smoke() {
     console.log("Passed enrollment, secure cookie policy, state stream and chat", secure ? "HTTPS" : "HTTP");
 
     // The old assistant response must not acknowledge a later failed turn.
-    const composer = page.getByPlaceholder("Ask Stewardess anything about your environment...");
     await composer.fill("Hold this synthetic reply");
     await page.getByRole("button", { name: "Send message" }).click();
     await page.getByText("Partial fixture", { exact: true }).first().waitFor();
@@ -254,6 +260,7 @@ async function smoke() {
       const { DatabaseSync } = require("node:sqlite");
       const db = new DatabaseSync("/app/.steward/steward_state.db");
       db.exec("PRAGMA busy_timeout=5000; INSERT INTO devices(id,name,ip,type,status,autonomyTier,firstSeenAt,lastSeenAt,lastChangedAt,protocols) VALUES ('fixture-viewer','Fixture','192.0.2.1','server','online',1,datetime('now'),datetime('now'),datetime('now'),'[\"vnc\"]')");
+      db.exec("INSERT INTO devices(id,name,ip,type,status,autonomyTier,firstSeenAt,lastSeenAt,lastChangedAt,protocols) VALUES ('fixture-ssh','Replacement','127.0.0.1','server','online',1,datetime('now'),datetime('now'),datetime('now'),'[\"ssh\"]')");
       db.close();
       const grant = await page.evaluate(async () => {
         const post = (path, body) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -282,6 +289,61 @@ async function smoke() {
         throw Error("Isolated viewer handshake failed after " + upgrades + " upgrades and " + handshakes + " guacd connections");
       } finally { await viewer.close(); }
       console.log("Passed HTTPS viewer upgrade and fresh reconnect against simulated guacd");
+      const { Server, utils } = require("ssh2");
+      const host = utils.generateKeyPairSync("ed25519");
+      const fingerprint = "SHA256:" + createHash("sha256").update(utils.parseKey(host.private).getPublicSSH()).digest("base64").slice(0, -1);
+      let attempts = 0;
+      const ssh = new Server({ hostKeys: [host.private] }, client => {
+        client.on("error", () => {});
+        client.on("authentication", ctx => { attempts++; ctx.reject(); });
+      });
+      await new Promise(resolve => ssh.listen(0, "127.0.0.1", resolve));
+      try {
+        const status = await page.evaluate(async sshPort => (await fetch("/api/devices/fixture-ssh/credentials", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ protocol: "ssh", accountLabel: "fixture-admin", secret: crypto.randomUUID(),
+            scopeJson: { sshPort, sshHostKey: "SHA256:" + "A".repeat(43) } }),
+        })).status, ssh.address().port);
+        assert.equal(status, 201);
+        await page.goto(base + "/devices/fixture-ssh");
+        await page.getByRole("tab", { name: "Manage", exact: true }).click();
+        await page.getByRole("tab", { name: "Access", exact: true }).click();
+        await page.locator("li").filter({ hasText: "fixture-admin" }).getByRole("button", { name: "Edit", exact: true }).click();
+        await page.getByRole("button", { name: "Check server key" }).click();
+        await page.getByText(fingerprint, { exact: true }).waitFor();
+        const approve = page.getByRole("button", { name: "Approve replacement key" });
+        assert.equal(await approve.isDisabled(), true);
+        await page.getByLabel("I verified this fingerprint", { exact: false }).check();
+        await approve.click();
+        await page.getByRole("dialog").waitFor({ state: "hidden" });
+        const saved = await page.evaluate(async () => (await (await fetch("/api/devices/fixture-ssh/credentials")).json()).credentials[0]);
+        assert.equal(saved.scopeJson.sshHostKey, fingerprint);
+        assert.equal(saved.status, "provided");
+        assert.equal(attempts, 0);
+        console.log("Passed explicit SSH key replacement without authentication");
+      } finally { ssh.close(); }
+      await page.getByRole("button", { name: "Add Credential", exact: true }).click();
+      await page.locator("#cred-type").click();
+      await page.getByRole("option", { name: "Telnet", exact: true }).click();
+      assert.equal(await page.locator("#cred-transport").inputValue(), "disabled");
+      await page.locator("#cred-transport").selectOption("plaintext");
+      await page.locator("#cred-username").fill("legacy-fixture");
+      await page.locator("#cred-password").fill(crypto.randomUUID());
+      const save = page.getByRole("button", { name: "Save Credential", exact: true });
+      assert.equal(await save.isDisabled(), true);
+      await page.getByLabel("Allow this risk for 30 days", { exact: false }).check();
+      await save.click();
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      const row = page.locator("li").filter({ hasText: "legacy-fixture" });
+      await row.getByText(/approval deadline/).waitFor();
+      await row.getByRole("button", { name: "Edit", exact: true }).click();
+      await page.locator("#cred-transport").selectOption("disabled");
+      await page.getByRole("button", { name: "Save Changes", exact: true }).click();
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      const legacy = await page.evaluate(async () => (await (await fetch("/api/devices/fixture-ssh/credentials")).json()).credentials.find(c => c.protocol === "telnet"));
+      assert.equal(legacy.scopeJson.transportMode, "disabled");
+      assert.equal(legacy.scopeJson.legacyUntil, undefined);
+      console.log("Passed legacy warning, approval and revocation without device traffic");
     }
 
     const token = crypto.randomUUID();

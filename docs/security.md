@@ -120,6 +120,20 @@ Before upgrading, verify local Owner access and configure a trusted LDAPS endpoi
 
 New audit events and their replay copies mask recognized credential fields and omit raw command bodies, headers and output. The same filtering applies when reading historical audit events without altering stored history. Playbook receipts retain operation identifiers and bounded, masked output. Filters cannot identify arbitrary secrets in free text. Keep credentials out of commands and operator notes and restrict access to raw databases, historical exports and backups.
 
+### SSH host identity
+
+The P0 review build uses an in-process password client. It checks the enrolled public host key before authentication and does not use workstation agents, command-line passwords, WinRM secrets or automatic trust on first contact. Each credential is bound to the device, site, account, IPv4 address, port and fingerprint. The host key check is unauthenticated and its result alone cannot establish identity. [Verify it independently](operator-guide.md#ssh-enrollment-and-vm-replacement). A replacement requires a fresh key comparison and records both fingerprints in the action history. Approval keeps the existing password available for subsequent authorized use.
+
+### Legacy transports
+
+The P0 review build binds saved MQTT, WinRM and Telnet credentials to the local inventory endpoint. [Legacy exceptions](operator-guide.md#legacy-device-connections) require administrator acknowledgement and expire after 30 days. These exceptions permit interception or impersonation. Use isolated networks and unique passwords. Disable legacy access and end active sessions when no longer needed. Automatic MQTT reconnect requires a validated credential and rechecks its current scope. WinRM receives the password over a process pipe.
+
+Managed browser login uses only validated HTTP Basic credentials for the enrolled HTTPS origin and account. Credentials restricted to a particular adapter are excluded. Review the site, address and port before migrating saved credentials. A browser session already granted by the device may outlast credential changes. Revoke it separately.
+
+### Chat credentials
+
+Use the device credential form. The review build rejects recognized inline credentials and filters tool previews, provider replay and chat summaries. Partial tool arguments are withheld. Free text and images can still contain sensitive material. Review before sending, and rotate any secret disclosed in an earlier conversation.
+
 ### Remote desktop viewer grants
 
 Manual viewer access requires a current Admin or Owner identity. The server derives the lease holder from that identity and checks the signed session, lease, holder, mode and expiry again before returning connection details. Released grants cannot create a replacement lease. Request fresh access after an upgrade. Use the embedded viewer for service-token sessions because a separate tab has no shared token storage. Internal browser sessions carry an independent temporary proof. Exclude viewer URLs and WebSocket query strings from proxy logs.

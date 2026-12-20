@@ -88,3 +88,24 @@ it.each([200, 403])("filters nested response credentials and escaped reflections
   expect(result.output).toContain("online");
   if (result.ok) expect(result.details?.responseJson).toMatchObject({ health: "online" });
 });
+
+it.each(["ssh", "powershell-ssh"])("blocks unpinned or redirected %s before vault access", async protocol => {
+  const scope = { origin: "ssh://192.0.2.10:22", siteId: "site.local.default", sshPort: 22, sshHostKey: "SHA256:" + "A".repeat(43) };
+  for (const change of [{ sshHostKey: undefined }, { siteId: "other" }, { origin: "ssh://192.0.2.11:22" }, { sshPort: 2222 }]) {
+    mock.credentials.mockReturnValue([{ ...credential, protocol, adapterId: protocol, accountLabel: "fixture", scopeJson: { ...scope, ...change } }]);
+    const result = await executeBrokerOperation({ id: "read", adapterId: protocol,
+      brokerRequest: { protocol, command: "fixture", port: 22 } } as OperationSpec,
+      { id: "d", ip: "192.0.2.10" } as Device, {}, { actor: "user" });
+    expect(result.ok).toBe(false);
+    expect(mock.read).not.toHaveBeenCalled();
+  }
+});
+
+it.each(["winrm", "telnet", "mqtt"])("blocks unapproved legacy %s before reading a password", async protocol => {
+  mock.credentials.mockReturnValue([{ ...credential, protocol, adapterId: protocol, accountLabel: "fixture", scopeJson: {} }]);
+  const result = await executeBrokerOperation({ id: "read", adapterId: protocol,
+    brokerRequest: { protocol, command: "fixture", useSsl: false, scheme: "mqtt" } } as unknown as OperationSpec,
+    { id: "d", ip: "192.0.2.10", services: [], protocols: [], metadata: {} } as unknown as Device, {}, { actor: "user" });
+  expect(result.ok).toBe(false);
+  expect(mock.read).not.toHaveBeenCalled();
+});

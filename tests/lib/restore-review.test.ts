@@ -134,6 +134,15 @@ it("rejects linked SQLite files and withholds counts when either database fails 
         rmSync(path + suffix);
       }
       rmSync(alias);
+      const orphan = new Database(path);
+      try {
+        orphan.exec(`PRAGMA foreign_keys=OFF;
+          CREATE TABLE private_marker_parent(id INTEGER PRIMARY KEY);
+          CREATE TABLE private_marker_child(parent INTEGER REFERENCES private_marker_parent(id));
+          INSERT INTO private_marker_child VALUES (1)`);
+        expectBlocked();
+        orphan.exec("DROP TABLE private_marker_child; DROP TABLE private_marker_parent");
+      } finally { orphan.close(); }
       // Damage a page outside the tables used by the counts.
       const db = new Database(path);
       let offset: number;

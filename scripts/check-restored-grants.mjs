@@ -16,6 +16,9 @@ function inspect(path, full, read) {
     if (full && db.prepare("PRAGMA integrity_check(1)").get()?.integrity_check !== "ok") {
       throw new Error("Database integrity check failed");
     }
+    if (full && db.prepare("PRAGMA foreign_key_check").get()) {
+      throw new Error("Broken database reference");
+    }
     return read(db);
   } finally {
     db.close();

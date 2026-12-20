@@ -46,7 +46,8 @@ const createSessionSchema = z.object({
 
 function selectCredential(deviceId: string, credentialId?: string): DeviceCredential | undefined {
   const credentials = stateStore.getDeviceCredentials(deviceId)
-    .filter((credential) => credential.protocol === "mqtt");
+    .filter((credential) => credential.protocol === "mqtt" && credential.deviceId === deviceId
+      && !credential.adapterId && (credential.status === "validated" || credential.status === "provided"));
   if (credentialId) {
     return credentials.find((credential) => credential.id === credentialId);
   }
@@ -92,8 +93,14 @@ export async function POST(request: NextRequest) {
   }
 
   const credential = selectCredential(device.id, parsed.data.credentialId);
+  if (parsed.data.credentialId && !credential) return NextResponse.json({ error: "Unavailable MQTT credential" }, { status: 400 });
   const broker: MqttBrokerRequest = {
     protocol: "mqtt",
+    ...(credential ? {
+      port: Number(credential.scopeJson.transportPort),
+      scheme: credential.scopeJson.transportMode === "plaintext" ? "mqtt" as const : "mqtts" as const,
+      insecureSkipVerify: credential.scopeJson.transportMode === "unverified",
+    } : {}),
     ...parsed.data.broker,
   };
 

@@ -99,6 +99,11 @@ it("restores both databases and evidence, rotates only the wrapping key and reje
     expect(restore("plain", "current").status).not.toBe(0);
     expect(restore("bad", "next").status).not.toBe(0);
     expect(existsSync(path("bad/state"))).toBe(false);
+    mkdirSync(path("partial/state"), { recursive: true });
+    writeFileSync(path("partial/state/vault.key"), "preserve");
+    expect(restore("partial", "current", "next").status).not.toBe(0);
+    expect(readFileSync(path("partial/state/vault.key"), "utf8")).toBe("preserve");
+    expect(existsSync(path("partial/state/steward_state.db"))).toBe(false);
     expect(restore("rotated", "current", "next").status).toBe(0);
     for (const file of ["vault.enc.json", "artifacts/event", "steward_state.db", "steward_audit.db"]) {
       expect(readFileSync(path("rotated/state/"+file))).toEqual(readFileSync(path("source/"+file)));
@@ -122,7 +127,7 @@ it("restores both databases and evidence, rotates only the wrapping key and reje
       }, 2);
       try {
         let previous = 0;
-        for (let round = 0; round < 3; round++) {
+        for (let round = 0; round < 10; round++) {
           // Wait for both commits in this round before starting the snapshot.
           const committed = await new Promise<number>((resolve) => { onCommit = resolve; });
           const archive = "online-" + round;
@@ -133,6 +138,8 @@ it("restores both databases and evidence, rotates only the wrapping key and reje
           ]);
           expect(await new Promise((resolve, reject) => child.once("exit", resolve).once("error", reject))).toBe(0);
           expect(run("restore-private", archive + "/archive", dest, "private", "current").status).toBe(0);
+          expect(readFileSync(path(dest + "/state/artifacts/event"), "utf8")).toBe("evidence");
+          expect(readFileSync(path(dest + "/state/vault.enc.json"))).toEqual(readFileSync(path("source/vault.enc.json")));
           const latest = (name: string) => {
             const copy = new Database(path(dest + "/state/steward_" + name + ".db"), { readonly: true });
             try {
@@ -200,7 +207,7 @@ it("restores both databases and evidence, rotates only the wrapping key and reje
     expect(restore("damaged", "current").status).not.toBe(0);
     expect(existsSync(path("damaged/state"))).toBe(false);
   } finally { rmSync(root, { recursive: true, force: true }); }
-}, 30_000);
+}, 60_000);
 
 it("recovers only a verified passphrase vault with a fresh data key and never modifies the source", () => {
   const root = mkdtempSync(join(tmpdir(), "legacy-vault-"));

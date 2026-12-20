@@ -40,6 +40,30 @@ Steward exposes JSON APIs for inventory, operations, settings, autonomy, and rem
 - `GET/POST /api/devices/:id/widgets`
 - `GET/POST /api/devices/:id/automations`
 
+### SSH credentials and key replacement
+
+The P0 review build requires administrator authority on credential routes. For `ssh` and `powershell-ssh`, send `accountLabel`, `secret` and `scopeJson.sshHostKey` to `POST /api/devices/{id}/credentials`. Supply a verified OpenSSH SHA256 fingerprint without base64 padding. Optional `scopeJson.sshPort` is an integer from 1 through 65535 and defaults to 22. The server derives the site and origin from inventory. Use PATCH on an existing unpinned entry with a fresh password to enroll it.
+
+For a replacement at the same endpoint, use `POST /api/devices/{id}/credentials/{credentialId}` twice.
+
+1. Send `{"action":"check-ssh-key"}`. The response contains `origin`, `previous`, `replacement` and `updatedAt`. No password is sent to the host. Stop if the fingerprints match.
+2. Verify the replacement independently at the server console. Only after explicit approval, send `action` set to `approve-ssh-key` and the exact `previous`, `replacement` and `updatedAt` values. Omit `origin`. The server checks the key again and returns `{"approved":true}` on success.
+
+A 409 requires fresh review. Never automatically retry approval. PATCH cannot replace an enrolled SSH pin. Approval neither executes a command nor marks the password validated.
+
+### Legacy device transport approval
+
+The P0 review build stores transport authorization on each MQTT, WinRM and Telnet credential. Use the device credential POST or PATCH route with `scopeJson.transportMode` and `scopeJson.transportPort`. Verified TLS is the default for MQTT and WinRM. Telnet starts disabled.
+
+| Mode | Behavior |
+| --- | --- |
+| `verified` | Enforce TLS certificate verification. Default ports are 8883 for MQTT and 5986 for WinRM. |
+| `unverified` | Use TLS without server certificate verification. MQTT and WinRM only. |
+| `plaintext` | Connect without TLS. Default ports are 1883 for MQTT, 5985 for WinRM and 23 for Telnet. |
+| `disabled` | Deny use of this credential. |
+
+Both insecure modes require a fresh `scopeJson.acknowledgeInsecure` boolean set to true. The server records a 30-day `legacyUntil` deadline, derives the endpoint from inventory and discards the acknowledgement. Clients cannot set the deadline. Re-enter the password for a changed endpoint or account. To revoke, PATCH the existing credential with mode `disabled` and its current port. A transport flag in an operation cannot grant this permission.
+
 ### Incidents and approvals
 
 - `GET/PATCH /api/incidents`

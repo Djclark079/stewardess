@@ -53,6 +53,26 @@ For a mounted-key vault, restore the matching protected key and complete volume 
 6. Set runtime policy, autonomy defaults, and maintenance windows.
 7. Review the inbox, findings, and approvals.
 
+## SSH enrollment and VM replacement
+
+These controls are in the P0 review build. The signed preview from `c4468fc` predates them.
+
+1. Open the device console through the hypervisor or another trusted management channel. On an OpenSSH server with an Ed25519 host key, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256`. Copy just the `SHA256:…` fingerprint. Use the server host key, never a user's key.
+2. Open **Devices → Manage → Access → Credentials** for the device. Choose **Add Credential** or edit the existing unpinned entry. Select SSH or PowerShell over SSH, confirm the IPv4 address and port, then enter the verified fingerprint, username and password. The default port is 22. The client prefers Ed25519, then ECDSA and RSA with SHA-2.
+3. Save and use an authorized validation operation. Saving alone does not validate access. An old unpinned entry cannot authenticate. Changing the address, username or port requires the password again.
+
+When a replacement VM reuses the same address and port, edit its existing credential and select **Check server key**. Check the new fingerprint against the new VM's console. If they agree and you expected the change, tick the verification box and select **Approve replacement key**. This action updates only that credential's pin and keeps its password. The new host can receive that password at the next authorized sign-in. Edit other fields separately. A previously validated credential needs validation again.
+
+If a change was unexpected, cancel and investigate the device identity. Do not approve based solely on the key shown by the network check. If the VM also changed address or account, enroll it separately with a verified key and retire the old entry. Stewardess keeps its own pins in SQLite. Editing `known_hosts` on a workstation has no effect.
+
+## Legacy device connections
+
+In the P0 review build, **Manage → Access → Credentials** lets an administrator select the transport for each MQTT, WinRM or Telnet credential. Edit existing unbound credentials and re-enter the password to bind them to the inventory address and port. Use verified TLS where available. Telnet starts disabled.
+
+A connection without TLS can expose traffic or passwords. Skipping certificate verification lets an impostor impersonate the server. On an isolated network with a dedicated low-privilege account, choose only the mode the device requires, check the port, acknowledge the warning and save. Approval lasts 30 days. The credential list shows the deadline. To revoke early, edit that credential, select **Disable access** and save. Stop open sessions before changing access. Review the risk again before renewing.
+
+An exception does not override device policy or authorize another port. A verified TLS failure does not cause an automatic retry with weaker settings. An older client may still lack support for the selected protocol. The WinRM client no longer changes Windows TrustedHosts. SSH always requires an independently verified key.
+
 ## Daily operations
 
 - Check the inbox for critical incidents, approvals, and recommendations.
@@ -142,7 +162,7 @@ Exit 1 means the check could not verify the copy. Exit 0 covers only those two c
 
 For a broader review, run `node scripts/check-restored-grants.mjs rehearsal/state --full` before starting the recovered copy. Both databases must come from the same stopped recovery copy. The report prints counts only. Exit 2 means at least one item needs review. A healthy restored installation with an enabled Owner normally returns 2. Preserve a verified Owner login.
 
-Use a real directory for the stopped copy. Both checks reject symbolic or hard links and special files in place of the databases they inspect or their SQLite journal, WAL and shared memory files. The full check runs SQLite integrity checks on both databases before printing any counts. Allow time for a full read of each database. Exit 1 requires investigation even if a previous backup passed verification.
+Use a real directory for the stopped copy. Both checks reject symbolic or hard links and special files in place of the databases they inspect or their SQLite journal, WAL and shared memory files. The full check runs SQLite integrity and foreign key checks on both databases before printing any counts. Allow time for a full read of each database. Exit 1 requires investigation even if a previous backup passed verification.
 
 The full report counts files under `artifacts/` as `artifactFiles`, including browser observations and legacy screenshots. It checks file metadata without opening file contents or printing names. A missing or empty directory counts as zero. Links, special files or unreadable directories stop the review with exit 1. Keep the copy offline and investigate before proceeding.
 
@@ -200,6 +220,8 @@ Before enabling token-only access, verify an Owner token independently. Saving t
 Use the signed digest from a successful publish-image job on main or the documented legacy review baseline. The package is `ghcr.io/djclark079/stewardess`. Each candidate has a `sha-<full commit>` tag. Verify the digest before deployment. The tag can exist before signing completes. Test that an unauthenticated client can pull the digest before updating Arcane.
 
 On `main`, use a commit subject starting with `[public-amd64] ` for isolated preview or `[stable-amd64] ` for stable. Both require the [release risk policy](stewardess/RELEASE_RISK.md). The workflow validates approved build inputs, tests and scans the exact candidate before registry login, then signs and verifies the digest, SPDX inventory and channel-specific build record. A failed signing job may leave a registry tag. Deploy only a verified digest.
+
+PR updates run validation once. The merged commit gets its own Linux AMD64 build from approved Git blobs. Only release commits transfer the tested image to the protected publishing job. Approve within one day of upload. If the artifact expires, rerun the entire workflow. Before registry login, the publisher verifies the archive checksum, image ID, platform, revision and runtime fingerprint, then repeats the inventory and risk review.
 
 The pinned Ubuntu 26.04 preview requires the `main` workflow identity and the `preview` channel. For a stable release, explicitly request `stable`. The two-argument form is only for legacy images signed on the review branch.
 

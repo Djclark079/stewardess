@@ -106,8 +106,8 @@ function summarizeBrowserOutputPreview(output: Record<string, unknown>, scope?: 
       const compact: Record<string, unknown> = { action, ok, ...(label ? { label } : {}) };
       if (typeof step.selector === "string") compact.selector = step.selector;
       if (typeof step.url === "string") compact.url = step.url;
-      if (typeof step.text === "string") compact.text = clampText(step.text, 800);
-      if (typeof step.result === "string") compact.result = clampText(step.result, 800);
+      if (typeof step.text === "string") compact.text = previewValue(step.text, 800);
+      if (typeof step.result === "string") compact.result = previewValue(step.result, 800);
       if (typeof step.screenshotBase64 === "string" && step.screenshotBase64.length > 0) {
         const persistedPath = saveChatImage(scope, step.screenshotBase64);
         if (persistedPath) {
@@ -203,11 +203,11 @@ function summarizeRemoteDesktopOutputPreview(output: Record<string, unknown>, sc
       if (typeof step.fromY === "number") compact.fromY = step.fromY;
       if (typeof step.toX === "number") compact.toX = step.toX;
       if (typeof step.toY === "number") compact.toY = step.toY;
-      if (typeof step.text === "string") compact.text = clampText(step.text, 800);
+      if (typeof step.text === "string") compact.text = previewValue(step.text, 800);
       if (typeof step.key === "string") compact.key = step.key;
       if (typeof step.direction === "string") compact.direction = step.direction;
       if (typeof step.amount === "number") compact.amount = step.amount;
-      if (typeof step.result === "string") compact.result = clampText(step.result, 800);
+      if (typeof step.result === "string") compact.result = previewValue(step.result, 800);
       if (typeof step.screenshotBase64 === "string" && step.screenshotBase64.length > 0) {
         const persistedPath = saveChatImage(scope, step.screenshotBase64);
         if (persistedPath) {
@@ -310,7 +310,12 @@ function failureSummary(output: Record<string, unknown>, toolName?: string): str
   }
 }
 
-export function summarizeToolExecution(output: unknown, toolName?: string, scope?: ArtifactScope, input?: unknown): {
+export function summarizeToolExecution(output: unknown, toolName?: string, scope?: ArtifactScope, input?: unknown) {
+  const result = formatToolExecution(output, toolName, scope, input);
+  return { ...result, summary: clampText(maskSecrets(result.summary), 1200) };
+}
+
+function formatToolExecution(output: unknown, toolName?: string, scope?: ArtifactScope, input?: unknown): {
   status: ChatToolEvent["status"];
   summary: string;
   outputPreview?: string;
@@ -646,7 +651,7 @@ export function summarizeToolExecution(output: unknown, toolName?: string, scope
     return {
       status: "completed",
       summary: "Tool completed.",
-      outputPreview: clampText(output.trim(), 1200),
+      outputPreview: previewValue(output, 1200),
     };
   }
 

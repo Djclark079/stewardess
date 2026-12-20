@@ -73,10 +73,11 @@ export const runCommand = (
   timeoutMs = 15_000,
   cwd?: string,
   signal?: AbortSignal,
+  stdin?: string,
 ): Promise<ShellResult> => {
   const env = buildShellEnv(process.env);
   return new Promise((resolve) => {
-    execFile(file, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env, cwd, signal }, (error, stdout, stderr) => {
+    const child = execFile(file, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env, cwd, signal }, (error, stdout, stderr) => {
       if (!error) {
         resolve({
           ok: true,
@@ -103,5 +104,9 @@ export const runCommand = (
         code: errnoCode,
       });
     });
+    if (stdin !== undefined && child.stdin) {
+      child.stdin.on("error", () => child.kill());
+      child.stdin.end(stdin);
+    }
   });
 };

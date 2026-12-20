@@ -306,18 +306,15 @@ export function resolveWinrmConnection(
 export function buildWinrmPowerShellScript(input: {
   host: string;
   username: string;
-  password: string;
   command: string;
   connection: ResolvedWinrmConnection;
 }): string {
   const { connection } = input;
-  const shouldSeedTrustedHost = connection.hostPlatform === "win32"
-    && !connection.useSsl
-    && isIpLiteral(input.host);
   return [
     "$ErrorActionPreference = 'Stop'",
     "$ProgressPreference = 'SilentlyContinue'",
-    `$secure = ConvertTo-SecureString '${escapePowerShellSingleQuoted(input.password)}' -AsPlainText -Force`,
+    "$encoded = [Console]::In.ReadToEnd()",
+    "$secure = ConvertTo-SecureString ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))) -AsPlainText -Force",
     `$credential = [System.Management.Automation.PSCredential]::new('${escapePowerShellSingleQuoted(input.username)}', $secure)`,
     `$invokeParams = @{ ComputerName = '${escapePowerShellSingleQuoted(input.host)}'; Credential = $credential; Authentication = '${toPowerShellAuthenticationValue(connection.authentication)}' }`,
     connection.port ? `$invokeParams.Port = ${connection.port}` : "",
@@ -327,45 +324,6 @@ export function buildWinrmPowerShellScript(input: {
       ? "$sessionOptionArgs.SkipCACheck = $true; $sessionOptionArgs.SkipCNCheck = $true; $sessionOptionArgs.SkipRevocationCheck = $true"
       : "",
     "$invokeParams.SessionOption = New-PSSessionOption @sessionOptionArgs",
-    shouldSeedTrustedHost
-      ? "$trustedHostsPath = 'WSMan:\\localhost\\Client\\TrustedHosts'"
-      : "",
-    shouldSeedTrustedHost
-      ? `$targetHostLiteral = '${escapePowerShellSingleQuoted(input.host)}'`
-      : "",
-    shouldSeedTrustedHost
-      ? "$trustedHostsCurrent = ''"
-      : "",
-    shouldSeedTrustedHost
-      ? "try { $trustedHostsCurrent = (Get-Item -Path $trustedHostsPath -ErrorAction Stop).Value } catch { $trustedHostsCurrent = '' }"
-      : "",
-    shouldSeedTrustedHost
-      ? "$trustedHostList = @()"
-      : "",
-    shouldSeedTrustedHost
-      ? "if ($trustedHostsCurrent) { $trustedHostList = $trustedHostsCurrent -split '\\s*,\\s*' | Where-Object { $_ -and $_.Trim().Length -gt 0 } }"
-      : "",
-    shouldSeedTrustedHost
-      ? "if ($trustedHostList -notcontains '*' -and $trustedHostList -notcontains $targetHostLiteral) {"
-      : "",
-    shouldSeedTrustedHost
-      ? "  $trustedHostsNext = if ($trustedHostsCurrent) { \"$trustedHostsCurrent,$targetHostLiteral\" } else { $targetHostLiteral }"
-      : "",
-    shouldSeedTrustedHost
-      ? "  try { Set-Item -Path $trustedHostsPath -Value $trustedHostsNext -Force -ErrorAction Stop | Out-Null } catch {"
-      : "",
-    shouldSeedTrustedHost
-      ? "    $trustedHostsError = $_.Exception.Message"
-      : "",
-    shouldSeedTrustedHost
-      ? "    throw \"Unable to add $targetHostLiteral to WSMan TrustedHosts on the Steward host. Run this process elevated or use HTTPS WinRM (5986). Details: $trustedHostsError\""
-      : "",
-    shouldSeedTrustedHost
-      ? "}"
-      : "",
-    shouldSeedTrustedHost
-      ? "}"
-      : "",
     "$resolvedAddresses = @()",
     "try { $resolvedAddresses = [System.Net.Dns]::GetHostAddresses($invokeParams.ComputerName) | ForEach-Object { $_.IPAddressToString } } catch { $resolvedAddresses = @() }",
     "if ($resolvedAddresses.Count -gt 0) { Write-Output ('[preflight] dns-resolve=ok host=' + $invokeParams.ComputerName + ' addresses=' + ($resolvedAddresses -join ',')) } else { Write-Output ('[preflight] dns-resolve=unresolved host=' + $invokeParams.ComputerName) }",
@@ -374,10 +332,8 @@ export function buildWinrmPowerShellScript(input: {
     "Write-Output ('[preflight] wsman-url=' + $wsmanUri + ' auth=' + $invokeParams.Authentication)",
     "$testWsmanParams = @{ ComputerName = $invokeParams.ComputerName; Credential = $credential; Authentication = $invokeParams.Authentication; Port = $invokeParams.Port; ErrorAction = 'Stop' }",
     "if ($invokeParams.ContainsKey('UseSSL') -and $invokeParams.UseSSL) { $testWsmanParams.UseSSL = $true }",
-    "try { Test-WSMan @testWsmanParams | Out-Null; Write-Output '[preflight] test-wsman=ok' } catch { throw ('[stage=test_wsman] ' + $_.Exception.Message) }",
-    "$scriptText = @'",
-    input.command,
-    "'@",
+    connection.skipCertChecks ? "" : "try { Test-WSMan @testWsmanParams | Out-Null; Write-Output '[preflight] test-wsman=ok' } catch { throw ('[stage=test_wsman] ' + $_.Exception.Message) }",
+    `$scriptText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(input.command, "utf8").toString("base64")}'))`,
     "$scriptBlock = [ScriptBlock]::Create($scriptText)",
     "$session = $null",
     "try { $session = New-PSSession @invokeParams -ErrorAction Stop; Write-Output '[preflight] new-pssession=ok' } catch { throw ('[stage=session_create] ' + $_.Exception.Message) }",

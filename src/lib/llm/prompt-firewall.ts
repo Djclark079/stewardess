@@ -21,12 +21,12 @@ export function maskSecrets(input: string): string {
     .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, "[REDACTED]")
     .replace(/(\b(?:authorization|cookie|set-cookie)["']?\s*[:=]\s*)[^\r\n]*/ig, "$1[REDACTED]")
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s?#@]+@/ig, "$1[REDACTED]@")
-    .replace(/((?:api[_-]?key|password|passphrase|token|secret|bind[_-]?password|community|signature)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s&,;]+)/ig, "$1[REDACTED]")
+    .replace(/((?:api[_-]?key|password|passphrase|token|secret|bind[_-]?password|community|signature|private[_-]?key|credential[_-]?value|client[_-]?assertion|authorization[_-]?code|session[_-]?cookie|connection[_-]?string|signed[_-]?url|screenshot[_-]?base64)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s&,;]+)/ig, "$1[REDACTED]")
     .replace(/(\bbearer\s+)\S+/ig, "$1[REDACTED]");
 }
 
 export function redactPreview(key: string, value: unknown): unknown {
-  if (/(?:api[_-]?key|password|passphrase|token|secret|bind[_-]?password|community|signature|authorization|cookie|private[_-]?key|screenshotBase64)$/i.test(key)) {
+  if (/(?:api[_-]?key|password|passphrase|token|secret|bind[_-]?password|community|signature|authorization|cookie|private[_-]?key|screenshot[_-]?base64|credential[_-]?value|client[_-]?assertion|authorization[_-]?code|connection[_-]?string|signed[_-]?url|vault[_-]?secret[_-]?ref)$/i.test(key)) {
     return "[REDACTED]";
   }
   return typeof value === "string" ? maskSecrets(value) : value;
@@ -69,4 +69,21 @@ export function auditContext(input: Record<string, unknown>): Record<string, unk
     }
     return redactPreview(key, value);
   }));
+}
+
+// Keep the local tool result available for scoped artifact storage. The SDK
+// uses this separate representation for subsequent steps and continuation.
+export function modelToolOutput({ output }: { output: unknown }) {
+  if (typeof output === "string") return { type: "text" as const, value: maskSecrets(output) };
+  return { type: "json" as const, value: JSON.parse(JSON.stringify(output ?? null, redactPreview)) };
+}
+
+export const credentialNotice = "Remove credentials before sending. Use the device Credentials form or provider Settings to save them.";
+
+// Only block recognizable assignments and credential formats. Ordinary
+// questions about passwords and already masked diagnostic examples are valid.
+export function containsChatCredential(text: string): boolean {
+  return /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(text)
+    || /\b[a-z][a-z0-9+.-]*:\/\/[^/\s?#@]+:[^/\s?#@]+@/i.test(text)
+    || /\b(?:authorization\s*:\s*(?:basic|bearer)\s+|(?:password|passphrase|api[_-]?key|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|credential[_-]?value|private[_-]?key|cookie|secret)["']?\s*[:=]\s*["']?)(?!\[redacted\]|\*{3})[^"'\s,;&]+/i.test(text);
 }

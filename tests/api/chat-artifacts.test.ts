@@ -97,3 +97,87 @@ it("checks the attributed session on both insert and read", async () => {
   db.exec("UPDATE chat_sessions SET principal='user:two' WHERE id='scope'");
   expect((await read(image)).status).toBe(404);
 });
+
+it("writes the same redactions to the audit ledger and its durable replay copy", async () => {
+  await stateStore.addAction({
+    actor: "user", kind: "config", message: "fixture token=private-marker",
+    context: { safe: "keep-evidence", nested: { credential_value: "private-marker", clientAssertion: "private-marker" } },
+  });
+  const audit = getAuditDb();
+  for (const query of ["SELECT message, context FROM audit_events", "SELECT payload FROM durable_jobs WHERE kind='action_log'"]) {
+    const rows = JSON.stringify(audit.prepare(query).all());
+    expect(rows).toContain("keep-evidence");
+    expect(rows).not.toContain("private-marker");
+  }
+});
+
+vi.mock("@/lib/assistant/context", () => ({ buildAssistantContext: async () => ({}) }));
+vi.mock("@/lib/assistant/prompt", () => ({ buildStewardSystemPrompt: () => "fixture" }));
+vi.mock("@/lib/llm/providers", () => ({ buildLanguageModel: async () => ({}) }));
+vi.mock("@/lib/assistant/tool-skills", () => ({ buildAdapterSkillTools: async () => ({}) }));
+vi.mock("@/lib/missions/service", () => ({ buildMissionPromptContext: () => "" }));
+
+const streamFixture = vi.hoisted(() => ({ interrupt: false }));
+vi.mock("ai", async original => ({
+  ...await original<typeof import("ai")>(),
+  streamText: ({ onChunk, onAbort, onFinish }: {
+    onChunk: (event: { chunk: unknown }) => void;
+    onAbort: () => void;
+    onFinish: (event: unknown) => Promise<void>;
+  }) => ({
+    async consumeStream() {
+      const toolName = "fixture_lookup";
+      onChunk({ chunk: { type: "tool-input-start", id: "call", toolName } });
+      for (const delta of ['{"pass', 'word":"private-marker', '"}']) {
+        onChunk({ chunk: { type: "tool-input-delta", id: "call", delta } });
+      }
+      if (streamFixture.interrupt) return onAbort();
+      const call = { toolName, toolCallId: "call", input: { password: "private-marker", deviceId: "safe-device" } };
+      onChunk({ chunk: { type: "tool-call", ...call } });
+      onChunk({ chunk: { type: "tool-result", ...call, output: { summary: "Checked token=private-marker" } } });
+      await onFinish({ text: "Done", finishReason: "stop", response: { messages: [] } });
+    },
+  }),
+}));
+
+it.each([true, false])("keeps partial arguments out of the chat stream and saved history (interrupted=%s)", async interrupt => {
+  const { POST } = await import("@/app/api/chat/route");
+  streamFixture.interrupt = interrupt;
+  const sessionId = "stream-" + interrupt;
+  auth.user.id = "one";
+  getDb().prepare("INSERT INTO chat_sessions(id,title,principal,createdAt,updatedAt) VALUES (?,'test','user:one','1','1')").run(sessionId);
+  const response = await POST(new NextRequest("https://example.test/api/chat", {
+    method: "POST", body: JSON.stringify({ sessionId, input: "Check", stream: true, provider: "openai" }),
+  }));
+  expect(response.status).toBe(200);
+  const body = await response.text();
+  const history = JSON.stringify(stateStore.getChatMessages(sessionId));
+  expect(body).toContain("tool-event");
+  for (const copy of [body, history]) {
+    expect(copy).toContain("fixture_lookup");
+    expect(copy).not.toContain("private-marker");
+    if (!interrupt) {
+      expect(copy).toContain("safe-device");
+      expect(copy).toContain("Checked token=[REDACTED]");
+    }
+  }
+  if (interrupt) expect(history).toContain('"interrupted":true');
+});
+
+it("rejects inline credentials before saving or starting a provider stream", async () => {
+  const { POST } = await import("@/app/api/chat/route");
+  const { containsChatCredential } = await import("@/lib/llm/prompt-firewall");
+  expect(containsChatCredential("How do I rotate the device password?")).toBe(false);
+  expect(containsChatCredential("password=[REDACTED]")).toBe(false);
+  const sessionId = "credential-input";
+  getDb().prepare("INSERT INTO chat_sessions(id,title,principal,createdAt,updatedAt) VALUES (?,'test','user:one','1','1')").run(sessionId);
+  for (const input of ['{"apiKey":"private-marker"}', "password=private-marker",
+    "Authorization: Basic private-marker", "https://admin:private-marker@example.test/"]) {
+    const response = await POST(new NextRequest("https://example.test/api/chat", {
+      method: "POST", body: JSON.stringify({ sessionId, input, stream: true, provider: "openai" }),
+    }));
+    expect(response.status).toBe(400);
+    expect(await response.text()).not.toContain("private-marker");
+  }
+  expect(stateStore.getChatMessages(sessionId)).toEqual([]);
+});

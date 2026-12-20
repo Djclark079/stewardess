@@ -1,3 +1,5 @@
+import { bindTransport, managedTransport } from "@/lib/credentials/transport";
+import { matchesSshScope, observeSshKey, sshScope, usesSsh } from "@/lib/security/ssh";
 import { desktopScope } from "@/lib/remote-desktop/credential-scope";
 import { isIPv4 } from "node:net";
 import { randomUUID } from "node:crypto";
@@ -110,6 +112,8 @@ function bindHttpOrigin(device: { ip: string; siteId?: string }, scope: Record<s
 }
 
 function scopeIdentityKey(protocol: string, scope?: Record<string, unknown>): string {
+  if (managedTransport(protocol)) return JSON.stringify([scope?.siteId, scope?.origin]);
+  if (usesSsh(protocol)) return JSON.stringify([scope?.siteId, scope?.origin, scope?.sshHostKey]);
   if (protocol === "rdp" || protocol === "vnc") return JSON.stringify([scope?.siteId, scope?.origin]);
   if (protocol !== "http-api") {
     return "";
@@ -138,7 +142,7 @@ function findExistingCredential(
   return credentials.find((credential) => (
     normalizeCredentialProtocol(credential.protocol) === protocol &&
     (credential.adapterId?.trim() || "") === normalizedAdapter &&
-    normalizeAccountLabel(credential.accountLabel) === normalizedAccount &&
+    (usesSsh(protocol) ? credential.accountLabel === accountLabel : normalizeAccountLabel(credential.accountLabel) === normalizedAccount) &&
     scopeIdentityKey(protocol, credential.scopeJson) === normalizedScopeKey
   ));
 }
@@ -163,6 +167,14 @@ export async function storeDeviceCredential(input: StoreDeviceCredentialInput): 
     Object.assign(scopeJson, desktopScope(device, protocol, scopeJson.desktopPort));
   }
   const accountLabel = input.accountLabel?.trim() || undefined;
+  if (managedTransport(protocol)) {
+    if (!isIPv4(device.ip)) throw Error("Transport requires an IPv4 device address");
+    bindTransport(device, protocol, scopeJson, input.scopeJson?.acknowledgeInsecure === true);
+  }
+  if (usesSsh(protocol)) {
+    if (!accountLabel || !input.secret) throw Error("SSH requires a username and password");
+    Object.assign(scopeJson, sshScope(device, scopeJson));
+  }
   if (protocol === "http-api" && requiresHttpApiAccountLabel(scopeJson) && !accountLabel) {
     throw new Error("HTTP Basic credentials require an accountLabel username.");
   }
@@ -174,6 +186,11 @@ export async function storeDeviceCredential(input: StoreDeviceCredentialInput): 
     scopeJson,
     input.adapterId,
   );
+  if (usesSsh(protocol) && !existing && stateStore.getDeviceCredentials(input.deviceId).some(item =>
+    item.protocol === protocol && item.accountLabel === accountLabel && item.scopeJson.origin === scopeJson.origin
+    && item.scopeJson.siteId === scopeJson.siteId && item.scopeJson.sshHostKey !== scopeJson.sshHostKey)) {
+    throw Error("Review and approve the replacement SSH host key on the existing credential");
+  }
   const credentialId = existing?.id ?? randomUUID();
   const vaultSecretRef = existing?.vaultSecretRef ?? `device.${input.deviceId}.credential.${credentialId}`;
 
@@ -192,7 +209,7 @@ export async function storeDeviceCredential(input: StoreDeviceCredentialInput): 
     accountLabel,
     scopeJson,
     status: "provided",
-    lastValidatedAt: existing?.lastValidatedAt,
+    lastValidatedAt: usesSsh(protocol) ? undefined : existing?.lastValidatedAt,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
@@ -207,6 +224,7 @@ export async function storeDeviceCredential(input: StoreDeviceCredentialInput): 
       credentialId: credential.id,
       protocol,
       adapterId: credential.adapterId,
+      ...(managedTransport(protocol) ? { mode: scopeJson.transportMode, port: scopeJson.transportPort, legacyUntil: scopeJson.legacyUntil } : {}),
     },
   });
 
@@ -263,12 +281,17 @@ export async function markCredentialValidatedFromUse(input: {
   credentialId: string;
   actor?: "steward" | "user";
   method: string;
+  expectedCredential?: DeviceCredential;
   details?: Record<string, unknown>;
 }): Promise<DeviceCredential | null> {
   const credential = stateStore.getDeviceCredentialById(input.credentialId);
   if (!credential || credential.deviceId !== input.deviceId) {
     return null;
   }
+  const expected = input.expectedCredential;
+  if (expected && (credential.updatedAt !== expected.updatedAt || credential.vaultSecretRef !== expected.vaultSecretRef
+    || credential.accountLabel !== expected.accountLabel || credential.protocol !== expected.protocol
+    || scopeIdentityKey(expected.protocol, credential.scopeJson) !== scopeIdentityKey(expected.protocol, expected.scopeJson))) return null;
   const updated: DeviceCredential = {
     ...credential,
     status: "validated",
@@ -309,10 +332,29 @@ export async function updateDeviceCredential(input: UpdateDeviceCredentialInput)
   const nextAccountLabel = input.accountLabel === undefined
     ? existing.accountLabel
     : input.accountLabel.trim() || undefined;
-  const nextScope = mergeCredentialScope(nextProtocol, existing.scopeJson, input.scopeJson);
+  const nextScope = mergeCredentialScope(nextProtocol, nextProtocol === existing.protocol ? existing.scopeJson : undefined, input.scopeJson);
+  if (managedTransport(nextProtocol)) {
+    if (!isIPv4(device.ip)) throw Error("Transport requires an IPv4 device address");
+    bindTransport(device, nextProtocol, nextScope, input.scopeJson?.acknowledgeInsecure === true);
+    if (!input.secret && (existing.accountLabel !== nextAccountLabel
+      || existing.scopeJson.siteId !== nextScope.siteId || existing.scopeJson.origin !== nextScope.origin)) {
+      throw Error("Re-enter the password to authorize this transport target");
+    }
+  }
+  if (usesSsh(nextProtocol)) {
+    if (!nextAccountLabel || input.secret === "") throw Error("SSH requires a username and password");
+    Object.assign(nextScope, sshScope(device, nextScope));
+    if (usesSsh(existing.protocol) && existing.scopeJson.sshHostKey && existing.scopeJson.sshHostKey !== nextScope.sshHostKey) {
+      throw Error("Review and approve the replacement SSH host key separately");
+    }
+    if (input.secret === undefined && (existing.accountLabel !== nextAccountLabel
+      || scopeIdentityKey(nextProtocol, existing.scopeJson) !== scopeIdentityKey(nextProtocol, nextScope))) {
+      throw Error("Re-enter the password to authorize this SSH target");
+    }
+  }
   if (nextProtocol === "http-api") {
     bindHttpOrigin(device, nextScope);
-    if (input.secret === undefined && (existing.protocol !== nextProtocol || existing.scopeJson.origin !== nextScope.origin
+    if (input.secret === undefined && (existing.accountLabel !== nextAccountLabel || existing.protocol !== nextProtocol || existing.scopeJson.origin !== nextScope.origin
       || existing.scopeJson.siteId !== nextScope.siteId)) throw Error("Re-enter the secret to authorize this HTTPS origin");
   }
   if (nextProtocol === "rdp" || nextProtocol === "vnc") {
@@ -328,24 +370,31 @@ export async function updateDeviceCredential(input: UpdateDeviceCredentialInput)
   if (nextProtocol === "http-api" && requiresHttpApiAccountLabel(nextScope) && !nextAccountLabel) {
     throw new Error("HTTP Basic credentials require an accountLabel username.");
   }
+  // A stale operation on the old target must never read the new target's password.
+  const rotateRef = input.secret !== undefined && (usesSsh(nextProtocol) || usesSsh(existing.protocol)
+    || managedTransport(nextProtocol) || managedTransport(existing.protocol) || nextProtocol === "http-api" || existing.protocol === "http-api");
+  const vaultSecretRef = rotateRef ? `device.${device.id}.credential.${randomUUID()}` : existing.vaultSecretRef;
   if (input.secret !== undefined) {
     const unlocked = await vault.ensureUnlocked();
     if (!unlocked) {
       throw new Error("Vault is unavailable");
     }
-    await vault.setSecret(existing.vaultSecretRef, input.secret);
+    await vault.setSecret(vaultSecretRef, input.secret);
   }
 
   const updated: DeviceCredential = {
     ...existing,
+    vaultSecretRef,
     protocol: nextProtocol,
     accountLabel: nextAccountLabel,
     scopeJson: nextScope,
+    lastValidatedAt: undefined,
     status: "provided",
     updatedAt: nowIso(),
   };
 
   stateStore.upsertDeviceCredential(updated);
+  if (rotateRef) await vault.deleteSecret(existing.vaultSecretRef);
   await stateStore.addAction({
     actor: "user",
     kind: "config",
@@ -354,10 +403,43 @@ export async function updateDeviceCredential(input: UpdateDeviceCredentialInput)
       deviceId: device.id,
       credentialId: updated.id,
       protocol: updated.protocol,
+      ...(managedTransport(nextProtocol) ? { mode: nextScope.transportMode, port: nextScope.transportPort, legacyUntil: nextScope.legacyUntil } : {}),
     },
   });
 
   return updated;
+}
+
+export async function reviewSshHostKey(deviceId: string, credentialId: string,
+  approval?: { previous: string; replacement: string; updatedAt: string }, reviewerId?: string) {
+  const device = stateStore.getDeviceById(deviceId);
+  const credential = stateStore.getDeviceCredentialById(credentialId);
+  if (!device || !credential || !matchesSshScope(device, credential, device.ip)) throw Error("No matching SSH enrollment");
+  const { sshHostKey: previous, origin } = sshScope(device, credential.scopeJson);
+  const { updatedAt } = credential;
+  if (approval && (approval.previous !== previous || approval.updatedAt !== updatedAt || approval.replacement === previous)) {
+    throw Error("Stale SSH approval. Check the server key again");
+  }
+  const replacement = await observeSshKey(device, credential);
+  if (!approval) return { previous, replacement, updatedAt, origin };
+  const current = stateStore.getDeviceCredentialById(credentialId);
+  const target = stateStore.getDeviceById(deviceId);
+  if (approval.replacement !== replacement || !current || !target || !matchesSshScope(target, current, device.ip)
+    || current.updatedAt !== updatedAt || current.scopeJson.sshHostKey !== previous || current.scopeJson.origin !== origin
+    || current.vaultSecretRef !== credential.vaultSecretRef || current.accountLabel !== credential.accountLabel
+    || current.protocol !== credential.protocol || current.status !== credential.status) {
+    throw Error("SSH key or enrollment changed. Review again before approving");
+  }
+  stateStore.upsertDeviceCredential({
+    ...current, scopeJson: { ...current.scopeJson, sshHostKey: replacement },
+    status: current.status === "validated" ? "provided" : current.status,
+    lastValidatedAt: undefined, updatedAt: nowIso(),
+  });
+  await stateStore.addAction({
+    actor: "user", kind: "config", message: "Approved replacement SSH host key",
+    context: { deviceId, credentialId, origin, previous, replacement, reviewerId },
+  });
+  return { approved: true };
 }
 
 export async function deleteDeviceCredential(deviceId: string, credentialId: string): Promise<void> {

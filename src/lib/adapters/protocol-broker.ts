@@ -1,3 +1,5 @@
+import { permitsTransport } from "@/lib/credentials/transport";
+import { matchesSshScope, runPinnedSsh, sshScope } from "@/lib/security/ssh";
 import { maskSecrets, redactPreview } from "@/lib/llm/prompt-firewall";
 import { isLocalDevice } from "@/lib/state/site";
 import net from "node:net";
@@ -37,7 +39,6 @@ import type {
   OperationExecutionProof,
   OperationExecutionStatus,
   OperationSpec,
-  WinrmAuthentication,
   WebSocketSuccessStrategy,
 } from "@/lib/state/types";
 
@@ -112,17 +113,6 @@ function formatCommandOutput(result: { ok: boolean; stdout: string; stderr: stri
   });
 }
 
-interface TrustedSshHostKeyRecord {
-  host: string;
-  port: number;
-  keyId: string;
-  trustedAt: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function secretIsMissing(secret: string | undefined | null): secret is undefined | null {
   return secret === undefined || secret === null;
 }
@@ -183,45 +173,6 @@ function getCredentialForBroker(
   return { credential: candidates[0], availableStatuses };
 }
 
-function readTrustedSshHostKeys(device: Device): TrustedSshHostKeyRecord[] {
-  const raw = device.metadata.trustedSshHostKeys;
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-
-  return raw.flatMap((entry) => {
-    if (!isRecord(entry)) {
-      return [];
-    }
-    const host = typeof entry.host === "string" ? entry.host.trim().toLowerCase() : "";
-    const port = Number(entry.port);
-    const keyId = typeof entry.keyId === "string" ? entry.keyId.trim() : "";
-    const trustedAt = typeof entry.trustedAt === "string" && entry.trustedAt.trim().length > 0
-      ? entry.trustedAt
-      : new Date(0).toISOString();
-    if (!host || !Number.isInteger(port) || port <= 0 || !keyId) {
-      return [];
-    }
-    return [{ host, port, keyId, trustedAt }];
-  });
-}
-
-function findTrustedSshHostKey(device: Device, host: string, port: number): string | undefined {
-  const hostCandidates = new Set(
-    [
-      host,
-      device.ip,
-      device.hostname,
-      ...(device.secondaryIps ?? []),
-    ]
-      .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
-      .map((value) => value.trim().toLowerCase()),
-  );
-  return readTrustedSshHostKeys(device)
-    .find((entry) => entry.port === port && hostCandidates.has(entry.host))
-    ?.keyId;
-}
-
 function winrmFailureCacheKey(input: {
   deviceId: string;
   host: string;
@@ -254,16 +205,11 @@ function uniqStrings(values: Array<string | undefined | null>): string[] {
   return Array.from(new Set(values.filter((value): value is string => Boolean(value && value.trim().length > 0)).map((value) => value.trim())));
 }
 
-function buildWinrmHostCandidates(device: Device, explicitHost?: string): string[] {
-  if (explicitHost && explicitHost.trim().length > 0) {
-    return uniqStrings([sanitizeWinrmHostCandidate(explicitHost), sanitizeWinrmHostCandidate(device.ip)]);
-  }
-  return uniqStrings([
-    preferredWinrmHost(device),
-    sanitizeWinrmHostCandidate(device.hostname),
-    sanitizeWinrmHostCandidate(device.name),
-    sanitizeWinrmHostCandidate(device.ip),
-  ]);
+function transportDenied() {
+  return brokerResult({
+    status: "failed", phase: "blocked", proof: "none", summary: "Transport authorization required",
+    output: "Check the address, account and port in Credentials. Insecure legacy transports require explicit approval.",
+  });
 }
 
 function buildWindowsRemoteHostCandidates(device: Device, explicitHost?: string): string[] {
@@ -301,57 +247,6 @@ function renderWsmanUrl(host: string, connectionAttempt: { useSsl: boolean; port
   const scheme = connectionAttempt.useSsl ? "https" : "http";
   const hostLiteral = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
   return `${scheme}://${hostLiteral}:${connectionAttempt.port}/wsman`;
-}
-
-function buildWinrmAuthenticationCandidates(baseAuthentication: WinrmAuthentication, explicitAuthentication?: string, host?: string): WinrmAuthentication[] {
-  const normalizedExplicit = explicitAuthentication?.trim().toLowerCase();
-  if (normalizedExplicit) {
-    return [baseAuthentication];
-  }
-  const hostLooksLikeName = typeof host === "string" && host.length > 0 && !isWinrmIpLiteral(host);
-  return uniqStrings(
-    hostLooksLikeName
-      ? [baseAuthentication, "kerberos", "negotiate", "default"]
-      : [baseAuthentication, "default", "negotiate", "kerberos"],
-  ) as WinrmAuthentication[];
-}
-
-function buildWinrmConnectionAttempts(args: {
-  device: Device;
-  broker: NonNullable<OperationSpec["brokerRequest"]> & { protocol: "winrm" };
-  targetHost: string;
-}): Array<{ port: number; useSsl: boolean; skipCertChecks: boolean; authentication: WinrmAuthentication; hostPlatform: NodeJS.Platform }> {
-  const baseResolution = resolveWinrmConnection(args.device, args.broker);
-  if (!baseResolution.ok) {
-    return [];
-  }
-  const base = baseResolution.value;
-  const observedPorts = Array.from(new Set(
-    args.device.services
-      .filter((service) => service.transport === "tcp" && (service.port === 5985 || service.port === 5986))
-      .map((service) => service.port),
-  ));
-  const explicitPort = typeof args.broker.port === "number" ? args.broker.port : undefined;
-  const explicitUseSsl = typeof args.broker.useSsl === "boolean" ? args.broker.useSsl : undefined;
-  const authCandidates = buildWinrmAuthenticationCandidates(base.authentication, args.broker.authentication, args.targetHost);
-  const transportCandidates = explicitPort || explicitUseSsl !== undefined
-    ? [{ port: base.port, useSsl: base.useSsl }]
-    : uniqStrings([
-      `${base.port}:${base.useSsl ? "ssl" : "plain"}`,
-      ...(observedPorts.includes(5986) ? ["5986:ssl"] : []),
-      ...(observedPorts.includes(5985) ? ["5985:plain"] : []),
-    ]).map((value) => ({
-      port: Number(value.split(":")[0]),
-      useSsl: value.endsWith(":ssl"),
-    }));
-
-  return transportCandidates.flatMap((transport) => authCandidates.map((authentication) => ({
-    port: transport.port,
-    useSsl: transport.useSsl,
-    skipCertChecks: transport.useSsl ? base.skipCertChecks : false,
-    authentication,
-    hostPlatform: base.hostPlatform,
-  })));
 }
 
 function formatWinrmRemediationHints(output: string): string {
@@ -633,41 +528,12 @@ function shouldUseWindowsSshFallback(device: Device): boolean {
   return process.platform === "darwin" && deviceHasObservedSsh(device);
 }
 
-function selectCredentialForWindowsSshFallback(
-  deviceId: string,
-  allowProvidedCredentials: boolean | undefined,
-): {
-  credential?: DeviceCredential;
-  availableStatuses: string[];
-  sourceProtocol?: "ssh" | "winrm";
-} {
-  const sshSelection = getCredentialForBroker(deviceId, ["ssh"], allowProvidedCredentials, "ssh");
-  if (sshSelection.credential) {
-    return {
-      credential: sshSelection.credential,
-      availableStatuses: sshSelection.availableStatuses,
-      sourceProtocol: "ssh",
-    };
-  }
-
-  const winrmSelection = getCredentialForBroker(deviceId, ["winrm"], allowProvidedCredentials, "winrm");
-  if (winrmSelection.credential) {
-    return {
-      credential: winrmSelection.credential,
-      availableStatuses: [
-        ...sshSelection.availableStatuses,
-        ...winrmSelection.availableStatuses,
-      ],
-      sourceProtocol: "winrm",
-    };
-  }
-
-  return {
-    availableStatuses: [
-      ...sshSelection.availableStatuses,
-      ...winrmSelection.availableStatuses,
-    ],
-  };
+function sshEnrollmentRequired() {
+  return brokerResult({
+    status: "failed", phase: "not-started", proof: "none",
+    summary: "SSH host enrollment required",
+    output: "Verify the host fingerprint, site, device address and port in Credentials.",
+  });
 }
 
 async function runSshCommandWithCredential(input: {
@@ -684,49 +550,17 @@ async function runSshCommandWithCredential(input: {
   validationMethod: string;
   validationDetails: Record<string, unknown>;
 }): Promise<BrokerExecutionResult> {
-  const remoteArgs = typeof input.remoteCommand === "string" && input.remoteCommand.trim().length > 0
-    ? [input.remoteCommand]
-    : input.argv;
-  const port = input.port ?? 22;
-  const executeSsh = (trustedHostKey?: string) => (
-    process.platform === "win32"
-      ? runCommand(
-        "plink",
-        [
-          "-batch",
-          "-ssh",
-          ...(trustedHostKey ? ["-hostkey", trustedHostKey] : []),
-          "-l",
-          input.accountLabel,
-          ...(port !== 22 ? ["-P", String(port)] : []),
-          input.host,
-          "-pw",
-          input.secret,
-          ...remoteArgs,
-        ],
-        input.operation.timeoutMs,
-      )
-      : runCommand(
-        "sshpass",
-        [
-          "-p",
-          input.secret,
-          "ssh",
-          "-l",
-          input.accountLabel,
-          ...(port !== 22 ? ["-p", String(port)] : []),
-          "-o",
-          "StrictHostKeyChecking=yes",
-          input.host,
-          ...remoteArgs,
-        ],
-        input.operation.timeoutMs,
-      )
-  );
-
-  const trustedHostKey = findTrustedSshHostKey(input.device, input.host, port);
-  const trustedHostKeySource = trustedHostKey ? "stored" : undefined;
-  const rawResult = await executeSsh(trustedHostKey);
+  if (!matchesSshScope(input.device, input.credential, input.host, input.port)) return sshEnrollmentRequired();
+  const { sshHostKey: trustedHostKey, sshPort: port } = sshScope(input.device, input.credential.scopeJson);
+  const trust = { sshHostKey: trustedHostKey, sshHostKeySource: "stored" };
+  const command = input.remoteCommand ?? input.argv.map(arg => "'" + shellEscapeSingleQuoted(arg) + "'").join(" ");
+  const rawResult = await runPinnedSsh({ ...input, command, timeoutMs: input.operation.timeoutMs });
+  if (rawResult.code === -1) {
+    return brokerResult({
+      status: "failed", phase: rawResult.started ? "executed" : "not-started", proof: "none",
+      summary: rawResult.stderr, output: rawResult.stderr,
+    });
+  }
   const result = formatCommandOutput(rawResult);
 
   if (result.ok) {
@@ -734,17 +568,13 @@ async function runSshCommandWithCredential(input: {
       deviceId: input.device.id,
       credentialId: input.credential.id,
       actor: input.context.actor,
+      expectedCredential: input.credential,
       method: input.validationMethod,
       details: {
         ...input.validationDetails,
         host: input.host,
         port,
-        ...(trustedHostKey
-          ? {
-            sshHostKey: trustedHostKey,
-            sshHostKeySource: trustedHostKeySource,
-          }
-          : {}),
+        ...trust,
       },
     });
   }
@@ -755,12 +585,7 @@ async function runSshCommandWithCredential(input: {
       ...result.details,
       host: input.host,
       port,
-      ...(trustedHostKey
-        ? {
-          sshHostKey: trustedHostKey,
-          sshHostKeySource: trustedHostKeySource,
-        }
-        : {}),
+      ...trust,
     },
   };
 }
@@ -903,11 +728,12 @@ async function runTelnetCommandWithCredential(input: {
           deviceId: input.device.id,
           credentialId: input.credential.id,
           actor: input.context.actor,
+          expectedCredential: input.credential,
           method: input.validationMethod,
           details: input.validationDetails,
         });
       }
-      resolve(result);
+      resolve({ ...result, output: maskSecrets(redactSensitiveHttpValue(result.output, input.secret)) });
     };
 
     const fail = (summary: string, output: string, details?: Record<string, unknown>) => {
@@ -1142,6 +968,10 @@ async function executeSshBroker(
   const attemptedCredentials: string[] = [];
 
   for (const credential of candidates) {
+    if (!matchesSshScope(device, credential, device.ip, broker.port)) {
+      lastFailure = sshEnrollmentRequired();
+      continue;
+    }
     attemptedCredentials.push(credential.id);
 
     const secret = await vault.getSecret(credential.vaultSecretRef);
@@ -1182,8 +1012,6 @@ async function executeSshBroker(
 
     logCredentialAccess(context, operation, device, "ssh", "granted", {
       accountLabel,
-      argv: remoteArgv,
-      remoteCommand,
       credentialStatus: credential.status,
     }, credential.id);
 
@@ -1271,6 +1099,11 @@ async function executeTelnetBroker(
     });
   }
 
+  const targetHost = typeof broker.host === "string" && broker.host.trim().length > 0
+    ? broker.host.trim()
+    : device.ip;
+  const port = broker.port ?? Number(credential.scopeJson.transportPort);
+  if (!permitsTransport(device, credential, targetHost, port, false, false)) return transportDenied();
   const secret = await vault.getSecret(credential.vaultSecretRef);
   if (secretIsMissing(secret)) {
     logCredentialAccess(context, operation, device, "telnet", "missing_secret", {
@@ -1287,16 +1120,13 @@ async function executeTelnetBroker(
     });
   }
 
-  const targetHost = typeof broker.host === "string" && broker.host.trim().length > 0
-    ? broker.host.trim()
-    : device.ip;
   const command = interpolateOperationValue(broker.command, targetHost, params);
 
   logCredentialAccess(context, operation, device, "telnet", "granted", {
     accountLabel: credential.accountLabel ?? null,
     credentialStatus: credential.status,
     host: targetHost,
-    port: broker.port ?? 23,
+    port,
   }, credential.id);
 
   const telnetResult = await runTelnetCommandWithCredential({
@@ -1308,13 +1138,13 @@ async function executeTelnetBroker(
     secret,
     host: targetHost,
     command,
-    port: broker.port,
+    port,
     validationMethod: "telnet.command",
     validationDetails: {
       adapterId: operation.adapterId,
       operationId: operation.id,
       host: targetHost,
-      port: broker.port ?? 23,
+      port,
     },
   });
   if (!telnetResult.ok) {
@@ -1351,12 +1181,11 @@ async function executeWinrmBroker(
 
   if (shouldUseWindowsSshFallback(device)) {
     const sshPort = preferredSshPort(device);
-    const { credential, availableStatuses, sourceProtocol } = selectCredentialForWindowsSshFallback(
-      device.id,
-      context.allowProvidedCredentials,
+    const sourceProtocol = "ssh";
+    const { credential, availableStatuses } = getCredentialForBroker(
+      device.id, ["ssh"], context.allowProvidedCredentials, "ssh",
     );
-
-    if (!credential || !sourceProtocol) {
+    if (!credential) {
       logCredentialAccess(
         context,
         operation,
@@ -1374,7 +1203,7 @@ async function executeWinrmBroker(
         phase: "not-started",
         proof: "none",
         summary: "Windows remoting over SSH requires stored credentials",
-        output: "This macOS Steward host prefers PowerShell over SSH for Windows targets that expose SSH. Store an SSH credential, or reuse the same username/password via the existing Windows credential.",
+        output: "This macOS Steward host prefers PowerShell over SSH for Windows targets that expose SSH. Enroll a verified SSH credential.",
         details: {
           fallbackFromProtocol: "winrm",
           availableStatuses,
@@ -1382,6 +1211,10 @@ async function executeWinrmBroker(
       });
     }
 
+    const targetHost = typeof broker.host === "string" && broker.host.trim().length > 0
+      ? broker.host.trim()
+      : device.ip;
+    if (!matchesSshScope(device, credential, targetHost, sshPort)) return sshEnrollmentRequired();
     const secret = await vault.getSecret(credential.vaultSecretRef);
     if (secretIsMissing(secret)) {
       logCredentialAccess(context, operation, device, "ssh", "missing_secret", {
@@ -1424,14 +1257,10 @@ async function executeWinrmBroker(
       });
     }
 
-    const targetHost = typeof broker.host === "string" && broker.host.trim().length > 0
-      ? broker.host.trim()
-      : device.ip;
     const remoteArgv = buildWindowsPowerShellSshArgv(interpolateOperationValue(broker.command, targetHost, params));
 
     logCredentialAccess(context, operation, device, "ssh", "granted", {
       accountLabel,
-      argv: remoteArgv.slice(0, 5),
       credentialStatus: credential.status,
       sourceCredentialProtocol: sourceProtocol,
       fallbackFromProtocol: "winrm",
@@ -1447,9 +1276,10 @@ async function executeWinrmBroker(
       accountLabel,
       secret,
       host: targetHost,
-      argv: remoteArgv,
+      argv: [],
+      remoteCommand: remoteArgv.join(" "),
       port: sshPort,
-      validationMethod: sourceProtocol === "ssh" ? "ssh.command" : "ssh.command.via_winrm_credential",
+      validationMethod: "ssh.command",
       validationDetails: {
         adapterId: operation.adapterId,
         operationId: operation.id,
@@ -1501,6 +1331,30 @@ async function executeWinrmBroker(
     });
   }
 
+  const brokerHost = typeof broker.host === "string" && broker.host.trim().length > 0
+    ? broker.host.trim()
+    : undefined;
+  const targetHost = brokerHost ?? device.ip;
+  const targetHostIsIp = isWinrmIpLiteral(targetHost);
+  const connection = resolveWinrmConnection(device, {
+    ...broker,
+    port: broker.port ?? Number(credential.scopeJson.transportPort),
+    useSsl: broker.useSsl ?? credential.scopeJson.transportMode !== "plaintext",
+    skipCertChecks: broker.skipCertChecks ?? credential.scopeJson.transportMode === "unverified",
+  });
+  if (!connection.ok) {
+    return brokerResult({
+      status: "failed",
+      phase: "not-started",
+      proof: "none",
+      summary: "WinRM request is incompatible with this Steward host",
+      output: connection.error,
+      details: connection.details,
+    });
+  }
+
+  if (!permitsTransport(device, credential, targetHost, connection.value.port, connection.value.useSsl,
+    connection.value.skipCertChecks)) return transportDenied();
   const secret = await vault.getSecret(credential.vaultSecretRef);
   if (secretIsMissing(secret)) {
     logCredentialAccess(context, operation, device, "winrm", "missing_secret", {
@@ -1541,23 +1395,6 @@ async function executeWinrmBroker(
     });
   }
 
-  const brokerHost = typeof broker.host === "string" && broker.host.trim().length > 0
-    ? broker.host.trim()
-    : undefined;
-  const targetHost = brokerHost ?? preferredWinrmHost(device);
-  const targetHostIsIp = isWinrmIpLiteral(targetHost);
-  const connection = resolveWinrmConnection(device, broker);
-  if (!connection.ok) {
-    return brokerResult({
-      status: "failed",
-      phase: "not-started",
-      proof: "none",
-      summary: "WinRM request is incompatible with this Steward host",
-      output: connection.error,
-      details: connection.details,
-    });
-  }
-
   const runtime = await resolvePowerShellRuntime();
   if (!runtime.available || !runtime.executable) {
     return brokerResult({
@@ -1574,42 +1411,8 @@ async function executeWinrmBroker(
     });
   }
 
-  const hostCandidates = buildWinrmHostCandidates(device, brokerHost);
-  if (hostCandidates.length === 0) {
-    return brokerResult({
-      status: "failed",
-      phase: "not-started",
-      proof: "none",
-      summary: "WinRM target host is invalid",
-      output: "Steward could not derive a valid hostname or IP for WinRM. Discovery likely stored a friendly label instead of a routable host identifier.",
-      details: {
-        deviceName: device.name,
-        deviceHostname: device.hostname ?? null,
-        deviceIp: device.ip,
-        explicitHost: brokerHost ?? null,
-      },
-    });
-  }
-  const connectionAttempts = buildWinrmConnectionAttempts({
-    device,
-    broker: broker as typeof broker & { protocol: "winrm" },
-    targetHost,
-  });
-  if (connectionAttempts.length === 0) {
-    return brokerResult({
-      status: "failed",
-      phase: "not-started",
-      proof: "none",
-      summary: "WinRM request is incompatible with this Steward host",
-      output: "Steward could not derive any usable WinRM host/auth/transport attempts for this request.",
-      details: {
-        targetHost,
-        requestedAuthentication: broker.authentication ?? null,
-        requestedPort: broker.port ?? null,
-        requestedUseSsl: broker.useSsl ?? null,
-      },
-    });
-  }
+  const hostCandidates = [targetHost];
+  const connectionAttempts = [connection.value];
   const failureCacheKey = winrmFailureCacheKey({
     deviceId: device.id,
     host: `${targetHost}|${hostCandidates.join(",")}`,
@@ -1645,94 +1448,42 @@ async function executeWinrmBroker(
   }, credential.id);
 
   const executableUsed = runtime.executable;
-  const failures: Array<{
-    host: string;
-    output: string;
-    code: number;
-    port: number;
-    useSsl: boolean;
-    authentication: WinrmAuthentication;
-    wsmanStatusCode: number;
-    wsmanOk: boolean;
-    wsmanError: string | null;
-    wsmanUrl: string;
-  }> = [];
-  let successfulHost: string | null = null;
-  let successfulConnection = connection.value;
-  let output = "";
-
-  outer:
-  for (const connectionAttempt of connectionAttempts) {
-    const hostCandidateScores = await Promise.all(hostCandidates.map(async (hostCandidate) => {
-      const wsmanUrl = renderWsmanUrl(hostCandidate, connectionAttempt);
-      const probe = await requestText(new URL(wsmanUrl), {
-        method: "GET",
-        timeoutMs: 2_000,
-        insecureSkipVerify: connectionAttempt.skipCertChecks,
-      });
-      const reachable = probe.statusCode === 405 || probe.statusCode === 401 || probe.ok;
-      return { host: hostCandidate, reachable, probe, wsmanUrl };
-    }));
-    const orderedHostCandidates = hostCandidateScores
-      .sort((a, b) => Number(b.reachable) - Number(a.reachable))
-      .map((candidate) => candidate.host);
-
-    for (const hostCandidate of orderedHostCandidates) {
-      const command = interpolateOperationValue(broker.command, hostCandidate, params);
-      const script = buildWinrmPowerShellScript({
-        host: hostCandidate,
-        username: accountLabel,
-        password: secret,
-        command,
-        connection: connectionAttempt,
-      });
-
-      const attempt = await runCommand(
-        executableUsed,
-        ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShellScript(script)],
-        operation.timeoutMs,
-      );
-      output = normalizeWinrmOutput(`${attempt.stdout}${attempt.stderr ? `\n[stderr] ${attempt.stderr}` : ""}`).trim();
-      if (attempt.ok) {
-        successfulHost = hostCandidate;
-        successfulConnection = connectionAttempt;
-        break outer;
-      }
-      const matchingProbeEntry = hostCandidateScores.find((candidate) => candidate.host === hostCandidate);
-      const matchingProbe = matchingProbeEntry?.probe;
-      failures.push({
-        host: hostCandidate,
-        output,
-        code: attempt.code,
-        port: connectionAttempt.port,
-        useSsl: connectionAttempt.useSsl,
-        authentication: connectionAttempt.authentication,
-        wsmanStatusCode: matchingProbe?.statusCode ?? 0,
-        wsmanOk: matchingProbe?.ok ?? false,
-        wsmanError: matchingProbe?.error ?? null,
-        wsmanUrl: matchingProbeEntry?.wsmanUrl ?? renderWsmanUrl(hostCandidate, connectionAttempt),
-      });
-    }
-  }
-
-  if (!successfulHost) {
-    const stageSummary = summarizeWinrmFailureStage(failures.map((failure) => failure.output).join("\n\n"));
-    const failureOutput = failures.map((failure) => [
-      `host=${failure.host} port=${failure.port} ssl=${failure.useSsl ? "true" : "false"} auth=${failure.authentication}`,
-      failure.output,
-      `[wsman url] ${failure.wsmanUrl}`,
-      `[wsman probe] ${failure.wsmanError ?? `HTTP ${failure.wsmanStatusCode}`}`,
-      `[exit code: ${failure.code}]`,
-    ].join("\n")).join("\n\n");
-    const anyListenerReachable = failures.some((failure) => failure.wsmanStatusCode === 405 || failure.wsmanStatusCode === 401 || failure.wsmanOk);
+  const successfulConnection = connection.value;
+  const successfulHost = targetHost;
+  const wsmanUrl = renderWsmanUrl(targetHost, connection.value);
+  const probe = await requestText(new URL(wsmanUrl), {
+    method: "GET", timeoutMs: 2_000, insecureSkipVerify: connection.value.skipCertChecks,
+  });
+  const script = buildWinrmPowerShellScript({
+    host: targetHost, username: accountLabel,
+    command: interpolateOperationValue(broker.command, targetHost, params),
+    connection: connection.value,
+  });
+  const attempt = await runCommand(
+    executableUsed,
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShellScript(script)],
+    operation.timeoutMs, undefined, undefined, Buffer.from(secret, "utf8").toString("base64"),
+  );
+  const raw = normalizeWinrmOutput(`${attempt.stdout}${attempt.stderr ? `\n[stderr] ${attempt.stderr}` : ""}`).trim();
+  const output = maskSecrets(redactSensitiveHttpValue(raw, secret));
+  if (!attempt.ok) {
+    const stageSummary = summarizeWinrmFailureStage(output);
+    const failureOutput = [
+      `host=${targetHost} port=${connection.value.port} ssl=${connection.value.useSsl} auth=${connection.value.authentication}`,
+      output,
+      `[wsman url] ${wsmanUrl}`,
+      `[wsman probe] ${probe.error ?? `HTTP ${probe.statusCode}`}`,
+      `[exit code: ${attempt.code}]`,
+    ].join("\n");
+    const anyListenerReachable = probe.statusCode === 405 || probe.statusCode === 401 || probe.ok;
     const hostNetwork = getStewardHostNetworkSummary(device.ip);
     const diagnostic = anyListenerReachable
       ? stageSummary.diagnosticWhenReachable
-      : `[diagnostic] Steward could not prove a reachable WSMan endpoint on the attempted WinRM combinations.`;
+      : `[diagnostic] Steward could not prove a reachable WSMan endpoint on the enrolled WinRM endpoint.`;
     const remediation = formatWinrmRemediationHintsForDevice(device, failureOutput);
     const summary = anyListenerReachable
       ? `${stageSummary.summaryWhenReachable} via ${executableUsed}`
-      : `WinRM transport connection failed across attempted host/auth combinations via ${executableUsed}`;
+      : `WinRM transport connection failed via ${executableUsed}`;
     const details = {
       executable: executableUsed,
       powerShellVersion: runtime.version ?? null,
@@ -1813,6 +1564,7 @@ async function executeWinrmBroker(
     deviceId: device.id,
     credentialId: credential.id,
     actor: context.actor,
+    expectedCredential: credential,
     method: "winrm.command",
       details: {
         adapterId: operation.adapterId,
@@ -1860,6 +1612,10 @@ async function executePowerShellSshBroker(
     });
   }
 
+  const targetHost = typeof broker.host === "string" && broker.host.trim().length > 0
+    ? broker.host.trim()
+    : device.ip;
+  if (!matchesSshScope(device, credential, targetHost, broker.port)) return sshEnrollmentRequired();
   const secret = await vault.getSecret(credential.vaultSecretRef);
   if (secretIsMissing(secret)) {
     return brokerResult({
@@ -1884,9 +1640,6 @@ async function executePowerShellSshBroker(
     });
   }
 
-  const targetHost = typeof broker.host === "string" && broker.host.trim().length > 0
-    ? broker.host.trim()
-    : device.ip;
   const sshResult = await runSshCommandWithCredential({
     operation,
     device,
@@ -1895,7 +1648,8 @@ async function executePowerShellSshBroker(
     accountLabel,
     secret,
     host: targetHost,
-    argv: buildWindowsPowerShellSshArgv(interpolateOperationValue(broker.command, targetHost, params)),
+    argv: [],
+    remoteCommand: buildWindowsPowerShellSshArgv(interpolateOperationValue(broker.command, targetHost, params)).join(" "),
     port: broker.port,
     validationMethod: "powershell-ssh.command",
     validationDetails: {
@@ -2368,41 +2122,20 @@ async function executeMqttBroker(
     context.allowProvidedCredentials,
     operation.adapterId,
   );
-  let secret: string | undefined;
-
-  if (credential) {
-    const candidateSecret = await vault.getSecret(credential.vaultSecretRef);
-    if (secretIsMissing(candidateSecret)) {
-      logCredentialAccess(context, operation, device, "mqtt", "missing_secret", {
-        accountLabel: credential.accountLabel ?? null,
-        credentialStatus: credential.status,
-      }, credential.id);
-    } else {
-      secret = candidateSecret;
-    }
-  } else if (availableStatuses.length > 0) {
-    logCredentialAccess(context, operation, device, "mqtt", "credential_unusable", {
-      allowedStatuses: context.allowProvidedCredentials ? ["validated", "provided"] : ["validated"],
-      availableStatuses,
-    });
-  }
-
   const rendered = renderMqttBrokerRequest({
-    device,
-    broker,
-    params,
-    credentialUsername: credential?.accountLabel,
-    password: secret,
+    device, params, credentialUsername: credential?.accountLabel,
+    broker: credential ? {
+      ...broker, port: broker.port ?? Number(credential.scopeJson.transportPort),
+      scheme: broker.scheme ?? (credential.scopeJson.transportMode === "plaintext" ? "mqtt" : "mqtts"),
+      insecureSkipVerify: broker.insecureSkipVerify ?? credential.scopeJson.transportMode === "unverified",
+    } : broker,
   });
-
-  if (credential && secret) {
+  if (!credential && availableStatuses.length) return transportDenied();
+  if (credential) {
+    if (credential.accountLabel !== rendered.username || !permitsTransport(device, credential,
+      rendered.host, rendered.port, rendered.scheme === "mqtts", rendered.insecureSkipVerify)) return transportDenied();
     logCredentialAccess(context, operation, device, "mqtt", "granted", {
-      accountLabel: credential.accountLabel ?? null,
-      renderedUsername: rendered.username ?? null,
-      credentialStatus: credential.status,
-      url: rendered.url,
-      subscribeTopics: rendered.subscribeTopics,
-      publishTopics: rendered.publishMessages.map((message) => message.topic),
+      credentialStatus: credential.status, url: rendered.url, transportMode: credential.scopeJson.transportMode,
     }, credential.id);
   }
 
@@ -2429,6 +2162,7 @@ async function executeMqttBroker(
       deviceId: device.id,
       credentialId: credential.id,
       actor: context.actor,
+      expectedCredential: credential,
       method: broker.keepSessionOpen ? "mqtt.session" : "mqtt.exchange",
       details: {
         adapterId: operation.adapterId,

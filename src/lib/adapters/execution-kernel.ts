@@ -6,13 +6,11 @@ import { executeBrokerOperation } from "@/lib/adapters/protocol-broker";
 import { parseWinrmCommandTemplate } from "@/lib/adapters/winrm";
 import { interpolateOperationValue } from "@/lib/adapters/execution-template";
 import { capabilityBroker } from "@/lib/security/capability-broker";
-import { vault } from "@/lib/security/vault";
 import { isLaneAllowed, resolveLaneEnvironment } from "@/lib/execution/lanes";
 import { stateStore } from "@/lib/state/store";
 import type {
   ActionClass,
   Device,
-  DeviceCredential,
   ExecutionLane,
   OperationExecutionPhase,
   OperationExecutionProof,
@@ -225,171 +223,23 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function shellEscapeSingleQuoted(value: string): string {
-  return value.replace(/'/g, "'\"'\"'");
-}
-
-function shellEscapeDoubleQuoted(value: string): string {
-  return value.replace(/"/g, '\\"');
-}
-
-function selectCredentialForExecution(
-  device: Device,
-  context: KernelExecutionContext,
-): { credential?: DeviceCredential; availableStatuses: string[] } {
-  const candidates = stateStore
-    .getDeviceCredentials(device.id)
-    .filter((credential) => credential.protocol.toLowerCase() === "ssh");
-  const availableStatuses = Array.from(new Set(candidates.map((credential) => credential.status)));
-  const priority = ["validated", "provided", "invalid", "pending"] as const;
-  const sorted = [...candidates].sort((a, b) => {
-    const aPriority = priority.indexOf(a.status as (typeof priority)[number]);
-    const bPriority = priority.indexOf(b.status as (typeof priority)[number]);
-    if (aPriority !== bPriority) {
-      return (aPriority === -1 ? 99 : aPriority) - (bPriority === -1 ? 99 : bPriority);
-    }
-    return b.updatedAt.localeCompare(a.updatedAt);
-  });
-  const credential = sorted[0]
-    ?? (context.allowProvidedCredentials ? candidates.find((item) => item.status === "provided") : undefined);
-  return { credential, availableStatuses };
-}
-
-async function injectCredentialIntoCommand(
-  command: string,
-  operation: OperationSpec,
-  device: Device,
-  context: KernelExecutionContext,
-): Promise<
-  | { ok: true; command: string }
-  | { ok: false; output: string }
-> {
-  const adapter = operation.adapterId.toLowerCase();
-  if (!(adapter === "ssh" || adapter === "network-ssh" || adapter === "shell")) {
-    return { ok: true, command };
+async function runLegacyTemplate(
+  template: string, operation: OperationSpec, device: Device, params: Record<string, string>,
+  context: KernelExecutionContext, timeoutMs: number,
+) {
+  const match = /^ssh\s+\{\{host\}\}\s+'([^']+)'$/.exec(template.trim());
+  if (match) {
+    const result = await executeBrokerOperation({
+      ...operation, timeoutMs, brokerRequest: { protocol: "ssh", command: match[1] },
+    }, device, params, context);
+    return { ok: result.ok, stdout: result.output, stderr: "", code: result.ok ? 0 : -1 };
   }
-
-  const hostPatterns = [device.ip, device.ip.includes(":") ? `[${device.ip}]` : null]
-    .filter((value): value is string => Boolean(value));
-
-  const usesSshHost = hostPatterns.some((host) => command.includes(`ssh ${host}`));
-  if (!usesSshHost) {
-    return { ok: true, command };
+  const command = interpolateOperationValue(template, device.ip, params);
+  if (["ssh", "network-ssh", "powershell-ssh"].includes(operation.adapterId)
+    || /\b(?:sshpass|ssh|plink)(?:\.exe)?\b/i.test(command)) {
+    return { ok: false, stdout: "", stderr: "Use a typed SSH broker request", code: -1 };
   }
-
-  const { credential, availableStatuses } = selectCredentialForExecution(device, context);
-  if (!credential) {
-    stateStore.logCredentialAccess({
-      deviceId: device.id,
-      protocol: "ssh",
-      playbookRunId: context.playbookRunId,
-      operationId: operation.id,
-      adapterId: operation.adapterId,
-      actor: context.actor,
-      purpose: operation.kind,
-      result: availableStatuses.length > 0 ? "credential_unusable" : "no_stored_credential",
-      details: {
-        allowedStatuses: ["pending", "provided", "validated", "invalid"],
-        availableStatuses,
-      },
-    });
-    return {
-      ok: false,
-      output: "SSH command requires a stored Steward credential. Ambient SSH usernames, keys, and agent state are not used.",
-    };
-  }
-
-  const username = (credential.accountLabel ?? "").trim();
-  if (username.length === 0) {
-    stateStore.logCredentialAccess({
-      credentialId: credential.id,
-      deviceId: device.id,
-      protocol: credential.protocol,
-      playbookRunId: context.playbookRunId,
-      operationId: operation.id,
-      adapterId: operation.adapterId,
-      actor: context.actor,
-      purpose: operation.kind,
-      result: "credential_unusable",
-      details: {
-        accountLabel: credential.accountLabel ?? null,
-        credentialStatus: credential.status,
-        reason: "missing_account_label",
-      },
-    });
-    return {
-      ok: false,
-      output: "Stored SSH credential is missing an account username.",
-    };
-  }
-
-  const hostToken = username.length > 0 ? `${username}@${device.ip}` : device.ip;
-  const baseSsh = `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes ${hostToken}`;
-
-  let rewritten = command;
-  for (const host of hostPatterns) {
-    rewritten = rewritten.replace(new RegExp(`ssh\\s+${host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "g"), baseSsh);
-  }
-
-  const secret = await vault.getSecret(credential.vaultSecretRef);
-  if (secret === undefined || secret === null) {
-    stateStore.logCredentialAccess({
-      credentialId: credential.id,
-      deviceId: device.id,
-      protocol: credential.protocol,
-      playbookRunId: context.playbookRunId,
-      operationId: operation.id,
-      adapterId: operation.adapterId,
-      actor: context.actor,
-      purpose: operation.kind,
-      result: "missing_secret",
-      details: {
-        accountLabel: credential.accountLabel ?? null,
-        credentialStatus: credential.status,
-      },
-    });
-    return {
-      ok: false,
-      output: "Stored SSH credential is missing a usable secret.",
-    };
-  }
-
-  stateStore.logCredentialAccess({
-    credentialId: credential.id,
-    deviceId: device.id,
-    protocol: credential.protocol,
-    playbookRunId: context.playbookRunId,
-    operationId: operation.id,
-    adapterId: operation.adapterId,
-    actor: context.actor,
-    purpose: operation.kind,
-    result: "granted",
-    details: {
-      accountLabel: credential.accountLabel ?? null,
-      credentialStatus: credential.status,
-    },
-  });
-
-  if (process.platform === "win32") {
-    const plinkPath = '"C:\\Program Files\\PuTTY\\plink.exe"';
-    const sshWithQuotedCommand = /ssh(?:\s+-[^\s]+(?:\s+[^\s]+)?)*\s+[^\s]+\s+'([^']*)'/;
-    const match = rewritten.match(sshWithQuotedCommand);
-    if (match?.[1]) {
-      const remoteCommand = match[1];
-      const plinkCommand = `${plinkPath} -batch -ssh ${hostToken} -pw "${shellEscapeDoubleQuoted(secret)}" "${shellEscapeDoubleQuoted(remoteCommand)}"`;
-      return { ok: true, command: rewritten.replace(sshWithQuotedCommand, plinkCommand) };
-    }
-
-    const plinkPrefix = `${plinkPath} -batch -ssh ${hostToken} -pw "${shellEscapeDoubleQuoted(secret)}"`;
-    const sshCommandPattern = /ssh(?:\s+-[^\s]+(?:\s+[^\s]+)?)*\s+[^\s]+/;
-    return { ok: true, command: rewritten.replace(sshCommandPattern, plinkPrefix) };
-  }
-
-  if (rewritten.includes("sshpass -p")) {
-    return { ok: true, command: rewritten };
-  }
-
-  return { ok: true, command: `sshpass -p '${shellEscapeSingleQuoted(secret)}' ${rewritten}` };
+  return runShell(command, timeoutMs);
 }
 
 function gate(
@@ -574,12 +424,7 @@ async function runOperationCommand(
     return { ok: false, output: "Operation missing commandTemplate" };
   }
 
-  const command = interpolateOperationValue(commandTemplate, device.ip, params);
-  const commandWithCredential = await injectCredentialIntoCommand(command, operation, device, context);
-  if (!commandWithCredential.ok) {
-    return { ok: false, output: commandWithCredential.output };
-  }
-  const result = await runShell(commandWithCredential.command, operation.timeoutMs);
+  const result = await runLegacyTemplate(commandTemplate, operation, device, params, context, operation.timeoutMs);
   const output = `${result.stdout}${result.stderr ? `\n[stderr] ${result.stderr}` : ""}`.trim();
 
   if (!result.ok) {
@@ -610,12 +455,7 @@ async function dryRunIfSupported(
     return { ok: false, output: "dry-run required but dryRunCommandTemplate is missing" };
   }
 
-  const command = interpolateOperationValue(dryTemplate, device.ip, params);
-  const commandWithCredential = await injectCredentialIntoCommand(command, operation, device, context);
-  if (!commandWithCredential.ok) {
-    return { ok: false, output: commandWithCredential.output };
-  }
-  const result = await runShell(commandWithCredential.command, Math.min(operation.timeoutMs, 45_000));
+  const result = await runLegacyTemplate(dryTemplate, operation, device, params, context, Math.min(operation.timeoutMs, 45_000));
   const output = `${result.stdout}${result.stderr ? `\n[stderr] ${result.stderr}` : ""}`.trim();
 
   if (!result.ok) {
