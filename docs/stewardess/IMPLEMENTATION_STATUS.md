@@ -2,7 +2,7 @@
 
 ## P0 review build
 
-The changes through `cd43a2a` are for isolated Linux AMD64 review. The [signed preview](../../compose.review.yml) remains on `c4468fc`. Its image does not contain these changes.
+The [signed preview](../../compose.review.yml) includes these changes. The [release run for `52372a3`](https://github.com/Djclark079/stewardess/actions/runs/50580752800) verified the Linux AMD64 image, signature, SPDX inventory and build record. The subsequent CI changes do not change the deployed image.
 
 | Area | Changes and regression evidence |
 | --- | --- |
@@ -27,7 +27,7 @@ The 200-device replay passed two simulated days on disk and seven on memory-back
 
 ## Signed Ubuntu 26.04 AMD64 preview with Node 26 LTS
 
-[Compose](../../compose.review.yml) pins the [signed preview from `c4468fc`](https://github.com/Djclark079/stewardess/actions/runs/50564625180). The deployed image runs Node 26.15.1 and TShark 4.6.11 on Ubuntu 26.04.1 LTS. Independent verification covered the signature, SPDX inventory and build record. After the isolated upgrade, the app and relay matched the signed image, the health endpoint returned HTTP 200 and both SQLite databases passed integrity checks. Stable approval remains open.
+The previous deployment used the [signed preview from `c4468fc`](https://github.com/Djclark079/stewardess/actions/runs/50564625180). The deployed image runs Node 26.15.1 and TShark 4.6.11 on Ubuntu 26.04.1 LTS. Independent verification covered the signature, SPDX inventory and build record. After the isolated upgrade, the app and relay matched the signed image, the health endpoint returned HTTP 200 and both SQLite databases passed integrity checks. Stable approval remains open.
 
 ## Ubuntu 26.04 AMD64 candidate · December 19, 2026
 

@@ -22,7 +22,7 @@
 
 Stewardess is a self-hosted IT assistant for small networks. It keeps a local inventory of devices and dependencies, investigates incidents, and helps operators decide what to fix. Ask questions in chat, inspect the evidence, and review proposed changes before they run.
 
-> **Ubuntu 26.04 and Node.js 26 LTS preview for Linux AMD64.** The [signed image built from `c4468fc`](https://github.com/Djclark079/stewardess/actions/runs/50564625180) is for isolated evaluation. Compatibility tests use simulators. Physical device certification, production package review, sensitive evidence handling review, and recovery testing with representative data remain open. See [implementation status and test results](./docs/stewardess/IMPLEMENTATION_STATUS.md). The [SSH enrollment and VM replacement controls](./docs/operator-guide.md#ssh-enrollment-and-vm-replacement) require a newer build than this signed preview.
+> **Ubuntu 26.04 and Node.js 26 LTS preview for Linux AMD64.** The [signed image built from `52372a3`](https://github.com/Djclark079/stewardess/actions/runs/50580752800) is for isolated evaluation. Compatibility tests use simulators. Physical device certification, production package review, sensitive evidence handling review, and recovery testing with representative data remain open. See [implementation status and test results](./docs/stewardess/IMPLEMENTATION_STATUS.md). The [SSH enrollment and VM replacement controls](./docs/operator-guide.md#ssh-enrollment-and-vm-replacement) are included in this preview.
 
 ## Quickstart
 
