@@ -95,3 +95,19 @@ it("links the decision, queued execution and durable evidence to one request", (
   expect(vi.mocked(queuePlaybookExecution).mock.calls.at(-1)?.[0].evidence.requestId).toBe(requestId);
   expect(stateStore.getAuditEventsPage({ kind: "approval" }).events.some(e => e.context.requestId === requestId)).toBe(true);
 });
+
+it("rejects a decision if another operator denied it before the write", () => {
+  const { run } = fixture("racing-decision");
+  const pending = stateStore.getPlaybookRunById(run.id)!;
+  const before = vi.mocked(queuePlaybookExecution).mock.calls.length;
+  expect(approveAction(run.id, "   ")).toBeUndefined();
+  expect(stateStore.transitionPendingApproval(pending, {
+    ...pending, status: "denied", deniedBy: "reviewer",
+  })).toBe(true);
+  expect(stateStore.transitionPendingApproval(pending, {
+    ...pending, status: "approved", approvedBy: "other",
+  })).toBe(false);
+  expect(approveAction(run.id, "other")).toBeUndefined();
+  expect(stateStore.getPlaybookRunById(run.id)?.status).toBe("denied");
+  expect(queuePlaybookExecution).toHaveBeenCalledTimes(before);
+});
