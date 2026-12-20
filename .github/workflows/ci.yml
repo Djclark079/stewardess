@@ -72,13 +72,6 @@ jobs:
       - name: Test
         run: npm run test
 
-      - name: Replay two days of synthetic monitoring before public releases
-        if: >-
-          github.event_name == 'push' &&
-          (startsWith(github.event.head_commit.message, '[public-amd64] ') ||
-           startsWith(github.event.head_commit.message, '[stable-amd64] '))
-        run: npx --no-install vitest run tests/lib/fleet-replay.test.ts --config vitest.fleet.mts --reporter=verbose --silent=false
-
       - name: Validate Compose and stage approved Git blobs
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -115,6 +108,7 @@ jobs:
       - name: Scan installed packages without uploading a findings report
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6
         with:
+          cache-db: true
           sbom: ${{ runner.temp }}/packages.json
           output-format: json
           output-file: ${{ runner.temp }}/scan.json
@@ -131,23 +125,8 @@ jobs:
           digest=$(sh tests/docker/runtime-fingerprint.sh stewardess:local)
           echo "runtime=$digest" >> "$GITHUB_OUTPUT"
 
-      - name: Exercise capture on an isolated Docker network
-        run: sh tests/docker/capture-smoke.sh stewardess:local
-
-      - name: Check isolated profile execution on Linux AMD64
-        run: sh tests/docker/profile-smoke.sh stewardess:local
-
-      - name: Verify enrollment and HTTP chat in a network-isolated AMD64 container
-        run: sh tests/docker/browser-smoke.sh stewardess:local
-
-      - name: Verify secure cookies, SSE and chat through a TLS reverse proxy
-        run: sh tests/docker/browser-smoke.sh stewardess:local https
-
-      - name: Verify opt-in worker restart and locked vault behavior
-        run: sh tests/docker/worker-smoke.sh stewardess:local
-
-      - name: Rehearse scheduled encrypted backup and operator recovery
-        run: sh tests/docker/backup-smoke.sh stewardess:local
+      - name: Check worker restart alongside capture, profiles, HTTP, HTTPS and recovery
+        run: sh tests/docker/parallel-smoke.sh stewardess:local
 
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac
       - name: Upgrade the pinned AMD64 baseline and roll back from a stopped snapshot
@@ -184,8 +163,34 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # Independent release runner. A failed or cancelled replay blocks publication.
+  fleet-replay:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'Djclark079/stewardess' &&
+      github.ref == 'refs/heads/main' &&
+      ((github.event.repository.private == false &&
+        (startsWith(github.event.head_commit.message, '[public-amd64] ') ||
+         startsWith(github.event.head_commit.message, '[stable-amd64] '))) ||
+       (github.event.repository.private == true &&
+        startsWith(github.event.head_commit.message, '[private-amd64] ')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm rebuild better-sqlite3
+      - name: Replay two days of synthetic monitoring
+        run: npx --no-install vitest run tests/lib/fleet-replay.test.ts --config vitest.fleet.mts --reporter=verbose --silent=false
+
   publish-image:
-    needs: validate
+    needs: [validate, fleet-replay]
     if: >-
       github.event_name == 'push' &&
       github.repository == 'Djclark079/stewardess' &&
@@ -242,6 +247,7 @@ jobs:
       - name: Scan installed packages without uploading a findings report
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6
         with:
+          cache-db: true
           sbom: ${{ runner.temp }}/packages.json
           output-format: json
           output-file: ${{ runner.temp }}/scan.json

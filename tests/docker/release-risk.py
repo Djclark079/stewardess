@@ -95,6 +95,11 @@ run(inventory=dict(packages=packages["packages"][:-1]))
 run(report=dict(scan, ignoredMatches=[match]))
 run(report=dict(scan, descriptor=dict(scan["descriptor"], configuration={"only-fixed": True})))
 run(report=dict(scan, descriptor=dict(scan["descriptor"], timestamp=(now-timedelta(days=2)).isoformat())))
+for overrides in ({"valid": False}, {"built": (now - timedelta(days=6)).isoformat()}):
+    cached = copy.deepcopy(scan)
+    cached["descriptor"]["db"]["status"].update(overrides)
+    for channel in ("development", "preview"):
+        run(channel, report=cached, register=ok if channel == "preview" else None, expected=1)
 run(report=dict(scan, matches=[{}]))
 run(report=dict(scan, matches=[match, match]), register=ok)
 for severity in ("Critical", "Unknown", "Medium", "Low", "Negligible"):

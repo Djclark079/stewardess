@@ -7,7 +7,8 @@ check = runpy.run_path("scripts/check-github-guards.py")["check"]
 
 def fixture(path):
     if path == "":
-        return {"owner": {"id": 1}}
+        return {"owner": {"id": 1}, "allow_squash_merge": True, "delete_branch_on_merge": True,
+                "squash_merge_commit_title": "PR_TITLE", "squash_merge_commit_message": "BLANK"}
     if path.endswith("deployment-branch-policies"):
         return {"total_count": 1, "branch_policies": [{"name": "main", "type": "branch"}]}
     if path.startswith("environments/"):
@@ -23,6 +24,10 @@ def fixture(path):
 with patch.dict(check.__globals__, api=fixture):
     check()
 for endpoint, change in [
+    ("", {"allow_squash_merge": False}),
+    ("", {"squash_merge_commit_title": "COMMIT_OR_PR_TITLE"}),
+    ("", {"squash_merge_commit_message": "COMMIT_MESSAGES"}),
+    ("", {"delete_branch_on_merge": False}),
     ("environments/stable", {"can_admins_bypass": True}),
     ("environments/preview", {"protection_rules": []}),
     ("environments/stable/deployment-branch-policies", {"total_count": 2}),
