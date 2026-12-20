@@ -1,4 +1,5 @@
 // Run against a stopped, isolated recovery copy after applying schema migrations.
+import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -10,6 +11,28 @@ function inspect(path, read) {
   } finally {
     db.close();
   }
+}
+
+// Inspect metadata only on a stopped copy. Match the offline backup tool's
+// restriction to ordinary files with no additional links.
+function countArtifacts(directory) {
+  const root = join(directory, "artifacts");
+  const info = lstatSync(root, { throwIfNoEntry: false });
+  if (!info) return 0;
+  if (!info.isDirectory()) throw new Error("Invalid artifact directory");
+  const pending = [root];
+  let files = 0;
+  while (pending.length) {
+    const parent = pending.pop();
+    for (const name of readdirSync(parent)) {
+      const path = join(parent, name);
+      const stat = lstatSync(path);
+      if (stat.isDirectory()) pending.push(path);
+      else if (stat.isFile() && stat.nlink === 1) files++;
+      else throw new Error("Unsupported artifact entry");
+    }
+  }
+  return files;
 }
 
 function check(directory, full) {
@@ -42,8 +65,11 @@ function check(directory, full) {
       (SELECT count(*) FROM device_automations WHERE enabled<>0 AND scheduleKind<>'manual') AS scheduledAutomations
     `).get() };
   });
-  if (full) counts.unfinishedJobs = inspect(join(directory, "steward_audit.db"), db =>
-    db.prepare("SELECT count(*) AS n FROM durable_jobs WHERE status <> 'completed'").get().n);
+  if (full) {
+    counts.unfinishedJobs = inspect(join(directory, "steward_audit.db"), db =>
+      db.prepare("SELECT count(*) AS n FROM durable_jobs WHERE status <> 'completed'").get().n);
+    counts.artifactFiles = countArtifacts(directory);
+  }
   return counts;
 }
 
@@ -56,11 +82,11 @@ if (process.argv.length !== (full ? 4 : 3)) {
     const counts = check(process.argv[2], full);
     console.log(JSON.stringify(counts));
     if (Object.values(counts).some(count => count > 0)) {
-      console.error("Keep isolated. Review restored access and unfinished work before reconnecting.");
+      console.error("Keep isolated. Review restored access, evidence and unfinished work before reconnecting.");
       process.exitCode = 2;
     }
   } catch {
-    console.error("Could not verify restored site grants. Check the isolated copy and schema before reconnecting.");
+    console.error("Could not complete restore review. Check the isolated copy, file types and schema before reconnecting.");
     process.exitCode = 1;
   }
 }

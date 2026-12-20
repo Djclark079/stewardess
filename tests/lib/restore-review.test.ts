@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -48,12 +48,54 @@ it("counts restored access and unfinished work without disclosing records or cha
       staleImages: 1, reviewImageOwnership: 2, sharedObservations: 0,
       unrevoked: 0, pendingAudit: 0, enabledAccounts: 1, sessions: 1, pendingSignIns: 1,
       serviceTokens: 1, reviewPlaybooks: 1, toolApprovals: 0, automaticMissions: 1,
-      scheduledAutomations: 0, unfinishedJobs: 2,
+      scheduledAutomations: 0, unfinishedJobs: 2, artifactFiles: 0,
     });
     expect(state.serialize().equals(before[0])).toBe(true);
     expect(audit.serialize().equals(before[1])).toBe(true);
   } finally {
     state.close(); audit.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("flags standalone evidence in an otherwise clean restore and refuses linked files", () => {
+  const root = mkdtempSync(join(tmpdir(), "review-files-"));
+  const state = new Database(join(root, "steward_state.db"));
+  const audit = new Database(join(root, "steward_audit.db"));
+  const review = (...args: string[]) => spawnSync(process.execPath,
+    ["scripts/check-restored-grants.mjs", root, ...args], { encoding: "utf8" });
+  try {
+    applyStateSchemaAndMigrations(state);
+    applyAuditSchemaAndMigrations(audit, { stateDatabase: state });
+    const artifacts = join(root, "artifacts");
+    const observations = join(artifacts, "browser-observer");
+    mkdirSync(observations, { recursive: true });
+    expect(review("--full").status).toBe(0);
+    const file = join(observations, "private-name.png");
+    writeFileSync(file, "private-content");
+    writeFileSync(join(artifacts, "legacy"), "");
+    expect(review().status).toBe(0);
+    const result = review("--full");
+    expect(result.status).toBe(2);
+    expect(JSON.parse(result.stdout).artifactFiles).toBe(2);
+    expect(result.stdout + result.stderr).not.toMatch(/private-name|private-content/);
+    expect(readFileSync(file, "utf8")).toBe("private-content");
+    linkSync(file, join(root, "alias"));
+    expect(review("--full").status).toBe(1);
+    rmSync(join(root, "alias"));
+    if (process.platform !== "win32") {
+      symlinkSync(root, join(artifacts, "private-link"));
+      const invalid = review("--full");
+      expect(invalid.status).toBe(1);
+      expect(invalid.stdout).toBe("");
+      expect(invalid.stderr).not.toContain("private-link");
+      rmSync(artifacts, { recursive: true });
+      symlinkSync(root, artifacts);
+      expect(review("--full").status).toBe(1);
+    }
+  } finally {
+    state.close();
+    audit.close();
     rmSync(root, { recursive: true, force: true });
   }
 });

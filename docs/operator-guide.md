@@ -142,6 +142,8 @@ Exit 1 means the check could not verify the copy. Exit 0 covers only those two c
 
 For a broader review, run `node scripts/check-restored-grants.mjs rehearsal/state --full` before starting the recovered copy. Both databases must come from the same stopped recovery copy. The report prints counts only. Exit 2 means at least one item needs review. A healthy restored installation with an enabled Owner normally returns 2. Preserve a verified Owner login.
 
+The full report counts files under `artifacts/` as `artifactFiles`, including browser observations and legacy screenshots. It checks file metadata without opening file contents or printing names. A missing or empty directory counts as zero. Links, special files or unreadable directories stop the review with exit 1. Keep the copy offline and investigate before proceeding.
+
 The full report also counts transcripts, unattributed chats, images without a deadline, expired or malformed deadlines, images needing ownership review and shared observations. Review these even if the recovered vault unlocks. A count indicates data to review, not necessarily a fault. Keep the recovery copy offline until you confirm access, retention, historical backup custody and interrupted work. Do not paste raw evidence into issues or logs. Expiry in the active database cannot erase older snapshots or embedded content.
 
 1. Compare enabled accounts with current authorization records. Review existing sessions, pending sign-ins and service tokens, including expired entries. Invalidate outdated access and rotate credentials before restoring connectivity.
@@ -227,7 +229,7 @@ Open the review card in device chat or go to Jobs > Pending. Check the target an
 
 ### Chat screenshot retention
 
-Runtime settings control how long new chat screenshots remain available. The default is 30 days. Set zero to stop saving new images. Changing this setting leaves existing deadlines unchanged. Images saved before the feature have no deadline and remain until their chat is deleted. Legacy filesystem artifacts require separate review.
+Runtime settings control how long new chat screenshots remain available. The default is 30 days. Set zero to stop saving new images. Changing this setting leaves existing deadlines unchanged. Images saved before the feature have no deadline and remain until their chat is deleted. Review legacy filesystem artifacts separately using the full recovery report on an isolated copy.
 
 Expired screenshots become inaccessible immediately. The coordinator and subsequent image saves remove expired rows in batches. Logical deletion does not erase database pages, WAL files or previous backups. Protect and retire those copies separately.
 

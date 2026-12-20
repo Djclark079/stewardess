@@ -82,7 +82,7 @@ it("restores both databases and evidence, rotates only the wrapping key and reje
     expect(review.stdout + review.stderr).not.toContain("private-marker");
     expect(JSON.parse(review.stdout)).toMatchObject({
       sharedObservations: 2000, staleImages: 1, retainedImages: 1, transcriptMessages: 1,
-      reviewImageOwnership: 0, unfinishedJobs: 1,
+      reviewImageOwnership: 0, unfinishedJobs: 1, artifactFiles: 1,
     });
     const restored = new Database(path("recovered/state/steward_state.db"), { readonly: true });
     try {
