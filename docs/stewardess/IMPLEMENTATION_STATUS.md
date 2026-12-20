@@ -2,15 +2,15 @@
 
 ## Node 26 LTS candidate
 
-The Ubuntu 26.04 AMD64 build at `c98b4a0` used Node 26.15.1 and better-sqlite3 12.11.1. The development build and the build from 410 approved release inputs had matching runtime fingerprints. The signed preview below remains on Node 22.
+The Ubuntu 26.04 AMD64 build at `c98b4a0` used Node 26.15.1 and better-sqlite3 12.11.1. The development build and the build from 410 approved release inputs had matching runtime fingerprints.
 
 The local AMD64 run passed lint, type checking, 354 tests across 75 files, isolated profile execution, synthetic packet capture, HTTP and HTTPS browser checks, worker failover, unattended encrypted backup and restore, token migration and rollback to the signed preview using disposable state. Both native installer scripts passed syntax checks. Native installation was outside the container test.
 
 The 200-device replay passed two simulated days on disk and seven on memory-backed storage. The weekly run processed 2,016,000 observations and 1,400 expected outage alerts across 10,080 rounds. These simulations cover routing, persistence and mocked delivery. Physical device testing and sustained production uptime remain open.
 
-## Signed Ubuntu 26.04 AMD64 preview
+## Signed Ubuntu 26.04 AMD64 preview with Node 26 LTS
 
-[Compose](../../compose.review.yml) pins the [signed preview from `07a620e`](https://github.com/Djclark079/stewardess/actions/runs/50552829965). Independent verification covered the signature, SPDX inventory and build record. After the isolated upgrade, the app and relay matched the signed image, the health endpoint returned HTTP 200 and both SQLite databases passed integrity checks. Stable approval remains open.
+[Compose](../../compose.review.yml) pins the [signed preview from `c4468fc`](https://github.com/Djclark079/stewardess/actions/runs/50564625180). The deployed image runs Node 26.15.1 and TShark 4.6.11 on Ubuntu 26.04.1 LTS. Independent verification covered the signature, SPDX inventory and build record. After the isolated upgrade, the app and relay matched the signed image, the health endpoint returned HTTP 200 and both SQLite databases passed integrity checks. Stable approval remains open.
 
 ## Ubuntu 26.04 AMD64 candidate · December 19, 2026
 
