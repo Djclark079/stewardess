@@ -113,7 +113,7 @@ Local state is stored under `.steward/`:
 
 ## Offline backup and restore
 
-Use the repository tool with Node 26 LTS from the matching source checkout (Node 22.24 for the signed `07a620e` preview) on a trusted host for initialized Linux mounted-key installations. Stop all writers first. The tool cannot detect other processes writing to the source. Mount the complete state directory read-only. Both databases, the matching vault files, and regular files including WAL and evidence must be present. Symlinks are rejected. Keep the wrapping key and an independent random backup key outside both trees. Restrict access to the parent directory and keys.
+Use the repository tool with Node 26 LTS from the matching source checkout on a trusted host for initialized Linux mounted-key installations. Stop all writers first. The tool cannot detect other processes writing to the source. Mount the complete state directory read-only. Both databases, the matching vault files, and regular files including WAL and evidence must be present. Symlinks are rejected. Keep the wrapping key and an independent random backup key outside both trees. Restrict access to the parent directory and keys.
 
 Example with the stopped volume mounted at `/mnt/state`, the original key at `/etc/steward/vault-key` and a private working directory outside the volume. Run with sufficient access to read both. Generate the backup key once and escrow it separately.
 
