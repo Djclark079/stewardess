@@ -969,6 +969,13 @@ async function runTelnetCommandWithCredential(input: {
     });
 
     socket.on("data", (chunk) => {
+      // Telnet negotiation bytes cannot be recovered reliably from decoded text.
+      if (typeof chunk === "string") {
+        fail("Telnet session failed", "Expected binary socket data.", {
+          host: targetHost, port, credentialId: input.credential.id,
+        });
+        return;
+      }
       const combined = negotiationRemainder.length > 0 ? Buffer.concat([negotiationRemainder, chunk]) : chunk;
       const parsed = parseTelnetChunk(combined);
       negotiationRemainder = parsed.remainder;
