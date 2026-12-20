@@ -1,5 +1,9 @@
 # Stewardess implementation status
 
+## Signed Ubuntu 26.04 AMD64 preview
+
+[Compose](../../compose.review.yml) pins the [signed preview from `07a620e`](https://github.com/Djclark079/stewardess/actions/runs/50552829965). Independent verification covered the signature, SPDX inventory and build record. After the isolated upgrade, the app and relay matched the signed image, the health endpoint returned HTTP 200 and both SQLite databases passed integrity checks. Stable approval remains open.
+
 ## Ubuntu 26.04 AMD64 candidate · December 19, 2026
 
 The review branch now builds Ubuntu 26.04 with Node 22 and a [verified upstream TShark build](TSHARK.md). Capture remains off by default. The application runs without added capabilities. The candidate omits Pebble and the unused X server. Chromium runs headless.
@@ -20,7 +24,7 @@ The [AMD64 development build](https://github.com/Djclark079/stewardess/actions/r
 | Managed residual risk | 10 |
 | Isolated preview only | 31 |
 
-A private register rehearsal permits isolated preview and blocks stable. The proposed decisions have not been approved for release. Recheck the candidate tree, packages, runtime, deployment privileges and advisory data before requesting approval. Do not copy decisions to a different source tree or deployment. The current signed Compose baseline remains unchanged.
+A private register rehearsal permits isolated preview and blocks stable. The proposed decisions have not been approved for release. Recheck the candidate tree, packages, runtime, deployment privileges and advisory data before requesting approval. Do not copy decisions to a different source tree or deployment. That rehearsal used the earlier Debian baseline.
 
 All 104 components without declared versions have installed file fingerprints. The upstream build mapping provides 101 possible version references, with three components attributable only to the enclosing framework. The separate upstream comparison returned 64 possible advisory matches. These are unconfirmed leads and are excluded from the installed totals.
 
@@ -28,7 +32,7 @@ The local suite passed 354 tests in 75 files. Encrypted recovery exercised both 
 
 ## Risk-based release assessment · December 19, 2026
 
-The [release policy](RELEASE_RISK.md) separates package matches from release decisions. A fresh check of the signed inventory at `25b79ed` found 799 matches across 356 advisory IDs. The highest severity per ID was critical for 4, high for 53, unknown for 1, medium for 153, low for 22 and negligible for 123. No ID matched the CISA catalog downloaded for that assessment. A missing version on 104 npm inventory records limits coverage. These are point-in-time totals for the pinned image. The lockfile update is separate.
+The [release policy](RELEASE_RISK.md) separates package matches from release decisions. A fresh check of the signed inventory at `25b79ed` found 799 matches across 356 advisory IDs. The highest severity per ID was critical for 4, high for 53, unknown for 1, medium for 153, low for 22 and negligible for 123. No ID matched the CISA catalog downloaded for that assessment. A missing version on 104 npm inventory records limits coverage. These are point-in-time totals for the earlier Debian image. The lockfile update is separate.
 
 Stable approval remains open. Review exposure in both deployment modes, resolve inventory gaps, validate recovery with representative data and complete the sensitive evidence review. No exceptions were granted by this assessment.
 

@@ -197,7 +197,7 @@ Use the signed digest from a successful publish-image job on main or the documen
 
 On `main`, use a commit subject starting with `[public-amd64] ` for isolated preview or `[stable-amd64] ` for stable. Both require the [release risk policy](stewardess/RELEASE_RISK.md). The workflow validates approved build inputs, tests and scans the exact candidate before registry login, then signs and verifies the digest, SPDX inventory and channel-specific build record. A failed signing job may leave a registry tag. Deploy only a verified digest.
 
-For new releases use `sh scripts/verify-review.sh "$ref" "$revision" preview` or explicitly request `stable`. The two-argument form verifies the older review-branch identity for the current pinned baseline only. When updating that pin to a main release, update the verification calls in CI and the README to require its channel.
+The pinned Ubuntu 26.04 preview requires the `main` workflow identity and the `preview` channel. For a stable release, explicitly request `stable`. The two-argument form is only for legacy images signed on the review branch.
 
 Review the staged diff and run `python3 tests/docker/release-context.py` on the release commit before pushing. Keep personal files, operator settings, credentials, the private assessment and backups outside the checkout. Automated checks catch common mistakes but cannot recognize all private content in valid source code. Never publish a running container snapshot.
 
@@ -206,7 +206,7 @@ For the checked-in review baseline, run these commands from the repository root 
 ```sh
 ref=$(docker compose -f compose.review.yml config --images)
 revision=$(sed -n 's/^x-review-revision: "\([a-f0-9]*\)"$/\1/p' compose.review.yml)
-sh scripts/verify-review.sh "$ref" "$revision"
+sh scripts/verify-review.sh "$ref" "$revision" preview
 ```
 
 In Arcane, retain the existing project, vault mount, loopback ports and volume. Replace the local image reference with that exact digest and omit the build block. Remove `pull_policy: never` for registry pulls. Keep the previous digest and verified backup for rollback.
@@ -293,7 +293,7 @@ For direct access the browser connects to the same host on the next port, such a
 
 ### Pinned upgrade baseline
 
-[compose.review.yml](../compose.review.yml) pins the signed Linux AMD64 review image by digest for disposable upgrade exercises. The image scan flagged package matches at medium severity or higher. Keep this release isolated until those findings are reviewed. Use a separate project with an unused loopback port and a disposable vault key on an isolated host. Follow the signature verification procedure above using the image printed by `docker compose -f compose.review.yml config --images`. This Compose file leaves desktop access, packet capture and backup storage disabled. The image still includes packet capture tools. Never start this image on state already migrated by a newer version.
+[compose.review.yml](../compose.review.yml) pins the signed Linux AMD64 review image by digest for disposable upgrade exercises. Keep this preview isolated pending stable release review. Use a separate project with an unused loopback port and a disposable vault key on an isolated host. Follow the signature verification procedure above using the image printed by `docker compose -f compose.review.yml config --images`. This Compose file leaves desktop access, packet capture and backup storage disabled. The image still includes packet capture tools. Never start this image on state already migrated by a newer version.
 
 ### Remediation compatibility and limits
 

@@ -22,7 +22,7 @@
 
 Stewardess is a self-hosted IT assistant for small networks. It keeps a local inventory of devices and dependencies, investigates incidents, and helps operators decide what to fix. Ask questions in chat, inspect the evidence, and review proposed changes before they run.
 
-> **Linux AMD64 review release.** The signed image is for isolated evaluation. Compatibility tests use simulators. Physical device certification, production package review, sensitive evidence handling review, and recovery testing with representative data remain open. See [implementation status and test results](./docs/stewardess/IMPLEMENTATION_STATUS.md).
+> **Ubuntu 26.04 preview for Linux AMD64.** The [signed image built from `07a620e`](https://github.com/Djclark079/stewardess/actions/runs/50552829965) is for isolated evaluation. Compatibility tests use simulators. Physical device certification, production package review, sensitive evidence handling review, and recovery testing with representative data remain open. See [implementation status and test results](./docs/stewardess/IMPLEMENTATION_STATUS.md).
 
 ## Quickstart
 
@@ -46,7 +46,7 @@ sudo chmod 0400 /etc/steward/vault-key
 ```sh
 ref=$(docker compose -f compose.review.yml config --images) &&
 revision=$(sed -n 's/^x-review-revision: "\([a-f0-9]*\)"$/\1/p' compose.review.yml) &&
-sh scripts/verify-review.sh "$ref" "$revision" &&
+sh scripts/verify-review.sh "$ref" "$revision" preview &&
 docker compose -f compose.review.yml up -d --no-build --wait
 ```
 
@@ -56,7 +56,7 @@ docker compose -f compose.review.yml up -d --no-build --wait
 docker compose -f compose.review.yml exec steward cat /app/.steward/setup-code
 ```
 
-**4. Choose what to enable.** Discovery, automatic worker startup, packet capture, and scheduled backups start disabled. Set an authorized discovery scope and review approval policies before enabling work. The image includes `tshark`. Current source builds use an [optional isolated capture worker](./docs/operator-guide.md#packet-capture-opt-in) from the same image. The pinned legacy image predates that worker.
+**4. Choose what to enable.** Discovery, automatic worker startup, packet capture, and scheduled backups start disabled. Set an authorized discovery scope and review approval policies before enabling work. The image includes TShark 4.6.11 and an [optional isolated capture worker](./docs/operator-guide.md#packet-capture-opt-in). The quickstart leaves the worker out.
 
 ## Core capabilities
 

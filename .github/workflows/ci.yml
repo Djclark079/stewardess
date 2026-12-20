@@ -143,7 +143,7 @@ jobs:
           echo "$baseline" | grep -Eq '^ghcr.io/djclark079/stewardess@sha256:[a-f0-9]{64}$'
           sh tests/docker/verify-review.sh
           revision=$(sed -n 's/^x-review-revision: "\([a-f0-9]*\)"$/\1/p' compose.review.yml)
-          sh scripts/verify-review.sh "$baseline" "$revision"
+          sh scripts/verify-review.sh "$baseline" "$revision" preview
           sh tests/docker/rollback-smoke.sh "$baseline" stewardess:local
           sh tests/docker/token-migration.sh "$baseline" stewardess:local
 
