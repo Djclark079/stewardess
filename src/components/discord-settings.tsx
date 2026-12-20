@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { fetchClientJson } from "@/lib/autonomy/client";
+import { useSteward } from "@/lib/hooks/use-steward";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -10,6 +11,17 @@ type Channel = { id: string; name: string; kind: string; enabled: boolean; targe
 const endpoint = "/api/notifications/channels";
 
 export function DiscordSettings({ reload }: { reload: () => Promise<void> }) {
+  const { authStatus } = useSteward();
+  // The session shell remounts on identity changes. Keep credentials out of
+  // server-rendered forms and wait for the authenticated shell before input.
+  if (!authStatus) return <p role="status">Checking access…</p>;
+  if (!authStatus.authenticated || (authStatus.role !== "Admin" && authStatus.role !== "Owner")) {
+    return <p>Administrator access is required to configure Discord.</p>;
+  }
+  return <DiscordForm reload={reload} />;
+}
+
+function DiscordForm({ reload }: { reload: () => Promise<void> }) {
   const [alerts, setAlerts] = useState<Channel[]>([]);
   const [mode, setMode] = useState("briefings");
   const [busy, setBusy] = useState(false);
@@ -66,7 +78,7 @@ export function DiscordSettings({ reload }: { reload: () => Promise<void> }) {
       <option value="briefings">Briefings and pending approval reminders</option>
       <option value="alerts">Incident and approval alerts</option>
     </select>
-    <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void save(event.currentTarget); }}>
+    <form method="post" className="grid gap-3" onSubmit={event => { event.preventDefault(); void save(event.currentTarget); }}>
       <Label htmlFor="discord-name">Name</Label>
       <Input id="discord-name" name="name" defaultValue="Discord Ops" required minLength={2} maxLength={120} />
       <Label htmlFor="discord-channel">Channel ID</Label>

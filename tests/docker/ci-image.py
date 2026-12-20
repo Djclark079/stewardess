@@ -4,6 +4,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+# Shell syntax checks skip the Node program passed to Chromium's container.
+browser = Path("tests/docker/browser-smoke.sh").read_text()
+program = browser.split("<<'JS'\n", 1)[1].split("\nJS\n", 1)[0]
+subprocess.run(["node", "--check"], input=program, text=True, check=True)
+
 workflow = Path(".github/workflows/ci.yml").read_text()
 before_publish, publish = workflow.split("\n  publish-image:")
 validate, replay = before_publish.split("\n  fleet-replay:")

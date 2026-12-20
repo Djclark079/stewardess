@@ -345,12 +345,13 @@ async function smoke() {
     }
 
     await page.goto(base + "/gateway");
+    assert.equal(await page.locator("#discord-token").evaluate(input => input.form.method), "post");
     await page.locator("#discord-channel").fill("123456789012345678");
     const bot = crypto.randomUUID();
     await page.locator("#discord-token").fill(bot);
-    const saved = page.waitForResponse(r => r.url() === base + "/api/gateway/bindings" && r.request().method() === "POST");
+    const discordSaved = page.waitForResponse(r => r.url() === base + "/api/gateway/bindings" && r.request().method() === "POST");
     await page.getByRole("button", { name: "Save Discord destination" }).click();
-    const created = await saved;
+    const created = await discordSaved;
     assert.equal(created.status(), 201);
     const result = await created.json();
     assert.equal(result.binding.kind, "discord");

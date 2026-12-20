@@ -2,7 +2,7 @@ import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { getDb, getAuditDb } from "@/lib/state/db";
 import { stateStore } from "@/lib/state/store";
 import { executeQueuedPlaybookRun, queuePlaybookExecution } from "@/lib/playbooks/orchestrator";
-import { executePlaybook } from "@/lib/playbooks/runtime";
+import { executePlaybook, observeInterruptedRecovery } from "@/lib/playbooks/runtime";
 
 vi.mock("@/lib/playbooks/runtime", () => ({
   executePlaybook: vi.fn(), observeInterruptedRecovery: vi.fn(),
@@ -67,4 +67,24 @@ it("keeps a distinct resume job when the clock reverses during dispatch", async 
     expect(Date.parse(current().updatedAt!)).toBeGreaterThan(Date.parse(stamp));
     expect(getAuditDb().prepare("SELECT COUNT(*) AS n FROM durable_jobs WHERE kind='playbook.execute'").get()).toEqual({ n: 2 });
   } finally { vi.useRealTimers(); }
+});
+
+it("persists recovered verification across both SQLite transitions without repeating the mutation", async () => {
+  const run = current();
+  run.family = "service-recovery";
+  run.status = "verifying";
+  run.steps = [{ id: "restart", operation: { id: "op", adapterId: "docker", mode: "mutate" },
+    status: "passed", completedAt: stamp }] as typeof run.steps;
+  run.verificationSteps = [{ status: "pending" }] as typeof run.verificationSteps;
+  run.evidence.auditBundle = { actor: "steward", lane: "A", rationale: "fixture", operations: [{
+    stepId: "restart", operationId: "op", ok: true, adapterId: "docker", mode: "mutate",
+    input: {}, output: "", idempotencyKey: "test", startedAt: stamp, completedAt: stamp,
+  }] };
+  stateStore.upsertPlaybookRun(run);
+  vi.mocked(observeInterruptedRecovery).mockResolvedValue("running");
+  expect((await executeQueuedPlaybookRun(job)).status).toBe("completed");
+  expect(current().verificationSteps[0].status).toBe("passed");
+  expect((await executeQueuedPlaybookRun(job)).status).toBe("skipped");
+  expect(observeInterruptedRecovery).toHaveBeenCalledOnce();
+  expect(executePlaybook).not.toHaveBeenCalled();
 });
