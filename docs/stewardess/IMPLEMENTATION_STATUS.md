@@ -1,5 +1,22 @@
 # Stewardess implementation status
 
+## P0 review build
+
+The changes through `cd43a2a` are for isolated Linux AMD64 review. The [signed preview](../../compose.review.yml) remains on `c4468fc`. Its image does not contain these changes.
+
+| Area | Changes and regression evidence |
+| --- | --- |
+| P0.1 Enrollment | Owner session tests cover expiry, invalidation, cookie flags and rejection of an invalid service token even with a valid cookie. |
+| P0.2 Vault | Recovery tests reject a partially populated rotation destination and check that a failed rotation preserves the source. |
+| P0.3 Authorization | A concurrent denial prevents approval from taking effect. SSH requests require an enrolled credential and skip ambient workstation authentication. |
+| P0.4 Evidence | Chat rejects recognized inline credentials before provider dispatch. Tests cover cancelled tool streams, replay, summaries and saved audit output. Browser passwords require an enrolled HTTPS origin and account. |
+| P0.5 Device trust | [SSH enrollment](../operator-guide.md#ssh-enrollment-and-vm-replacement) checks the host key before authentication. Tests cover a replacement VM, stale approval, missing exit status and bounded output. [Legacy transport approvals](../operator-guide.md#legacy-device-connections) are scoped and time limited. MQTT rechecks saved credentials on reconnect. |
+| P0.6 Recovery | The full offline review checks integrity and foreign keys. Ten snapshots during writes exercised restoration of a 200-device fixture, both databases, vault contents and supporting files. |
+
+Node 26 on the local AMD64 VM passed lint, type checking and 384 tests across 77 files. The release context check approved 415 committed build inputs. The image passed native architecture and clean-state checks, isolated profile execution, simulated capture and HTTP and HTTPS browser tests. Browser checks covered SSH key replacement without authentication and legacy approval and revocation without contacting a physical device.
+
+Production use still requires an exact-image package and bundle review, sensitive evidence review and recovery using representative data under operator control. Physical device certification remains pending. All credentials, keys and backups used for these rehearsals were disposable. No persistent backup destination was enabled.
+
 ## Node 26 LTS candidate
 
 The Ubuntu 26.04 AMD64 build at `c98b4a0` used Node 26.15.1 and better-sqlite3 12.11.1. The development build and the build from 410 approved release inputs had matching runtime fingerprints.
