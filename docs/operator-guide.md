@@ -142,6 +142,8 @@ Exit 1 means the check could not verify the copy. Exit 0 covers only those two c
 
 For a broader review, run `node scripts/check-restored-grants.mjs rehearsal/state --full` before starting the recovered copy. Both databases must come from the same stopped recovery copy. The report prints counts only. Exit 2 means at least one item needs review. A healthy restored installation with an enabled Owner normally returns 2. Preserve a verified Owner login.
 
+Use a real directory for the stopped copy. Both checks reject symbolic or hard links and special files in place of the databases they inspect or their SQLite journal, WAL and shared memory files. The full check runs SQLite integrity checks on both databases before printing any counts. Allow time for a full read of each database. Exit 1 requires investigation even if a previous backup passed verification.
+
 The full report counts files under `artifacts/` as `artifactFiles`, including browser observations and legacy screenshots. It checks file metadata without opening file contents or printing names. A missing or empty directory counts as zero. Links, special files or unreadable directories stop the review with exit 1. Keep the copy offline and investigate before proceeding.
 
 The full report also counts transcripts, unattributed chats, images without a deadline, expired or malformed deadlines, images needing ownership review and shared observations. Review these even if the recovered vault unlocks. A count indicates data to review, not necessarily a fault. Keep the recovery copy offline until you confirm access, retention, historical backup custody and interrupted work. Do not paste raw evidence into issues or logs. Expiry in the active database cannot erase older snapshots or embedded content.

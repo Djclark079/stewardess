@@ -99,3 +99,56 @@ it("flags standalone evidence in an otherwise clean restore and refuses linked f
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("rejects linked SQLite files and withholds counts when either database fails integrity review", () => {
+  const root = mkdtempSync(join(tmpdir(), "review-db-"));
+  const statePath = join(root, "steward_state.db");
+  const auditPath = join(root, "steward_audit.db");
+  const review = (...args: string[]) => spawnSync(process.execPath,
+    ["scripts/check-restored-grants.mjs", root, ...args], { encoding: "utf8" });
+  const expectBlocked = () => {
+    const result = review("--full");
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).not.toContain("private_marker");
+  };
+  try {
+    const state = new Database(statePath);
+    const audit = new Database(auditPath);
+    try {
+      applyStateSchemaAndMigrations(state);
+      applyAuditSchemaAndMigrations(audit, { stateDatabase: state });
+      state.pragma("journal_mode = DELETE");
+      audit.pragma("journal_mode = DELETE");
+    } finally { audit.close(); state.close(); }
+    expect(review("--full").status).toBe(0);
+    for (const path of [statePath, auditPath]) {
+      const alias = join(root, "private_marker");
+      linkSync(path, alias);
+      expectBlocked();
+      rmSync(alias);
+      writeFileSync(alias, "");
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        linkSync(alias, path + suffix);
+        expectBlocked();
+        rmSync(path + suffix);
+      }
+      rmSync(alias);
+      // Damage a page outside the tables used by the counts.
+      const db = new Database(path);
+      let offset: number;
+      try {
+        db.exec("CREATE TABLE private_marker(n); INSERT INTO private_marker VALUES(42)");
+        const page = db.prepare("SELECT rootpage FROM sqlite_schema WHERE name='private_marker'").pluck().get() as number;
+        offset = (page - 1) * (db.pragma("page_size", { simple: true }) as number);
+      } finally { db.close(); }
+      const original = readFileSync(path);
+      const damaged = Buffer.from(original);
+      damaged[offset] = 0;
+      writeFileSync(path, damaged);
+      expectBlocked();
+      writeFileSync(path, original);
+      expect(review("--full").status).toBe(0);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

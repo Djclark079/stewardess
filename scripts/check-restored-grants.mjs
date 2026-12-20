@@ -3,10 +3,19 @@ import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-function inspect(path, read) {
+function inspect(path, full, read) {
+  // SQLite can open these companions even for a read-only connection.
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    const info = lstatSync(path + suffix, { throwIfNoEntry: false });
+    if (!info && suffix) continue;
+    if (!info?.isFile() || info.nlink !== 1) throw new Error("Invalid database entry");
+  }
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN");
+    if (full && db.prepare("PRAGMA integrity_check(1)").get()?.integrity_check !== "ok") {
+      throw new Error("Database integrity check failed");
+    }
     return read(db);
   } finally {
     db.close();
@@ -36,7 +45,8 @@ function countArtifacts(directory) {
 }
 
 function check(directory, full) {
-  const counts = inspect(join(directory, "steward_state.db"), db => {
+  if (!lstatSync(directory).isDirectory()) throw new Error("Invalid recovery directory");
+  const counts = inspect(join(directory, "steward_state.db"), full, db => {
     const tables = db.prepare(`SELECT count(*) AS n FROM sqlite_schema
       WHERE type='table' AND name IN ('site_grants','pending_site_revocations')`).get();
     if (tables.n !== 2) throw new Error("Unsupported schema");
@@ -66,7 +76,7 @@ function check(directory, full) {
     `).get() };
   });
   if (full) {
-    counts.unfinishedJobs = inspect(join(directory, "steward_audit.db"), db =>
+    counts.unfinishedJobs = inspect(join(directory, "steward_audit.db"), full, db =>
       db.prepare("SELECT count(*) AS n FROM durable_jobs WHERE status <> 'completed'").get().n);
     counts.artifactFiles = countArtifacts(directory);
   }
