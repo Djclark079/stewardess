@@ -117,7 +117,7 @@ The `steward_state` volume mounts at `/app/.steward` and contains the state and 
 
 For a Linux AMD64 source build with the desktop gateway, follow the [Ubuntu Compose instructions](./docs/operator-guide.md#docker-on-ubuntu-x86_64). The source stack and review stack both use port 3010 by default.
 
-For native development, use Node.js 22. On Linux, provision the wrapping key at `/run/secrets/steward_vault_key` for the service user. Install hooks may install network tools, Playwright, and remote desktop dependencies. The development startup script frees ports 3010 and 3011, so check for other services first.
+For native development, use Node.js 26 LTS. The signed preview above still uses Node.js 22. On Linux, provision the wrapping key at `/run/secrets/steward_vault_key` for the service user. Install hooks may install network tools, Playwright, and remote desktop dependencies. The development startup script frees ports 3010 and 3011, so check for other services first.
 
 ```sh
 npm install

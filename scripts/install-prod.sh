@@ -39,7 +39,7 @@ node_is_supported() {
     return 1
   fi
 
-  node -e "const [major, minor] = process.versions.node.split('.').map(Number); process.exit((major > 20 || (major === 20 && minor >= 9)) ? 0 : 1)"
+  node -e "process.exit(process.versions.node.split('.')[0] === '26' ? 0 : 1)"
 }
 
 npm_dependencies_installed() {
@@ -91,7 +91,7 @@ ensure_macos_node() {
   refresh_homebrew_env
 
   if ! node_is_supported; then
-    fail "Node.js 20.9+ is required, but a supported version is still unavailable."
+    fail "Node.js 26 LTS is required. Check the active version in PATH."
   fi
 }
 
@@ -153,20 +153,20 @@ ensure_apt_node() {
     return
   fi
 
-  log "Installing Node.js 22 on Linux via NodeSource..."
+  log "Installing Node.js 26 on Linux via NodeSource..."
   run_root apt-get update
   run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates gnupg
   if [ ! -f /usr/share/keyrings/nodesource.gpg ]; then
     curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | run_root gpg --dearmor -o /usr/share/keyrings/nodesource.gpg
   fi
   cat <<'EOF' | run_root tee /etc/apt/sources.list.d/nodesource.list >/dev/null
-deb [signed-by=/usr/share/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main
+deb [signed-by=/usr/share/keyrings/nodesource.gpg] https://deb.nodesource.com/node_26.x nodistro main
 EOF
   run_root apt-get update
   run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs
 
   if ! node_is_supported; then
-    fail "Node.js 20.9+ is required, but a supported version is still unavailable."
+    fail "Node.js 26 LTS is required. Check the active version in PATH."
   fi
 }
 
@@ -209,13 +209,13 @@ ensure_rpm_node() {
     return
   fi
 
-  log "Installing Node.js 22 on Linux via NodeSource..."
+  log "Installing Node.js 26 on Linux via NodeSource..."
   run_root "$package_manager" install -y curl ca-certificates
-  curl -fsSL https://rpm.nodesource.com/setup_22.x | run_root bash -
+  curl -fsSL https://rpm.nodesource.com/setup_26.x | run_root bash -
   run_root "$package_manager" install -y nodejs
 
   if ! node_is_supported; then
-    fail "Node.js 20.9+ is required, but a supported version is still unavailable."
+    fail "Node.js 26 LTS is required. Check the active version in PATH."
   fi
 }
 
@@ -270,7 +270,7 @@ ensure_pacman_node() {
   run_root pacman -Sy --noconfirm nodejs npm
 
   if ! node_is_supported; then
-    fail "Node.js 20.9+ is required, but a supported version is still unavailable."
+    fail "Node.js 26 LTS is required. Check the active version in PATH."
   fi
 }
 
@@ -296,7 +296,7 @@ ensure_apk_node() {
   run_root apk add --no-cache nodejs npm
 
   if ! node_is_supported; then
-    fail "Node.js 20.9+ is required, but a supported version is still unavailable."
+    fail "Node.js 26 LTS is required. Check the active version in PATH."
   fi
 }
 

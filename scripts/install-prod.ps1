@@ -28,7 +28,7 @@ function Test-NodeSupported {
     return $false
   }
 
-  & node -e "const [major, minor] = process.versions.node.split('.').map(Number); process.exit((major > 20 || (major === 20 && minor >= 9)) ? 0 : 1)"
+  & node -e "process.exit(process.versions.node.split('.')[0] === '26' ? 0 : 1)"
   return $LASTEXITCODE -eq 0
 }
 
@@ -72,7 +72,7 @@ function Ensure-Node {
 
   Install-WingetPackageIfNeeded -PackageId "OpenJS.NodeJS.LTS" -DisplayName "Node.js LTS"
   if (-not (Test-NodeSupported)) {
-    throw "Node.js 20.9+ is required, but a supported version is still unavailable."
+    throw "Node.js 26 LTS is required. Check the active version in PATH."
   }
 }
 

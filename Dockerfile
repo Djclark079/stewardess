@@ -38,7 +38,7 @@ RUN --network=none set -e; mkdir -p /out/DEBIAN /out/usr/share/doc/tshark; \
 FROM scratch AS tshark-source
 COPY --from=ws /ws.tar.xz /version /
 
-FROM node:22-trixie-slim@sha256:da924ad3f63821db0b36c849e9bef925fed4201f7d6172944e6c9a2a95f84db2 AS upstream
+FROM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS upstream
 FROM ubuntu AS osbase
 # Use the pinned upstream Node distribution, never the host's native modules.
 COPY --from=upstream /usr/local/ /usr/local/
