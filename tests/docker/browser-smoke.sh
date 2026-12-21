@@ -77,6 +77,7 @@ proxy.on("upgrade", (req, client, head) => {
   upstream.on("close", () => client.destroy());
 });
 let sawStream = false;
+let receivedHistory = false;
 let rejectedParameter = false;
 const fake = http.createServer((req, res) => {
   if (req.headers.authorization !== "Bearer " + key) {
@@ -113,6 +114,11 @@ const fake = http.createServer((req, res) => {
       return;
     }
     if (raw.includes("Hold this synthetic reply")) {
+      receivedHistory = body.messages.some(m => m.role === "assistant"
+        && JSON.stringify(m.content).includes("Printer-017")
+        && JSON.stringify(m.content).includes("No fixture matches."))
+        && !raw.includes("private-output-marker")
+        && raw.includes("Pending approvals: 0") && raw.includes("Discovery enabled: false");
       res.setHeader("Content-Type", "text/event-stream");
       res.write("data: " + JSON.stringify({ ...meta, object: "chat.completion.chunk",
         choices: [{ index: 0, delta: { role: "assistant", content: "Partial fixture" }, finish_reason: null }] }) + "\n\n");
@@ -183,6 +189,16 @@ async function smoke() {
     await page.getByLabel("Temperature").selectOption("omit");
     await page.getByRole("button", { name: "Save", exact: true }).first().click();
     await page.getByText("Configuration saved.").waitFor();
+    await page.goto(base + "/");
+    await page.getByText("No devices yet", { exact: true }).first().waitFor();
+    await page.goto(base + "/discovery");
+    await page.getByText(/Discovery is disabled/).first().waitFor();
+    assert.equal(await page.getByRole("button", { name: "Run Cycle" }).isDisabled(), true);
+    await page.getByRole("link", { name: "Discovery settings" }).click();
+    await page.getByRole("heading", { name: "Discovery Scope" }).first().waitFor();
+    assert.equal(await page.getByLabel("Allow discovery within authorized networks").first().isChecked(), false);
+    console.log("Passed empty inventory, disabled discovery and settings link");
+
     await page.goto(base + "/chat");
     assert.equal(await page.title(), "Stewardess");
     const composer = page.getByPlaceholder("Ask Stewardess anything about your environment...");
@@ -199,10 +215,25 @@ async function smoke() {
     assert.deepEqual(errors, []);
     console.log("Passed enrollment, secure cookie policy, state stream and chat", secure ? "HTTPS" : "HTTP");
 
+    // Simulate a persisted read without running a tool or contacting any devices.
+    const historyDb = new (require("node:sqlite").DatabaseSync)("/app/.steward/steward_state.db");
+    try {
+      const result = historyDb.prepare(`UPDATE chat_messages SET metadata = json_set(metadata, '$.toolEvents', json(?))
+        WHERE role = 'assistant' AND content = 'Synthetic reply confirmed'`).run(JSON.stringify([{
+          id: "fixture-read", toolName: "steward_query_network", status: "completed",
+          summary: "No fixture matches.", inputPreview: JSON.stringify({ query: "Printer-017" }),
+          outputPreview: "private-output-marker",
+        }]));
+      assert.equal(result.changes, 1);
+    } finally {
+      historyDb.close();
+    }
+
     // The old assistant response must not acknowledge a later failed turn.
     await composer.fill("Hold this synthetic reply");
     await page.getByRole("button", { name: "Send message" }).click();
     await page.getByText("Partial fixture", { exact: true }).first().waitFor();
+    assert.ok(receivedHistory, "Expected sanitized tool history and current operational counts");
     const cancel = page.waitForResponse(r => r.url() === base + "/api/chat/cancel");
     await page.getByRole("button", { name: "Interrupt response" }).click();
     const stopped = await cancel;
@@ -357,6 +388,37 @@ async function smoke() {
     assert.equal(result.binding.kind, "discord");
     assert.equal(JSON.stringify(result).includes(bot), false);
     await page.getByText("Discord · outbound", { exact: true }).waitFor();
+    await page.getByText(/No active background worker/).first().waitFor();
+    let requested = false;
+    await page.route("**/api/briefings", route => {
+      if (route.request().method() !== "POST") return route.continue();
+      assert.equal(route.request().postDataJSON().bindingId, result.binding.id);
+      const queued = !requested;
+      requested = true;
+      return route.fulfill({ status: 202, json: { queued } });
+    });
+    const sendBriefing = page.getByRole("button", { name: "Send Briefing", exact: true });
+    await sendBriefing.click();
+    await page.getByText(/Briefing requested/).waitFor();
+    await sendBriefing.click();
+    await page.getByText(/No duplicate was queued/).waitFor();
+    await sendBriefing.waitFor();
+    await page.unroute("**/api/briefings");
+    const originalViewport = page.viewportSize();
+    const bindingsPanel = page.getByRole("heading", { name: "Bindings", exact: true }).locator("../..");
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 720 });
+      const contained = await bindingsPanel.evaluate(panel => {
+        const bounds = panel.getBoundingClientRect();
+        const actions = [...panel.querySelectorAll("button")];
+        return actions.length > 0 && actions.every(button => {
+          const rect = button.getBoundingClientRect();
+          return rect.bottom <= bounds.bottom && rect.right <= bounds.right && rect.left >= bounds.left;
+        });
+      });
+      assert.ok(contained, "Binding actions overflow their panel at " + width + "px");
+    }
+    await page.setViewportSize(originalViewport);
     assert.equal(await page.locator("#discord-token").inputValue(), "");
     await page.getByRole("button", { name: "Disable", exact: true }).click();
     await page.getByRole("button", { name: "Enable", exact: true }).waitFor();

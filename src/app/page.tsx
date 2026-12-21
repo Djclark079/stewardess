@@ -1,5 +1,6 @@
 "use client";
 
+import { availabilityLabel } from "@/lib/operations-display";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import {
@@ -151,7 +152,6 @@ export default function DashboardPage() {
   const activeRecs = recommendations
     .filter((r) => !r.dismissed)
     .slice(0, 3);
-  const healthyShare = overview.devices > 0 ? Math.round((overview.online / overview.devices) * 100) : 0;
   const topIncident = openIncidents[0];
   const activeMissionInvestigations = missions
     .filter((mission) => mission.status === "active")
@@ -239,7 +239,7 @@ export default function DashboardPage() {
         <div className="grid gap-2 sm:grid-cols-3 xl:w-[34rem]">
           <div className="rounded-lg border border-border bg-card px-3 py-2.5">
             <p className="steward-kicker">Availability</p>
-            <p className="mt-1 text-lg font-semibold text-foreground">{healthyShare}% online</p>
+            <p className="mt-1 text-lg font-semibold text-foreground">{availabilityLabel(overview.online, overview.devices)}</p>
           </div>
           <div className="rounded-lg border border-border bg-card px-3 py-2.5">
             <p className="steward-kicker">Incidents</p>

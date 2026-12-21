@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useSteward } from "@/lib/hooks/use-steward";
+import { briefingReceipt, briefingStatus } from "@/lib/operations-display";
 import { Loader2, RefreshCw, Send, Sparkles } from "lucide-react";
 import { fetchClientJson } from "@/lib/autonomy/client";
 import { DiscordSettings } from "@/components/discord-settings";
@@ -51,6 +53,9 @@ function formatWhen(value?: string): string {
 }
 
 export default function GatewayPage() {
+  const { controlPlane } = useSteward();
+  const [receipt, setReceipt] = useState("");
+  const workerNotice = briefingStatus(controlPlane);
   const [platform, setPlatform] = useState("discord");
   const [bindings, setBindings] = useState<GatewayBinding[]>([]);
   const [briefings, setBriefings] = useState<BriefingItem[]>([]);
@@ -149,7 +154,8 @@ export default function GatewayPage() {
     setWorking(true);
     setError(null);
     try {
-      await fetchClientJson("/api/briefings", {
+      setReceipt("");
+      const result = await fetchClientJson<{ queued: boolean }>("/api/briefings", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -158,6 +164,7 @@ export default function GatewayPage() {
           bindingId,
         }),
       });
+      setReceipt(briefingReceipt(result.queued));
       await load();
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : "Failed to queue briefing");
@@ -183,6 +190,13 @@ export default function GatewayPage() {
           Refresh
         </Button>
       </div>
+
+      {(receipt || workerNotice) && (
+        <div role="status" className="space-y-1 rounded-lg border p-3 text-sm">
+          {receipt && <p>{receipt}</p>}
+          {workerNotice && <p>{workerNotice}</p>}
+        </div>
+      )}
 
       {error ? (
         <Card className="border-destructive/30">
@@ -288,7 +302,7 @@ export default function GatewayPage() {
         </Card>
       </div>
 
-      <Card className="min-h-0 flex-1">
+      <Card className="shrink-0">
         <CardHeader>
           <CardTitle>Bindings</CardTitle>
         </CardHeader>
@@ -296,9 +310,9 @@ export default function GatewayPage() {
           {loading
             ? [1, 2].map((item) => <Skeleton key={item} className="h-48" />)
             : bindings.map((binding) => (
-              <div key={binding.id} className="rounded-xl border border-border/70 p-4">
+              <div key={binding.id} className="min-w-0 rounded-xl border border-border/70 p-4 [overflow-wrap:anywhere]">
                 <div className="flex items-start justify-between gap-3">
-                  <div>
+                  <div className="min-w-0">
                     <p className="font-medium">{binding.name}</p>
                     <p className="mt-1 text-xs text-muted-foreground">
                       Target: {binding.target || "Awaiting first inbound thread"}

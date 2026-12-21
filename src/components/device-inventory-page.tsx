@@ -1,6 +1,9 @@
 "use client";
 
-import { type FormEvent, type MouseEvent, useMemo, useState } from "react";
+import { type FormEvent, type MouseEvent, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { fetchClientJson } from "@/lib/autonomy/client";
+import { discoveryNotice, type DiscoveryStatus } from "@/lib/operations-display";
 import { useRouter } from "next/navigation";
 import {
   ArrowUpDown,
@@ -194,7 +197,25 @@ export type DeviceInventoryScope = "adopted" | "discovery";
 
 export function DeviceInventoryPage({ scope }: { scope: DeviceInventoryScope }) {
   const router = useRouter();
-  const { devices, loading, error, addDevice, runAgentCycle, setDeviceAdoptionStatus } = useSteward();
+  const { devices, loading, error, runtimeSettings, authStatus, addDevice, runAgentCycle, setDeviceAdoptionStatus } = useSteward();
+
+  const admin = authStatus?.role === "Owner" || authStatus?.role === "Admin";
+  const [coverage, setCoverage] = useState<DiscoveryStatus | "checking" | "unavailable">("checking");
+  const canRun = coverage === "ready" || coverage === "partial";
+  const scopeKey = JSON.stringify([runtimeSettings.discoveryEnabled, runtimeSettings.discoveryInterfaces,
+    runtimeSettings.discoveryAllow, runtimeSettings.discoveryExclude]);
+  useEffect(() => {
+    if (scope !== "discovery" || loading) return;
+    let current = true;
+    const check = () => {
+      void fetchClientJson<{ status: DiscoveryStatus }>("/api/agent/run", { cache: "no-store" })
+        .then(result => { if (current) setCoverage(result.status); })
+        .catch(() => { if (current) setCoverage("unavailable"); });
+    };
+    check();
+    window.addEventListener("focus", check);
+    return () => { current = false; window.removeEventListener("focus", check); };
+  }, [scope, scopeKey, loading]);
 
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -396,7 +417,7 @@ export function DeviceInventoryPage({ scope }: { scope: DeviceInventoryScope }) 
   };
 
   const handleRunDiscoveryCycle = async () => {
-    if (runningDiscoveryCycle) {
+    if (runningDiscoveryCycle || !canRun) {
       return;
     }
     setRunningDiscoveryCycle(true);
@@ -511,6 +532,14 @@ export function DeviceInventoryPage({ scope }: { scope: DeviceInventoryScope }) 
             <p className="max-w-3xl text-sm text-muted-foreground">
               {inventoryDescription}
             </p>
+            {scope === "discovery" && coverage !== "ready" && (
+              <p role="status" className="text-sm text-muted-foreground">
+                {discoveryNotice(coverage)}{" "}
+                {admin && coverage !== "checking" && (
+                  <Link className="underline" href="/settings?tab=discovery">Discovery settings</Link>
+                )}
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -520,7 +549,7 @@ export function DeviceInventoryPage({ scope }: { scope: DeviceInventoryScope }) 
                 size="sm"
                 variant="outline"
                 onClick={() => void handleRunDiscoveryCycle()}
-                disabled={runningDiscoveryCycle}
+                disabled={runningDiscoveryCycle || !canRun}
               >
                 {runningDiscoveryCycle ? (
                   <>
@@ -700,7 +729,7 @@ export function DeviceInventoryPage({ scope }: { scope: DeviceInventoryScope }) 
                   {scopedDevices.length === 0
                     ? scope === "adopted"
                       ? "No adopted devices yet. Use Discovery to adopt assets into management."
-                      : "No discovery assets right now. Run a scan to refresh candidates."
+                      : canRun ? "No discovery assets right now. Run a cycle to refresh candidates." : "No discovery assets yet."
                     : "Try adjusting your search or filter criteria."}
                 </p>
               </div>
