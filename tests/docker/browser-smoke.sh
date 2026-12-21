@@ -189,15 +189,72 @@ async function smoke() {
     await page.getByLabel("Temperature").selectOption("omit");
     await page.getByRole("button", { name: "Save", exact: true }).first().click();
     await page.getByText("Configuration saved.").waitFor();
+    const missions = ["First fixture", "Selected fixture"].map((title, index) => ({
+      id: "fixture/" + index, title, summary: "Test mission", kind: "availability-guardian",
+      status: "active", priority: "medium", cadenceMinutes: 10, targetJson: {}, openInvestigations: [],
+    }));
+    await page.route("**/api/missions", route => route.fulfill({ json: { missions } }));
     await page.goto(base + "/");
     await page.getByText("No devices yet", { exact: true }).first().waitFor();
+    await page.getByRole("link", { name: /Selected fixture/ }).click();
+    await page.getByRole("row", { name: /Selected fixture/ }).first().waitFor();
+    assert.equal(await page.getByRole("row", { name: /First fixture/ }).count(), 0);
+    await page.getByRole("link", { name: "View all missions" }).first().click();
+    await page.getByRole("row", { name: /First fixture/ }).first().waitFor();
+    await page.unroute("**/api/missions");
+    console.log("Passed dashboard mission selection and return to full list");
+
+    for (const path of ["/topology", "/incidents", "/activity"]) {
+      await page.goto(base + path);
+      if (path === "/activity") await page.getByRole("tab", { name: /Scanner Runs/ }).click();
+      await page.getByText(/Discovery is disabled. Review prerequisites/).first().waitFor();
+      assert.equal(await page.getByText(/Run a scanner cycle|Trigger a cycle/).count(), 0);
+    }
     await page.goto(base + "/discovery");
     await page.getByText(/Discovery is disabled/).first().waitFor();
     assert.equal(await page.getByRole("button", { name: "Run Cycle" }).isDisabled(), true);
     await page.getByRole("link", { name: "Discovery settings" }).click();
     await page.getByRole("heading", { name: "Discovery Scope" }).first().waitFor();
     assert.equal(await page.getByLabel("Allow discovery within authorized networks").first().isChecked(), false);
-    console.log("Passed empty inventory, disabled discovery and settings link");
+    const observation = page.getByRole("tab", { name: "Observation" });
+    await observation.nth(1).waitFor({ state: "detached" });
+    await observation.click();
+    await page.waitForURL(base + "/settings?tab=observation");
+    await page.reload();
+    await page.getByRole("tab", { name: "Observation", selected: true }).first().waitFor();
+    assert.equal(await page.getByLabel(/Enable packet intelligence/).first().isChecked(), false);
+    await page.goBack();
+    await page.getByRole("tab", { name: "Discovery", selected: true }).first().waitFor();
+    console.log("Passed empty inventory, disabled guidance and settings history");
+
+    // The first snapshot and the stream must expose the same ordered window.
+    const audit = new (require("node:sqlite").DatabaseSync)("/app/.steward/steward_audit.db");
+    try {
+      audit.exec(`PRAGMA busy_timeout=5000;
+        WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<2010)
+        INSERT INTO audit_events(id,at,actor,kind,message,createdAt)
+        SELECT printf('fixture-%04d', n), '2025-01-01', 'user', 'diagnose', 'Fixture', '2025-01-01' FROM rows`);
+    } finally { audit.close(); }
+    const counts = await page.evaluate(async () => {
+      const snapshot = await (await fetch("/api/state")).json();
+      const reader = (await fetch("/api/state/stream")).body.pipeThrough(new TextDecoderStream()).getReader();
+      let data = "";
+      try {
+        while (!data.includes("\n\n")) {
+          const chunk = await reader.read();
+          if (chunk.done) throw new Error("Incomplete state patch");
+          data += chunk.value;
+        }
+      } finally { await reader.cancel(); }
+      const live = JSON.parse(data.split("\n")[1].slice(6)).sections.actions;
+      const ids = rows => rows.filter(row => row.id.startsWith("fixture-")).map(row => row.id);
+      return [snapshot.actions.length, live.length, JSON.stringify(ids(snapshot.actions)) === JSON.stringify(ids(live))];
+    });
+    assert.deepEqual(counts, [2000, 2000, true]);
+    await page.goto(base + "/activity");
+    await page.getByText(/most recent actions/).waitFor();
+    await page.getByText("Page 1 / 100", { exact: true }).waitFor();
+    console.log("Passed consistent activity window and visible history limit");
 
     await page.goto(base + "/chat");
     assert.equal(await page.title(), "Stewardess");
@@ -266,7 +323,21 @@ async function smoke() {
     await page.getByText(/Delivery could not be confirmed/).waitFor();
     await page.unroute("**/api/chat");
     assert.equal(await composer.inputValue(), "Keep this draft");
-    console.log("Passed failed-turn draft preservation");
+    const firstThread = page.locator("button[title]").filter({ hasText: /Please say hello|Synthetic reply confirmed|New Chat/i }).first();
+    const firstTitle = await firstThread.getAttribute("title");
+    assert.ok(firstTitle);
+    await page.getByRole("button", { name: "New Chat", exact: true }).first().click();
+    await page.getByTitle("New Chat", { exact: true }).first().waitFor();
+    await page.waitForFunction(() => document.querySelector("textarea")?.value === "");
+    assert.equal(await composer.inputValue(), "");
+    assert.equal(await page.getByText(/Delivery could not be confirmed/).count(), 0);
+    await composer.fill("Different thread");
+    await page.getByTitle(firstTitle, { exact: true }).last().click();
+    assert.equal(await composer.inputValue(), "Keep this draft");
+    await page.getByText(/Delivery could not be confirmed/).waitFor();
+    await page.getByTitle("New Chat", { exact: true }).first().click();
+    assert.equal(await composer.inputValue(), "Different thread");
+    console.log("Passed per-thread draft and failed delivery isolation");
 
     const dropped = await page.evaluate(async ({sessionId, deliveryId}) => {
       const input = "Drop the provider connection";

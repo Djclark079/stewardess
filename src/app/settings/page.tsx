@@ -2769,7 +2769,9 @@ export default function SettingsPage() {
 function SettingsContent() {
   const { loading } = useSteward();
   const search = useSearchParams();
-  const [activeTab, setActiveTab] = useState<SettingsTabValue>(search.get("tab") === "discovery" ? "discovery" : "providers");
+  const requested = search.get("tab");
+  const activeTab = GENERAL_TAB_VALUES.find(tab => tab === requested)
+    ?? (requested === "vault" ? "vault" : "providers");
 
   if (loading) {
     return (
@@ -2795,7 +2797,12 @@ function SettingsContent() {
 
       <Tabs
         value={activeTab}
-        onValueChange={(value) => setActiveTab(value as SettingsTabValue)}
+        onValueChange={(value) => {
+          const url = new URL(window.location.href);
+          if (url.searchParams.get("tab") === value) return;
+          url.searchParams.set("tab", value);
+          window.history.pushState(null, "", url);
+        }}
         className="flex min-h-0 flex-1 flex-col"
       >
         <TabsList className="h-auto flex-wrap justify-start">

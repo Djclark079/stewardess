@@ -366,7 +366,7 @@ export default function DashboardPage() {
                 </CardHeader>
                 <CardContent>
                   {missions.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No missions in scope.</p> : <div className="space-y-3">{missions.slice(0, 5).map((mission) => (
-                    <Link key={mission.id} href="/missions" className="block rounded-lg border p-3 transition-colors hover:bg-muted/50">
+                    <Link key={mission.id} href={`/missions?mission=${encodeURIComponent(mission.id)}`} className="block rounded-lg border p-3 transition-colors hover:bg-muted/50">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 flex-1">
                           <p className="text-sm font-medium">{mission.title}</p>

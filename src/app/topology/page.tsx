@@ -1,5 +1,7 @@
 "use client";
 
+import { DiscoveryGuidance } from "@/components/discovery-guidance";
+
 import { useCallback, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -927,7 +929,7 @@ export default function TopologyPage() {
                   No topology data available
                 </p>
                 <p className="text-xs text-muted-foreground/70">
-                  Run a scanner cycle to discover devices and build the network graph.
+                  <DiscoveryGuidance />
                 </p>
               </div>
             </CardContent>

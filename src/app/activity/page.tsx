@@ -1,5 +1,8 @@
 "use client";
 
+import { ACTION_WINDOW } from "@/lib/state/action-window";
+import { DiscoveryGuidance } from "@/components/discovery-guidance";
+
 import { useMemo, useState } from "react";
 import {
   Activity,
@@ -660,12 +663,17 @@ export default function ActivityPage() {
             )}
           </div>
 
+          {actions.length >= ACTION_WINDOW && (
+            <p className="text-xs text-muted-foreground">
+              This view and its filters cover the {ACTION_WINDOW.toLocaleString()} most recent actions.
+            </p>
+          )}
           {/* Action list */}
           {filteredActions.length === 0 ? (
             <Card className="bg-card/60">
               <CardContent className="py-12 text-center text-sm text-muted-foreground">
                 {actions.length === 0
-                  ? "No actions recorded yet. Run a scanner cycle to generate activity."
+                  ? "No actions recorded yet."
                   : "No actions match the current filters."}
               </CardContent>
             </Card>
@@ -690,7 +698,7 @@ export default function ActivityPage() {
           {sortedScannerRuns.length === 0 ? (
             <Card className="bg-card/60">
               <CardContent className="py-12 text-center text-sm text-muted-foreground">
-                No scanner runs recorded yet. Trigger a cycle from the dashboard or settings.
+                No scanner runs recorded yet. <DiscoveryGuidance />
               </CardContent>
             </Card>
           ) : (

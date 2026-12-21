@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { Loader2, PauseCircle, Play, RefreshCw, Search, Settings2, Target } from "lucide-react";
 import { fetchClientJson } from "@/lib/autonomy/client";
 import { Badge } from "@/components/ui/badge";
@@ -159,6 +161,11 @@ function buildEditorState(mission: MissionItem): MissionEditorState {
 }
 
 export default function MissionsPage() {
+  return <Suspense fallback={<Skeleton className="h-10 w-full" />}><MissionList /></Suspense>;
+}
+
+function MissionList() {
+  const selectedId = useSearchParams().get("mission");
   const [missions, setMissions] = useState<MissionItem[]>([]);
   const [subagents, setSubagents] = useState<SubagentItem[]>([]);
   const [devices, setDevices] = useState<DeviceItem[]>([]);
@@ -308,6 +315,7 @@ export default function MissionsPage() {
 
   const normalizedQuery = query.trim().toLowerCase();
   const filteredMissions = missions.filter((mission) => {
+    if (selectedId && mission.id !== selectedId) return false;
     if (!normalizedQuery) {
       return true;
     }
@@ -382,6 +390,11 @@ export default function MissionsPage() {
       <Card className="min-h-0 flex-1">
         <CardHeader>
           <CardTitle>Mission Control</CardTitle>
+          {selectedId && (
+            <Link href="/missions" onClick={() => setQuery("")} className="text-sm underline">
+              View all missions
+            </Link>
+          )}
         </CardHeader>
         <CardContent className="overflow-auto">
           {loading ? (
@@ -453,7 +466,9 @@ export default function MissionsPage() {
                 {filteredMissions.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={9} className="py-10 text-center text-sm text-muted-foreground">
-                      No missions match the current search.
+                      {selectedId && !missions.some(mission => mission.id === selectedId)
+                        ? "This mission is unavailable."
+                        : "No missions match the current search."}
                     </TableCell>
                   </TableRow>
                 ) : null}

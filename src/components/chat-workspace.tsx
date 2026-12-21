@@ -1352,8 +1352,9 @@ export function ChatWorkspace({
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
 
   // Chat input
-  const [input, setInput] = useState("");
-  const [deliveryFailed, setDeliveryFailed] = useState(false);
+  // Keep drafts in memory only. A delivery receipt belongs to the originating
+  // thread even if the operator navigates away before the request completes.
+  const [drafts, setDrafts] = useState<Record<string, { text: string; failed?: boolean }>>({});
   const [insecure, setInsecure] = useState(false);
   const submitting = useRef(false);
   useEffect(() => { setInsecure(!window.isSecureContext); }, []);
@@ -1393,6 +1394,9 @@ export function ChatWorkspace({
     : composerDeviceId === "__none__"
       ? undefined
       : composerDeviceId;
+  const draftKey = activeSessionId ?? `new:${pendingSessionDeviceId ?? "general"}`;
+  const input = drafts[draftKey]?.text ?? "";
+  const deliveryFailed = drafts[draftKey]?.failed;
   const scopedSessions = useMemo(
     () => (
       scopedDeviceId
@@ -1754,6 +1758,11 @@ export function ChatWorkspace({
     const confirmed = window.confirm(`Delete "${session.title}"? This cannot be undone.`);
     if (!confirmed) return;
     void deleteSession(session.id);
+    setDrafts(current => {
+      const next = { ...current };
+      delete next[session.id];
+      return next;
+    });
   }, [deleteSession]);
 
   const jumpToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
@@ -1781,6 +1790,7 @@ export function ChatWorkspace({
     text: string;
     suppressUserMessage?: boolean;
     autoTitle?: boolean;
+    onCreated?: (id: string) => void;
   }): Promise<boolean> => {
     const trimmed = options.text.trim();
     if (!trimmed || sending || enabledProviders.length === 0 || chatBlockReason) return false;
@@ -1790,6 +1800,7 @@ export function ChatWorkspace({
       const session = await handleCreateSession(pendingSessionDeviceId);
       if (!session) return false;
       sessionId = session.id;
+      options.onCreated?.(sessionId);
     }
 
     setStickToBottom(true);
@@ -1827,18 +1838,35 @@ export function ChatWorkspace({
     const trimmed = input.trim();
     if (!trimmed || containsCredential || submitting.current) return;
     submitting.current = true;
-    setDeliveryFailed(false);
+    let key = draftKey;
     let delivered = false;
+    setDrafts(current => ({ ...current, [draftKey]: { text: input } }));
     try {
-      delivered = await sendMessage({ text: trimmed, suppressUserMessage: false, autoTitle: true });
-      if (delivered) setInput(current => current === input ? "" : current);
+      delivered = await sendMessage({
+        text: trimmed, suppressUserMessage: false, autoTitle: true,
+        onCreated(id) {
+          key = id;
+          setDrafts(current => {
+            if (current[draftKey]?.text !== input) return current;
+            const next = { ...current, [id]: current[draftKey] };
+            delete next[draftKey];
+            return next;
+          });
+        },
+      });
     } catch {
       // Session creation or browser APIs can fail before a stream exists.
     } finally {
       submitting.current = false;
-      setDeliveryFailed(!delivered);
+      setDrafts(current => {
+        if (current[key]?.text !== input) return current;
+        const next = { ...current };
+        if (delivered) delete next[key];
+        else next[key] = { text: input, failed: true };
+        return next;
+      });
     }
-  }, [containsCredential, input, sendMessage]);
+  }, [containsCredential, draftKey, input, sendMessage]);
 
   useEffect(() => {
     if (!activeSessionId || !activeSession || !isOnboardingChatSession(activeSession)) return;
@@ -2370,7 +2398,10 @@ export function ChatWorkspace({
             <Textarea
               ref={textareaRef}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(event) => {
+                const text = event.target.value;
+                setDrafts(current => ({ ...current, [draftKey]: { text } }));
+              }}
               onKeyDown={handleKeyDown}
               placeholder="Ask Stewardess anything about your environment..."
               className={cn("min-h-[44px] max-h-[160px] resize-none", compact && "min-h-[40px] max-h-[132px]")}
