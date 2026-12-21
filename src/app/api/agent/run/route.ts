@@ -8,6 +8,16 @@ import { ensureStewardLoop, isStewardCycleRunning, requestScannerCycle } from "@
 
 export const runtime = "nodejs";
 
+// Check the same saved scope as POST without starting workers or sending traffic.
+export async function GET(request: NextRequest) {
+  if (!isAuthorized(request)) return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
+  const settings = stateStore.getRuntimeSettings();
+  const coverage = settings.discoveryEnabled
+    ? discoveryAuthorization(settings, getLocalIpv4Interfaces()) : null;
+  const status = !coverage ? "disabled" : !coverage.usable ? "uncovered" : coverage.allAttached ? "ready" : "partial";
+  return NextResponse.json({ status }, { headers: { "Cache-Control": "no-store" } });
+}
+
 export async function POST(request: NextRequest) {
   const requestId = randomUUID();
   if (!isAuthorized(request)) {

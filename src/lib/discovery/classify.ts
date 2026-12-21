@@ -239,8 +239,12 @@ function signalsFromPorts(ports: number[], ip: string): ClassificationSignal[] {
   if (hasAny(ports, [80, 443, 22]) && ports.length >= 4) {
     signals.push({ source: "port", type: "server", weight: 30, reason: "Multiple services including web/SSH" });
   }
-  if (ports.includes(22) && ports.length < 3 && !hasAny(ports, [445, 3389])) {
-    signals.push({ source: "port", type: "iot", weight: 25, reason: "SSH only with few ports" });
+  // Generic SSH and HTTP services alone do not establish device type.
+  if (ports.includes(67)) {
+    signals.push({ source: "port", type: "router", weight: 30, reason: "DHCP service" });
+  }
+  if (hasAny(ports, [5985, 5986]) && !hasAny(ports, [445, 3389])) {
+    signals.push({ source: "port", type: "server", weight: 30, reason: "Windows management service" });
   }
   if (ports.includes(1883) || ports.includes(8883)) {
     signals.push({ source: "port", type: "iot", weight: 45, reason: "MQTT port open" });
@@ -920,61 +924,6 @@ const inferProtocols = (ports: number[]): string[] => {
   return Array.from(protocols);
 };
 
-const inferFallbackType = (
-  candidate: DiscoveryCandidate,
-  previous?: Device,
-): DeviceType => {
-  if (previous?.type && previous.type !== "unknown") {
-    return previous.type;
-  }
-
-  const ports = candidate.services.map((service) => service.port);
-  if ((ports.includes(53) && (candidate.ip.endsWith(".1") || candidate.ip.endsWith(".254"))) || ports.includes(67)) {
-    return "router";
-  }
-  if (ports.includes(161) && ports.length <= 4) {
-    return "switch";
-  }
-  if (ports.includes(5985) || ports.includes(5986)) {
-    return "server";
-  }
-  if (ports.includes(3389) && !hasAny(ports, [53, 88, 389, 1433, 1521, 3306, 5432, 6379, 27017])) {
-    return "workstation";
-  }
-  if (ports.includes(9100) || ports.includes(631)) {
-    return "printer";
-  }
-  if (ports.includes(554) || ports.includes(8554)) {
-    return "camera";
-  }
-  if (ports.includes(2375) || ports.includes(2376)) {
-    return "container-host";
-  }
-  if (ports.includes(1883) || ports.includes(8883)) {
-    return "iot";
-  }
-  if (hasAny(ports, SIP_PORTS)) {
-    return "pbx";
-  }
-  if (ports.includes(623)) {
-    return "bmc";
-  }
-  if (isAppleVendor(candidate.vendor) && hasAny(ports, [5000, 5001]) && !hasAny(ports, [22, 111, 139, 445, 548, 2049])) {
-    return "unknown";
-  }
-  if (ports.includes(22) || ports.includes(80) || ports.includes(443)) {
-    return "server";
-  }
-  const typeHintSource = String(candidate.metadata.typeHintSource ?? "").toLowerCase();
-  if (typeHintSource === "mdns" || typeHintSource === "ssdp") {
-    return "iot";
-  }
-  if (candidate.vendor || candidate.mac) {
-    return "iot";
-  }
-  return "unknown";
-};
-
 /* ---------- MAC-Based Deduplication ---------- */
 
 function selectPrimaryIp(candidates: DiscoveryCandidate[]): DiscoveryCandidate {
@@ -1098,7 +1047,6 @@ export const candidateToDevice = (
   // Run the scoring classification engine
   const enrichedCandidate: DiscoveryCandidate = { ...candidate, hostname, vendor, services: mergedServices };
   const classification = classifyDevice(enrichedCandidate);
-  const fallbackType = inferFallbackType(enrichedCandidate, previous);
   const typeHintSource = String(candidate.metadata.typeHintSource ?? candidate.source ?? "").toLowerCase();
   const scoredType = classification.type !== "unknown" ? classification.type : undefined;
   const shouldDeferTypeHint = (typeHintSource === "mdns" || typeHintSource === "ssdp") && Boolean(scoredType);
@@ -1111,8 +1059,8 @@ export const candidateToDevice = (
     : (
       (shouldDeferTypeHint ? undefined : candidate.typeHint) ??
       scoredType ??
-      (previous?.type !== "unknown" ? previous?.type : undefined) ??
-      fallbackType
+      previous?.type ??
+      "unknown"
     );
 
   const shouldPreferHostnameName =

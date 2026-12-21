@@ -1,7 +1,7 @@
 "use client";
 
 import { defaultProfile, type RequestProfile } from "@/lib/llm/request-profile";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   Check,
@@ -2763,8 +2763,13 @@ function GeneralSection({ tab }: { tab: GeneralTabValue }) {
 // ---------------------------------------------------------------------------
 
 export default function SettingsPage() {
+  return <Suspense fallback={<Skeleton className="h-10 w-full" />}><SettingsContent /></Suspense>;
+}
+
+function SettingsContent() {
   const { loading } = useSteward();
-  const [activeTab, setActiveTab] = useState<SettingsTabValue>("providers");
+  const search = useSearchParams();
+  const [activeTab, setActiveTab] = useState<SettingsTabValue>(search.get("tab") === "discovery" ? "discovery" : "providers");
 
   if (loading) {
     return (

@@ -1,3 +1,6 @@
+import { getDeviceAdoptionStatus } from "@/lib/state/device-adoption";
+import type { UserRole } from "@/lib/state/types";
+import { roleHasPermission } from "@/lib/auth/rbac";
 import { stateStore } from "@/lib/state/store";
 import { adapterRegistry } from "@/lib/adapters/registry";
 
@@ -22,6 +25,9 @@ export interface AssistantContext {
   generatedAt: string;
   overview: {
     deviceCount: number;
+    adopted: number;
+    pendingApprovals: number;
+    discovery?: { enabled: boolean; lastSuccessfulScan: string | null };
     online: number;
     offline: number;
     incidentsOpen: number;
@@ -61,7 +67,7 @@ export interface AssistantContext {
   }>;
 }
 
-export const buildAssistantContext = async (): Promise<AssistantContext> => {
+export const buildAssistantContext = async (role?: UserRole): Promise<AssistantContext> => {
   const state = await stateStore.getState();
   await adapterRegistry.initialize();
   const adapters = adapterRegistry.getAdapterRecords();
@@ -74,6 +80,12 @@ export const buildAssistantContext = async (): Promise<AssistantContext> => {
     generatedAt: new Date().toISOString(),
     overview: {
       deviceCount: state.devices.length,
+      adopted: state.devices.filter(device => getDeviceAdoptionStatus(device) === "adopted").length,
+      pendingApprovals: stateStore.getPendingApprovals().length,
+      discovery: role && roleHasPermission(role, "admin") ? {
+        enabled: state.runtimeSettings.discoveryEnabled,
+        lastSuccessfulScan: stateStore.getLatestSuccessfulScannerRun()?.completedAt ?? null,
+      } : undefined,
       online,
       offline,
       incidentsOpen: state.incidents.filter((incident) => incident.status !== "resolved").length,

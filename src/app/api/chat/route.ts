@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { generateObject, generateText, stepCountIs, streamText } from "ai";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
+import { modelHistory } from "@/lib/chat/history";
 import { chatAccess } from "@/lib/chat/access";
 import { getAuthContext } from "@/lib/auth/guard";
 import { artifactPrincipal } from "@/lib/chat/artifacts";
@@ -917,7 +918,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const context = await buildAssistantContext();
+    const context = await buildAssistantContext(auth.role);
     const model = await buildLanguageModel(provider, payload.data.model);
     const repairToolCall = createToolCallRepair({ model });
     const operatorNotes = attachedDevice
@@ -945,16 +946,7 @@ export async function POST(request: NextRequest) {
           ? `${buildStewardSystemPrompt(context)}\n\n${missionPromptContext}`
           : buildStewardSystemPrompt(context);
 
-    // Build conversation history from DB for multi-turn context
-    const messages: Array<{ role: "user" | "assistant"; content: string }> = [];
-    if (historyExcludingCurrent.length > 0) {
-      const relevant = historyExcludingCurrent.slice(-20);
-      for (const msg of relevant) {
-        if (!msg.error && msg.content.trim().length > 0) {
-          messages.push({ role: msg.role, content: msg.content });
-        }
-      }
-    }
+    const messages = modelHistory(historyExcludingCurrent);
     // Add the current user message
     messages.push({ role: "user", content: payload.data.input });
 
