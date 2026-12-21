@@ -1,5 +1,7 @@
 "use client";
 
+import { DiscoveryGuidance } from "@/components/discovery-guidance";
+
 import { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
 import {
@@ -122,7 +124,7 @@ function IncidentTable({
   onIgnoreType,
 }: {
   incidents: Incident[];
-  emptyMessage: string;
+  emptyMessage: React.ReactNode;
   actionBusy: { id: string; kind: "resolve" | "ignore" } | null;
   ignoredIncidentTypes: Set<string>;
   onResolve: (incident: Incident) => Promise<void>;
@@ -542,7 +544,7 @@ export default function IncidentsPage() {
             incidents={pagedIncidents}
             emptyMessage={
               incidents.length === 0
-                ? "No incidents have been detected yet. Run a scanner cycle to scan for issues."
+                ? <>No incidents have been detected yet. <DiscoveryGuidance /></>
                 : "Try adjusting your search or filter criteria."
             }
             actionBusy={actionBusy}

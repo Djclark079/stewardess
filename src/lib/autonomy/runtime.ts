@@ -317,8 +317,9 @@ async function evaluateAvailabilityMission(
 ): Promise<{ summary: string; outcomeJson: Record<string, unknown> }> {
   const state = await stateStore.getState();
   const activeIncidents = state.incidents.filter((incident) => incident.status !== "resolved");
-  const offlineDevices = state.devices.filter((device) => device.status === "offline" && matchesDeviceSelector(mission, device));
-  const offlineIds = new Set(offlineDevices.map((device) => device.id));
+  const scoped = state.devices.filter((device) => matchesDeviceSelector(mission, device));
+  const offlineDevices = scoped.filter((device) => device.status === "offline");
+  const online = new Map(scoped.filter((device) => device.status === "online").map(device => [device.id, device]));
 
   for (const device of offlineDevices) {
     const matchingIncident = activeIncidents.find((incident) =>
@@ -354,28 +355,37 @@ async function evaluateAvailabilityMission(
     }
   }
 
-  const staleInvestigations = autonomyStore.listInvestigations({
+  const investigations = autonomyStore.listInvestigations({
     missionId: mission.id,
     status: ["open", "monitoring"],
-  }).filter((investigation) => investigation.sourceType === "device" && !offlineIds.has(investigation.sourceId ?? ""));
+  });
 
-  for (const investigation of staleInvestigations) {
+  for (const investigation of investigations) {
+    if (investigation.sourceType !== "device" || !investigation.sourceId) continue;
+    const device = online.get(investigation.sourceId);
+    if (!device || (investigation.deviceId && investigation.deviceId !== device.id)) continue;
     await resolveInvestigationForSignal({
       missionId: mission.id,
       sourceType: "device",
-      sourceId: investigation.sourceId ?? investigation.id,
+      sourceId: device.id,
       deviceId: investigation.deviceId,
-      resolution: investigation.deviceId
-        ? `${stateStore.getDeviceById(investigation.deviceId)?.name ?? "Device"} is reachable again.`
-        : "Availability issue is no longer present.",
+      resolution: `${device.name} is reachable again.`,
     });
   }
 
+  const degraded = scoped.filter(device => device.status === "degraded").length;
+  const unknown = scoped.length - online.size - offlineDevices.length - degraded;
   return {
-    summary: offlineDevices.length > 0
-      ? `Availability watch is tracking ${offlineDevices.length} offline device(s).`
-      : "Availability watch sees all scoped devices online.",
+    summary: scoped.length === 0
+      ? "No devices in scope. Availability is unknown."
+      : online.size === scoped.length
+        ? "Availability watch sees all scoped devices online."
+        : `Availability in scope: ${online.size} online, ${offlineDevices.length} offline, ${degraded} degraded, ${unknown} unknown.`,
     outcomeJson: {
+      scopedCount: scoped.length,
+      onlineCount: online.size,
+      degradedCount: degraded,
+      unknownCount: unknown,
       offlineDeviceIds: offlineDevices.map((device) => device.id),
       openIncidentIds: activeIncidents
         .filter((incident) => incidentType(incident) === AVAILABILITY_OFFLINE_INCIDENT_TYPE)
@@ -826,7 +836,22 @@ async function runInvestigationJob(investigationId: string): Promise<{ summary: 
   const now = nowIso();
   if (investigation.sourceType === "device" && investigation.deviceId) {
     const device = stateStore.getDeviceById(investigation.deviceId);
-    if (!device || device.status === "online") {
+    const mission = investigation.missionId ? autonomyStore.getMissionById(investigation.missionId) : undefined;
+    const inScope = !investigation.missionId || (mission && device && matchesDeviceSelector(mission, device));
+    if (!device || !inScope || (investigation.sourceId && investigation.sourceId !== device.id)
+      || (device.status !== "online" && device.status !== "offline")) {
+      const reason = !device ? "Device is missing from inventory"
+        : !inScope ? "Device is outside the current mission scope"
+        : investigation.sourceId && investigation.sourceId !== device.id ? "Device identity does not match"
+        : `${device.name} status is ${device.status}`;
+      const summary = `${reason}. Recovery is unconfirmed.`;
+      autonomyStore.upsertInvestigation({
+        ...investigation, status: "monitoring", stage: "verify", summary,
+        lastRunAt: now, nextRunAt: addMinutes(now, 15), updatedAt: now,
+      });
+      return { summary };
+    }
+    if (device.status === "online") {
       autonomyStore.upsertInvestigation({
         ...investigation,
         status: "resolved",

@@ -1,3 +1,4 @@
+import { ACTION_WINDOW } from "@/lib/state/action-window";
 import { NextResponse, type NextRequest } from "next/server";
 import { expireStale } from "@/lib/approvals/queue";
 import { isAuthorized } from "@/lib/auth/guard";
@@ -17,6 +18,6 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({
     ...state,
     controlPlane,
-    actions: state.actions.slice(0, 200),
+    actions: state.actions.slice(0, ACTION_WINDOW),
   });
 }

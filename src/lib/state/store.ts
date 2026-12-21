@@ -1,3 +1,4 @@
+import { ACTION_WINDOW } from "@/lib/state/action-window";
 import { recheckDiscoveryGuards } from "@/lib/agent/discovery-guard";
 import { tracePayload, tracedAction, traceOutcome } from "@/lib/runtime/job-trace";
 import { validScope } from "@/lib/discovery/authorization";
@@ -1093,7 +1094,7 @@ class StateStore {
     }
   }
 
-  private readRecentAuditEvents(limit = 2_000): ActionLog[] {
+  private readRecentAuditEvents(limit = ACTION_WINDOW): ActionLog[] {
     return this.withAuditDbRecovery("StateStore.readRecentAuditEvents", (auditDb) => {
       const rows = auditDb.prepare(`
         SELECT id, at, actor, kind, message, context
@@ -1685,7 +1686,7 @@ class StateStore {
       const baselines = (db.prepare("SELECT * FROM device_baselines").all() as Record<string, unknown>[]).map(baselineFromRow);
       const incidents = (db.prepare("SELECT * FROM incidents").all() as Record<string, unknown>[]).map(incidentFromRow);
       const recommendations = (db.prepare("SELECT * FROM recommendations").all() as Record<string, unknown>[]).map(recommendationFromRow);
-      const actions = this.readRecentAuditEvents(2_000);
+      const actions = this.readRecentAuditEvents(ACTION_WINDOW);
       const graphNodes = (db.prepare("SELECT * FROM graph_nodes").all() as Record<string, unknown>[]).map(graphNodeFromRow);
       const graphEdges = (db.prepare('SELECT id, "from", "to", type, properties, createdAt, updatedAt FROM graph_edges').all() as Record<string, unknown>[]).map(graphEdgeFromRow);
       const providerConfigs = (db.prepare("SELECT * FROM provider_configs").all() as Record<string, unknown>[]).map(providerConfigFromRow);
@@ -1784,7 +1785,7 @@ class StateStore {
     });
   }
 
-  getRecentActions(limit = 2_000): ActionLog[] {
+  getRecentActions(limit = ACTION_WINDOW): ActionLog[] {
     return this.readRecentAuditEvents(limit);
   }
 
@@ -1844,7 +1845,7 @@ class StateStore {
       !since[section] || since[section] !== revisions[section];
 
     if (shouldInclude("actions")) {
-      sections.actions = this.getRecentActions(2_000);
+      sections.actions = this.getRecentActions(ACTION_WINDOW);
     }
     if (shouldInclude("agentRuns")) {
       sections.agentRuns = this.getAgentRuns();
